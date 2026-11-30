@@ -6,6 +6,7 @@ live SCAN bridge. The bridge output (/cloud, /body_pose) is exactly the
 navigation input; the navigation launch then only starts static map + planner.
 """
 import os
+from pathlib import Path
 import yaml
 
 from ament_index_python.packages import get_package_share_directory
@@ -16,6 +17,28 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch.conditions import LaunchConfigurationEquals
 from n01_live_navigation.sensor_warmup import wait_for_mapping_inputs
+
+
+def _resolve_repo_root() -> Path:
+    env_repo = os.environ.get("N01_NAV_REPO", "").strip()
+    if env_repo:
+        return Path(os.path.abspath(os.path.expanduser(env_repo)))
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "config" / "n01_static_tf_params.yaml").is_file():
+            return parent
+    return Path.home() / "lyy" / "hivecore-navigation"
+
+
+def _resolve_runtime_dir() -> Path:
+    env_rt = (
+        os.environ.get("N01_RUNTIME_DIR", "").strip()
+        or os.environ.get("N01_RUNTIME_ROOT", "").strip()
+    )
+    if env_rt:
+        return Path(os.path.abspath(os.path.expanduser(env_rt)))
+    sibling = _resolve_repo_root().parent / "n01_runtime"
+    return sibling if sibling.is_dir() else (Path.home() / "n01_runtime")
 
 
 def _localization_node(context):
@@ -43,7 +66,7 @@ def _localization_node(context):
             overrides['mola_pipeline_yaml'] = prepare_pipeline(
                 base,
                 LaunchConfiguration('mola_pipeline_overrides_file').perform(context),
-                '/home/demo/lyy/n01_runtime/config')
+                str(_resolve_runtime_dir() / 'config'))
     if map_path:
         overrides['map_path'] = map_path
     if mapping:
@@ -131,16 +154,17 @@ def generate_launch_description():
         output="screen",
     )
 
+    repo = _resolve_repo_root()
     return LaunchDescription([
         DeclareLaunchArgument('slam_mode', default_value='localization', choices=['localization','mapping']),
         DeclareLaunchArgument('auto_activate_mapping', default_value='true', choices=['true','false']),
-        DeclareLaunchArgument('mapping_params_file', default_value='/home/demo/lyy/hivecore-navigation/apps/n01_slam_gui/config/n01_mapping_lite.yaml'),
+        DeclareLaunchArgument('mapping_params_file', default_value=str(repo / 'apps/n01_slam_gui/config/n01_mapping_lite.yaml')),
         DeclareLaunchArgument(
             "static_tf_params_file",
-            default_value="/home/demo/lyy/hivecore-navigation/config/n01_static_tf_params.yaml"),
+            default_value=str(repo / "config/n01_static_tf_params.yaml")),
         DeclareLaunchArgument(
             "localization_params_file",
-            default_value="/home/demo/lyy/hivecore-navigation/apps/n01_slam_gui/config/n01_localization_lite.yaml"),
+            default_value=str(repo / "apps/n01_slam_gui/config/n01_localization_lite.yaml")),
         # Livox and robot_state_publisher belong to the independent desktop
         # chassis launcher. Missing chassis input must be reported, never
         # satisfied by silently starting another sensor/driver process.
@@ -152,7 +176,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_fastdds_shm', default_value='false', choices=['true','false']),
         DeclareLaunchArgument('launch_robot_state_publisher', default_value='false', choices=['false']),
         DeclareLaunchArgument('imu_data_raw_topic', default_value='/livox/imu'),
-        DeclareLaunchArgument('imu_filter_params_file', default_value='/home/demo/lyy/hivecore-navigation/config/n01_livox_filter_config.yaml'),
+        DeclareLaunchArgument('imu_filter_params_file', default_value=str(repo / 'config/n01_livox_filter_config.yaml')),
         DeclareLaunchArgument('lidar_cloud_preprocess_params_file', default_value=os.path.join(preproc,'config','lidar_cloud_preprocess_params.yaml')),
         imu,
         preprocessing,

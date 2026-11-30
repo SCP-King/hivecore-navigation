@@ -68,18 +68,40 @@ inline double braking_speed(double limit,double accel,double available,double re
 }
 struct Command {double v=0,w=0;};
 inline Command feedback(const Sample& p,const Sample& ahead,double x,double y,double yaw,
-                        double speed,double yaw_limit,double gain=1.4) {
-  double dx=ahead.x-x,dy=ahead.y-y;
-  double error=wrap(p.yaw-yaw),cross=-std::sin(yaw)*dx+std::cos(yaw)*dy;
-  double curvature=wrap(ahead.yaw-p.yaw)/std::max(.02,ahead.s-p.s);
-  double v=speed*std::max(0.,std::cos(error));
-  double w_raw=v*curvature+gain*error+1.8*cross;
-  // When curvature or cross-track error saturates yaw_limit, slow v proportionally
-  // so the actual turn radius R = v / w stays tight on the path instead of drifting wide.
-  if(yaw_limit>1e-3&&std::abs(w_raw)>yaw_limit){
-    v*=yaw_limit/std::abs(w_raw);
+                        double speed,double yaw_limit,double /*gain*/=1.4) {
+  const double dx=ahead.x-x,dy=ahead.y-y;
+  const double ahead_dist=std::hypot(dx,dy);
+  // Pure Pursuit geometric curvature control (w = v * kappa):
+  // For 4WS, wheel steer angle satisfies tan(delta) = (L/2) * (w / v) = (L/2) * kappa.
+  // Coupling w strictly to v eliminates low-speed 1/v steering blowup and removes
+  // double-counting of (error + cross) that caused left-right wheel wiggle!
+  const double ref_yaw=(ahead_dist>=0.15)?std::atan2(dy,dx):p.yaw;
+  const double alpha=wrap(ref_yaw-yaw);
+  const double ld=std::max(0.35,ahead_dist);
+  // Small angular deadband (2 deg = 0.035 rad) locks wheels dead-straight on straights.
+  constexpr double kDeadbandRad=0.035;
+  double eff_alpha=0.0;
+  if(std::abs(alpha)>kDeadbandRad){
+    eff_alpha=(alpha>0.0?1.0:-1.0)*(std::abs(alpha)-kDeadbandRad);
   }
-  return {v,limit(w_raw,yaw_limit)};
+  const double ff_kappa=wrap(ahead.yaw-p.yaw)/std::max(0.25,ahead.s-p.s);
+  const double pp_kappa=(2.0*std::sin(eff_alpha))/ld;
+  // Cap curvature to comfortable 4WS Ackermann turning radius (~0.45 m -> 2.22 m^-1).
+  constexpr double kMaxCurvature=2.22;
+  const double kappa=std::clamp(pp_kappa+0.25*ff_kappa,-kMaxCurvature,kMaxCurvature);
+  // Use a physical lateral-acceleration speed cap (a_lat <= 0.18 m/s^2) instead of
+  // a blanket 1/(1+0.35*|kappa|) divisor that unnecessarily crushed already-low
+  // admitted speeds (0.06-0.10 m/s) down to a 2-3 cm/s snail crawl.
+  const double v_lat_cap=std::sqrt(0.18/std::max(0.10,std::abs(kappa)));
+  const double cos_a=std::cos(alpha);
+  const double heading_scale=(cos_a>0.0)?std::max(0.45,cos_a):0.0;
+  double v=std::min(speed,v_lat_cap)*heading_scale;
+  double w=v*kappa;
+  if(yaw_limit>1e-3&&std::abs(w)>yaw_limit){
+    v*=yaw_limit/std::abs(w);
+    w=limit(w,yaw_limit);
+  }
+  return {v,w};
 }
 // Polygon Minkowski query: physical URDF hull plus the environment margin once.
 inline bool hits(double x,double y,const std::vector<std::array<double,2>>& polygon,double margin){

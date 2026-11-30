@@ -37,3 +37,16 @@ def test_sharp_geometry_is_retimed_to_feasible_speed():
         assert result['max_path_speed_mps'] <= .05
     else:
         assert result['kinematic_failures']
+
+
+def test_brief_start_cusp_does_not_crush_bypass_curve_to_crawl():
+    # A 1.0 m smooth bypass curve whose first 4 cm bends 35 deg (typical replan start
+    # hook) must stay brisk (>= 0.12 m/s) instead of being crushed to 0.015 m/s.
+    s = np.linspace(0.0, 1.0, 51)
+    yaw = np.where(s < 0.06, (s / 0.06) * 0.60, 0.60 + 0.4 * (s - 0.06))
+    x = np.concatenate(([0.0], np.cumsum(np.cos(yaw[:-1]) * np.diff(s))))
+    y = np.concatenate(([0.0], np.cumsum(np.sin(yaw[:-1]) * np.diff(s))))
+    pts = np.column_stack((x, y, np.zeros_like(x)))
+    result = four_wheel_steer_screen(pts, max_speed=0.40, allow_retime=True)
+    assert result['necessary_conditions_pass']
+    assert result['recommended_speed_mps'] >= 0.12

@@ -3,8 +3,8 @@
   ros__parameters:
     max_speed_mps: 0.4
     max_accel_mps2: 0.25
-    max_yaw_rate_radps: 0.22
-    final_yaw_tolerance_rad: 0.087266
+    max_yaw_rate_radps: 0.34
+    final_yaw_tolerance_rad: 0.05
     # Feedback freshness gates: our own limits, declared parameters and live.
     feedback.pose_max_age_s: 3.0
     feedback.pose_stamp_max_age_s: 3.0
@@ -23,17 +23,17 @@
     low_speed_scrub_guard_s: 1.0
     min_moving_speed_mps: 0.05
     final_approach_radius_m: 0.50
-    final_approach_stop_m: 0.08
+    final_approach_stop_m: 0.05
     final_approach_speed_mps: 0.12
     watchdog.feedback_timeout_s: 5.0
     watchdog.replan_timeout_s: 5.0
     watchdog.steering_timeout_s: 4.0
     watchdog.align_timeout_s: 8.0
     recovery.reverse_enabled: true
-    recovery.reverse_speed_mps: 0.12
-    recovery.reverse_distance_m: 0.60
+    recovery.reverse_speed_mps: 0.15
+    recovery.reverse_distance_m: 0.40
     recovery.reverse_timeout_s: 10.0
-    recovery.reverse_max_attempts: 3
+    recovery.reverse_max_attempts: 4
     recovery.reverse_require_observed_free: true
     recovery.reverse_use_trajectory_history: true
     recovery.reverse_history_age_s: 10.0
@@ -45,6 +45,9 @@
                                0.7853981633974483, -1.3089969389957472,
                                0.7853981633974483, -1.3089969389957472,
                                0.7853981633974483, -1.3089969389957472]
+    # Single source of truth for the execution/planning XY safety margin.
+    # Must match grid_map.environment_margin in live_scan.launch.py.
+    environment_margin: 0.02
     execution_preview_m: 1.0
     enabled: false
     dry_run: false
@@ -80,4 +83,4 @@
     perception.joint_max_age_s: 3.0
     perception.ground_max_age_s: 5.0
     # Soft advice only; unconfirmed history/forecasts are not measured hard occupancy.
-    perception.risk_speed_scale: 0.5
+    perception.risk_speed_scale: 0.65

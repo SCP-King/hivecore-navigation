@@ -167,10 +167,10 @@ namespace scan_planner
     planner_manager_.reset(new SCANPlannerManager);
     planner_manager_->initPlanModules(node_, visualization_);
 
-    /* callback */
-    exec_timer_ = node_->create_wall_timer(std::chrono::milliseconds(10),
+    /* callback: 25 Hz FSM & 10 Hz safety check (replaces 100 Hz / 20 Hz busy polling) */
+    exec_timer_ = node_->create_wall_timer(std::chrono::milliseconds(40),
                                            std::bind(&SCANReplanFSM::execFSMCallback, this));
-    safety_timer_ = node_->create_wall_timer(std::chrono::milliseconds(50),
+    safety_timer_ = node_->create_wall_timer(std::chrono::milliseconds(100),
                                              std::bind(&SCANReplanFSM::checkCollisionCallback, this));
     odom_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
         "body_pose", rclcpp::SensorDataQoS(),
@@ -254,6 +254,12 @@ namespace scan_planner
     if (incoming_goal == 0 || incoming_goal <= navigation_goal_id_) return;
     navigation_goal_id_ = incoming_goal;
     auto_resume_attempts_ = 0;
+    replan_backoff_.reset();
+    planner_manager_->resetHomotopyLock();
+    planner_manager_->clearFailureMemory();
+    global_align_policy_.reset();
+    last_live_global_repair_s_ = -1e9;
+    last_global_refresh_fail_s_ = -1e9;
     clearGlobalPath();
     resetRecovery();
 
@@ -275,6 +281,22 @@ namespace scan_planner
 
     if (success)
       success = adjustGlobalTargetIfOccupied();
+
+    // Global acts as reference and must not block near-range goals (<= local horizon)
+    // when local 360-deg escape + A* can still find a valid collision-free path.
+    if (!success && (end_pt_ - odom_pos_).head<2>().norm() <= local_stage_horizon_)
+    {
+      std::vector<Eigen::Vector3d> direct_guide = {end_pt_};
+      if (planner_manager_->planGlobalTrajWaypoints(
+              odom_pos_, odom_vel_, Eigen::Vector3d::Zero(),
+              direct_guide, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()))
+      {
+        success = true;
+        RCLCPP_WARN(node_->get_logger(),
+                    "Global A* unavailable for near goal (%.2f m); delegating with direct reference guide to local planner",
+                    (end_pt_ - odom_pos_).head<2>().norm());
+      }
+    }
 
     visualization_->displayGoalPoint(end_pt_, Eigen::Vector4d(0, 0.5, 0.5, 1), 0.3, 0);
     if(!success)publishPlanningStatus("GLOBAL_FAILED",planner_manager_->last_global_error_.empty()?"goal_collision_or_unavailable":planner_manager_->last_global_error_);
@@ -679,13 +701,21 @@ namespace scan_planner
 
   void SCANReplanFSM::execFSMCallback()
   {
+    if(have_odom_)
+      planner_manager_->updateFailureMemory(odom_pos_, node_->now().seconds());
     if(!have_target_ && !global_path_samples_.empty() &&
        planner_manager_->grid_map_->takeRouteMapChange()){
       clearGlobalPath();
       publishPlanningStatus("GLOBAL_STALE","map_changed_without_target");
     }
     if(have_target_ && checkAndRepairDirtyGlobal()){
-      if(force_global_refresh_ && exec_state_==EXEC_TRAJ)changeFSMExecState(REPLAN_TRAJ,"DIRTY_SEGMENT_FULL_REPLAN");
+      // Keep global as background reference: never interrupt a smoothly MOVING
+      // local trajectory (checkCollisionCallback handles actual local collisions).
+      const bool local_moving_ok =
+          execution_progress_ && execution_progress_->goal_id == navigation_goal_id_ &&
+          execution_progress_->phase == "MOVING";
+      if(exec_state_==EXEC_TRAJ && !local_moving_ok)changeFSMExecState(REPLAN_TRAJ,
+          force_global_refresh_ ? "DIRTY_SEGMENT_FULL_REPLAN" : "GLOBAL_SEGMENT_REPAIRED");
     }
 
     static int fsm_num = 0;
@@ -760,17 +790,15 @@ namespace scan_planner
         changeFSMExecState(WAIT_TARGET, "MEASURED_ARRIVAL");
         break;
       }
-      // Failed local optimization must not busy-loop at the 100Hz FSM rate.
-      // Keep map/pose/goal callbacks responsive; a new target bypasses backoff.
+      // Exponential backoff when stuck at the same blocked pose (prevents CPU spin on a_star_init_zero_paths).
       const auto attempt_time=std::chrono::steady_clock::now();
-      if(replan_fail_count_>0 && !have_new_target_ &&
-          std::chrono::duration<double>(attempt_time-last_replan_attempt_).count()<navigation::Recovery::retryDelay(replan_fail_count_))break;
+      const double now_steady_s = std::chrono::duration<double>(attempt_time.time_since_epoch()).count();
+      if(!have_new_target_ && (
+          (replan_fail_count_>0 &&
+           std::chrono::duration<double>(attempt_time-last_replan_attempt_).count()<navigation::Recovery::retryDelay(replan_fail_count_)) ||
+          replan_backoff_.should_skip(odom_pos_.x(), odom_pos_.y(), end_pt_.x(), end_pt_.y(), now_steady_s)))break;
       last_replan_attempt_=attempt_time;
       setStartStateFromOdomOrCurrentTraj();
-
-      // Eigen::Vector3d rot_x = odom_orient_.toRotationMatrix().block(0, 0, 3, 1);
-      // start_yaw_(0)         = atan2(rot_x(1), rot_x(0));
-      // start_yaw_(1) = start_yaw_(2) = 0.0;
 
       bool flag_random_poly_init;
       if (timesOfConsecutiveStateCalls().first == 1)
@@ -781,8 +809,8 @@ namespace scan_planner
       bool success = replan_fail_count_>=2 ? planFromCurrentTraj() : callReboundReplan(true, flag_random_poly_init);
       if (success)
       {
-
         replan_fail_count_ = 0;
+        replan_backoff_.record_success();
         resetRecovery();
         changeFSMExecState(EXEC_TRAJ, "FSM");
         flag_escape_emergency_ = true;
@@ -790,6 +818,7 @@ namespace scan_planner
       else
       {
         replan_fail_count_++;
+        replan_backoff_.record_failure(odom_pos_.x(), odom_pos_.y(), end_pt_.x(), end_pt_.y(), now_steady_s);
         noteRecoveryFailure();
         changeFSMExecState(GEN_NEW_TRAJ, "FSM");
       }
@@ -799,18 +828,23 @@ namespace scan_planner
     case REPLAN_TRAJ:
     {
       const auto attempt_time=std::chrono::steady_clock::now();
-      if(replan_fail_count_>0 && !have_new_target_ &&
-          std::chrono::duration<double>(attempt_time-last_replan_attempt_).count()<navigation::Recovery::retryDelay(replan_fail_count_))break;
+      const double now_steady_s = std::chrono::duration<double>(attempt_time.time_since_epoch()).count();
+      if(!have_new_target_ && (
+          (replan_fail_count_>0 &&
+           std::chrono::duration<double>(attempt_time-last_replan_attempt_).count()<navigation::Recovery::retryDelay(replan_fail_count_)) ||
+          replan_backoff_.should_skip(odom_pos_.x(), odom_pos_.y(), end_pt_.x(), end_pt_.y(), now_steady_s)))break;
       last_replan_attempt_=attempt_time;
       if (planFromCurrentTraj())
       {
         replan_fail_count_ = 0;
+        replan_backoff_.record_success();
         resetRecovery();
         changeFSMExecState(EXEC_TRAJ, "FSM");
       }
       else
       {
         replan_fail_count_++;
+        replan_backoff_.record_failure(odom_pos_.x(), odom_pos_.y(), end_pt_.x(), end_pt_.y(), now_steady_s);
         noteRecoveryFailure();
         changeFSMExecState(REPLAN_TRAJ, "FSM");
       }
@@ -956,36 +990,59 @@ namespace scan_planner
     setStartStateFromOdomOrCurrentTraj();
 
     // Ordinary local updates retain the reference and its bypass side.
-    // A blocked/failed local solution may refresh A* from the measured state.
-    if (force_global_refresh_ || replan_fail_count_ >= 2) {
-    if (!planner_manager_->planGlobalTraj(
-            start_pt_,
-            start_vel_,
-            start_acc_,
-            end_pt_,
-            Eigen::Vector3d::Zero(),
-            Eigen::Vector3d::Zero()))
-    {
-      RCLCPP_ERROR(node_->get_logger(),
-                   "[navi_mode=%d] Unable to refresh global trajectory from odom to current target", navi_mode_);
-      return false;
-    }
-
-    if (!adjustGlobalTargetIfOccupied())
-      return false;
-
-    ++global_replans_;
-    publishGlobalPath();
-    force_global_refresh_ = false;
+    // A blocked/failed local solution may refresh global A*, but a failed global
+    // refresh MUST NOT return early and starve local detour replanning!
+    const double now_s = node_->now().seconds();
+    if ((force_global_refresh_ || replan_fail_count_ >= 3) &&
+        (now_s - last_global_refresh_fail_s_ >= 3.0)) {
+      if (planner_manager_->planGlobalTraj(
+              start_pt_,
+              start_vel_,
+              start_acc_,
+              end_pt_,
+              Eigen::Vector3d::Zero(),
+              Eigen::Vector3d::Zero()) &&
+          adjustGlobalTargetIfOccupied())
+      {
+        ++global_replans_;
+        publishGlobalPath();
+        force_global_refresh_ = false;
+      }
+      else
+      {
+        last_global_refresh_fail_s_ = now_s;
+        force_global_refresh_ = false;
+        RCLCPP_WARN_THROTTLE(
+            node_->get_logger(), *node_->get_clock(), 2000,
+            "[navi_mode=%d] Global refresh unavailable; retaining current global reference for local detour",
+            navi_mode_);
+      }
     }
     bool success = callReboundReplan(true, false);
     if (!success)
     {
+      // Candidate 2: force the opposite local homotopy side, then try again.
+      planner_manager_->forceOppositeLocalSide(now_s);
       success = callReboundReplan(true, true);
-      if (!success)
-        return false;
     }
+    if (!success)
+    {
+      // Candidate 3: keep the original fallback behavior.
+      success = callReboundReplan(true, true);
+    }
+    if (!success)
+      return false;
 
+    // Post-reverse corridor proximity is a diagnostic, not a hard rejection:
+    // the start pose itself is often within the old hit radius, which used to
+    // suppress every new local path and leave the controller on a stale curve.
+    if (execution_progress_ && execution_progress_->goal_id == navigation_goal_id_ &&
+        execution_progress_->reverse_attempts > 0 &&
+        execution_progress_->has_blocked_hit &&
+        !planner_manager_->localPathClearsFailure(.28)) {
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
+          "Post-reverse path is near the old hit; retaining it for controller clearance check");
+    }
     return true;
   }
 
@@ -1086,6 +1143,12 @@ namespace scan_planner
             "Local plan blocked inside the robot envelope: %s",detail);
       }
     }
+    // Diagnostics only: do not suppress the only feasible local candidate.
+    // The controller still has its independent forward-clearance check.
+    if (plan_success && !planner_manager_->validateLocalPathWithControllerModel()) {
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
+          "Local path differs from controller collision model; retaining it for execution-time gate");
+    }
     publishPlanningStatus(plan_success?"LOCAL_READY":"LOCAL_FAILED",plan_success?"scan_trajectory_available":
         (planner_manager_->last_local_error_.empty()?"scan_no_solution":planner_manager_->last_local_error_));
 
@@ -1124,6 +1187,7 @@ namespace scan_planner
       bspline_pub_->publish(bspline);
 
       visualization_->displayOptimalTraj(info->position_traj_, 0);
+      alignGlobalPrefixToLocal();
     }
 
     return plan_success;
@@ -1191,6 +1255,13 @@ namespace scan_planner
       publishPlanningStatus("WAITING_FOR_SCENE", "scene_not_ready");
       return;
     }
+    if (execution_progress_ && execution_progress_->has_blocked_hit)
+      planner_manager_->addFailureMemory(
+          Eigen::Vector3d(execution_progress_->blocked_hit_x,
+                          execution_progress_->blocked_hit_y, odom_pos_.z()),
+          getOdomYaw(), node_->now().seconds());
+    else
+      planner_manager_->addFailureMemory(odom_pos_, getOdomYaw(), node_->now().seconds());
     recovery_ladder_.configure(recoveryLimit("recovery.local_attempts", 15),
                                recoveryLimit("recovery.global_attempts", 5));
     const auto step = recovery_ladder_.noteFailure();
@@ -1204,6 +1275,9 @@ namespace scan_planner
     dominant_local_failure_ = dominant == local_failure_counts_.end() ? std::string("") : dominant->first;
     if (step.stage == navigation::RecoveryLadder::WAIT) {
       recovery_wait_since_ = node_->now().seconds();
+      recovery_wait_pos_ = odom_pos_;
+      recovery_wait_yaw_ = getOdomYaw();
+      recovery_wait_pose_valid_ = true;
       need_hover_stop_ = true;
       flag_escape_emergency_ = true;
       publishPlanningStatus("WAITING_FOR_CLEARANCE", "goal_unreachable_observed");
@@ -1230,20 +1304,31 @@ namespace scan_planner
     const double base_timeout = node_->get_parameter("recovery.wait_timeout_s").as_double();
     if (!(base_timeout > 0.)) return;
     const bool exhausted = (auto_resume_attempts_ >= auto_resume_max_);
-    // Never latch permanently into PLAN_HOLD: after exhausting fast retries,
-    // keep probing slowly every >= 5 s so the robot automatically resumes as
-    // soon as a temporary obstacle clears.
-    const double wait_limit = exhausted ? std::max(base_timeout, 5.0) : base_timeout;
-    if (node_->now().seconds() - recovery_wait_since_ < wait_limit) {
+    // Wake immediately if the controller moved or rotated the robot (e.g. reverse
+    // recovery or rear-look scan) instead of sleeping through the full wait timer.
+    bool pose_shifted = false;
+    if (recovery_wait_pose_valid_) {
+      const double dxy = (odom_pos_.head<2>() - recovery_wait_pos_.head<2>()).norm();
+      const double dyaw = std::abs(std::atan2(
+          std::sin(getOdomYaw() - recovery_wait_yaw_),
+          std::cos(getOdomYaw() - recovery_wait_yaw_)));
+      pose_shifted = (dxy >= 0.12 || dyaw >= 0.35);
+    }
+    const double wait_limit = exhausted ? std::min(std::max(base_timeout, 2.0), 2.5)
+                                        : std::min(base_timeout, 2.0);
+    if (!pose_shifted && node_->now().seconds() - recovery_wait_since_ < wait_limit) {
       if (exhausted) publishPlanningStatus("PLAN_HOLD", "auto_resume_slow_probe");
       return;
     }
     ++auto_resume_attempts_;
     resetRecovery();
+    recovery_wait_pose_valid_ = false;
     need_hover_stop_ = false;
-    RCLCPP_INFO(node_->get_logger(), "Recovery wait timeout elapsed; retrying retained target (attempt=%d)",
+    RCLCPP_INFO(node_->get_logger(), "Recovery wait %s; retrying retained target (attempt=%d)",
+                pose_shifted ? "interrupted by robot motion" : "timeout elapsed",
                 auto_resume_attempts_);
-    changeFSMExecState(have_target_ ? GEN_NEW_TRAJ : WAIT_TARGET, "RECOVERY_TIMEOUT");
+    changeFSMExecState(have_target_ ? GEN_NEW_TRAJ : WAIT_TARGET,
+                       pose_shifted ? "RECOVERY_POSE_SHIFTED" : "RECOVERY_TIMEOUT");
   }
 
   void SCANReplanFSM::publishPlanningStatus(const std::string& phase,const std::string& reason) {
@@ -1293,6 +1378,45 @@ namespace scan_planner
     std_msgs::msg::String msg;msg.data=data.dump();planning_status_pub_->publish(msg);
   }
 
+  void SCANReplanFSM::alignGlobalPrefixToLocal()
+  {
+    if (!have_target_ || global_path_samples_.size() < 2) return;
+    const auto &info = planner_manager_->local_data_;
+    if (!(info.duration_ > 1e-3)) return;
+
+    constexpr int kLocalSamples = 12;
+    std::vector<std::array<double, 3>> local_pts;
+    local_pts.reserve(kLocalSamples + 1);
+    for (int i = 0; i <= kLocalSamples; ++i) {
+      const double t = info.duration_ * (static_cast<double>(i) / static_cast<double>(kLocalSamples));
+      const Eigen::Vector3d p = info.position_traj_.evaluateDeBoorT(t);
+      local_pts.push_back({p.x(), p.y(), p.z()});
+    }
+
+    std::vector<std::array<double, 3>> global_pts;
+    global_pts.reserve(global_path_samples_.size());
+    for (const auto &gp : global_path_samples_) {
+      global_pts.push_back({gp.x(), gp.y(), gp.z()});
+    }
+
+    const auto aligned = global_align_policy_.align(
+        global_pts, local_pts, {odom_pos_.x(), odom_pos_.y(), odom_pos_.z()}, node_->now().seconds());
+    if (!aligned.should_update || aligned.aligned_waypoints.empty()) return;
+
+    std::vector<Eigen::Vector3d> wps;
+    wps.reserve(aligned.aligned_waypoints.size());
+    for (const auto &pt : aligned.aligned_waypoints) {
+      wps.emplace_back(pt[0], pt[1], pt[2]);
+    }
+    if (planner_manager_->planGlobalTrajWaypoints(
+            odom_pos_, odom_vel_, Eigen::Vector3d::Zero(),
+            wps, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()))
+    {
+      force_global_refresh_ = false;
+      publishGlobalPath();
+    }
+  }
+
   void SCANReplanFSM::clearGlobalPath()
   {
     global_path_samples_.clear();global_path_versions_.clear();
@@ -1314,6 +1438,11 @@ namespace scan_planner
       global_path_samples_.push_back(p);
       global_path_versions_.push_back(map->hasGlobalGrid()?map->globalTileVersion(p.x(),p.y()):0u);
     }
+    const auto end_p=gd.getPosition(duration);
+    if(global_path_samples_.empty()||(global_path_samples_.back()-end_p).norm()>0.02){
+      global_path_samples_.push_back(end_p);
+      global_path_versions_.push_back(map->hasGlobalGrid()?map->globalTileVersion(end_p.x(),end_p.y()):0u);
+    }
   }
 
   bool SCANReplanFSM::checkAndRepairDirtyGlobal()
@@ -1331,12 +1460,12 @@ namespace scan_planner
       if(d<best){best=d;nearest=int(i);}
     }
     int first=-1,last=-1;
-    static double last_live_global_refresh_s = -1e9;
+    bool any_live_blocked = false;
     for(size_t i=size_t(nearest);i<global_path_samples_.size();++i){
       const Eigen::Vector3d &pt = global_path_samples_[i];
       const bool tile_changed = map->globalTileVersion(pt.x(), pt.y()) != global_path_versions_[i];
       bool live_blocked = false;
-      if(!tile_changed && (now - last_live_global_refresh_s >= 1.2) &&
+      if(!tile_changed && (now - last_live_global_repair_s_ >= 1.2) &&
          (pt.head<2>() - odom_pos_.head<2>()).norm() <= 4.0 &&
          (pt.head<2>() - end_pt_.head<2>()).norm() > 0.35){
         const double seg_yaw = (i + 1 < global_path_samples_.size())
@@ -1347,43 +1476,55 @@ namespace scan_planner
       if(tile_changed || live_blocked){
         if(first<0)first=int(i);
         last=int(i);
-        if(live_blocked){
-          last_live_global_refresh_s = now;
-          force_global_refresh_ = true;
-          publishPlanningStatus("GLOBAL_REPAIR", "live_obstacle_blocks_global_path");
-          return true;
-        }
+        if(live_blocked) any_live_blocked = true;
       }
     }
     if(first<0)return false;
-    if(last-first+1>int(global_path_samples_.size()*0.5)){
+    if(any_live_blocked) last_live_global_repair_s_ = now;
+    if(last-first+1>int(global_path_samples_.size()*0.65)){
       force_global_refresh_=true;
       publishPlanningStatus("GLOBAL_REPAIR","dirty_segment_too_large");
       return true;
     }
-    for(int expand=0;expand<=2;++expand){
-      const int i0=std::max(1,first-1-expand),i1=std::min(int(global_path_samples_.size())-1,last+1+expand);
-      if(i1<=i0+1)return false;
-      const Eigen::Vector3d A=global_path_samples_[i0],B=global_path_samples_[i1];
-      if(!planner_manager_->planGlobalTraj(A,Eigen::Vector3d::Zero(),Eigen::Vector3d::Zero(),
-                                           B,Eigen::Vector3d::Zero(),Eigen::Vector3d::Zero()))continue;
-      auto& gd=planner_manager_->global_data_;
-      std::vector<Eigen::Vector3d> seg;
-      const double step=std::max(.2,planner_manager_->pp_.global_waypoint_spacing_);
-      for(double t=0.;t<=gd.global_duration_+1e-6;t+=step)seg.push_back(gd.getPosition(std::min(gd.global_duration_,t)));
-      if(seg.size()<2)continue;
-      std::vector<Eigen::Vector3d> combined(global_path_samples_.begin(),global_path_samples_.begin()+i0+1);
-      combined.insert(combined.end(),seg.begin()+1,seg.end());
-      combined.insert(combined.end(),global_path_samples_.begin()+i1,global_path_samples_.end());
+    // Local-segment global repair: splice a detour around [first, last] using a
+    // read-only A* segment query without discarding the rest of the global route
+    // or resetting homotopy lock.
+    const int n_samples = static_cast<int>(global_path_samples_.size());
+    for(int expand=0;expand<=3;++expand){
+      const int margin = 2 + expand * 2;
+      const int i0 = std::max(nearest, first - margin);
+      const int i1 = std::min(n_samples - 1, last + margin);
+      if(i1 <= i0) continue;
+      const bool anchor_at_odom = (i0 <= nearest + 1);
+      const Eigen::Vector3d A = anchor_at_odom ? odom_pos_ : global_path_samples_[i0];
+      const Eigen::Vector3d B = global_path_samples_[i1];
+      if ((B - A).head<2>().norm() < 0.25) continue;
+      const auto seg = planner_manager_->searchGlobalSegment(A, B);
+      if(seg.size() < 2) continue;
+      std::vector<Eigen::Vector3d> combined;
+      combined.reserve(static_cast<size_t>(n_samples) + seg.size());
+      if (!anchor_at_odom) {
+        for (int k = nearest + 1; k <= i0; ++k) combined.push_back(global_path_samples_[k]);
+      }
+      combined.insert(combined.end(), seg.begin() + 1, seg.end());
+      if (i1 + 1 < n_samples) {
+        combined.insert(combined.end(), global_path_samples_.begin() + i1 + 1, global_path_samples_.end());
+      }
+      if (combined.empty()) continue;
       if(!planner_manager_->planGlobalTrajWaypoints(odom_pos_,odom_vel_,Eigen::Vector3d::Zero(),
                                                     combined,Eigen::Vector3d::Zero(),Eigen::Vector3d::Zero()))continue;
+      force_global_refresh_ = false;
       publishGlobalPath();
-      publishPlanningStatus("GLOBAL_REPAIRED","dirty_segment_repaired");
-      RCLCPP_INFO(node_->get_logger(),"Global path repaired segment [%d,%d] (%zu samples)",i0,i1,combined.size());
+      publishPlanningStatus("GLOBAL_REPAIRED", any_live_blocked ? "live_segment_repaired" : "dirty_segment_repaired");
+      RCLCPP_INFO(node_->get_logger(),
+                  "Global path locally repaired segment [%d,%d] (anchor=%s, seg=%zu, total=%zu)",
+                  i0, i1, anchor_at_odom ? "odom" : "sample", seg.size(), combined.size());
       return true;
     }
+    // Local segment repair failed (e.g. corridor temporarily sealed): request
+    // cooldown-throttled global refresh without starving local detour planning.
     force_global_refresh_=true;
-    publishPlanningStatus("GLOBAL_REPAIR","dirty_segment_repair_failed");
+    publishPlanningStatus("GLOBAL_REPAIR", any_live_blocked ? "live_segment_repair_fallback" : "dirty_segment_repair_failed");
     return true;
   }
 
@@ -1461,6 +1602,39 @@ namespace scan_planner
     auto targetOccupancy = [&](const Eigen::Vector3d &pt) {
       return planner_manager_->grid_map_->getInflateOccupancy(pt, estimateYawFromSegment(odom_pos_, pt));
     };
+
+    // After a reverse, keep the global route but bias the *local* target away
+    // from the failed hit. Without this, the local target is still the next
+    // point on the old global path and the optimizer returns to the same
+    // collision corridor.
+    if (execution_progress_ && execution_progress_->goal_id == navigation_goal_id_ &&
+        execution_progress_->reverse_attempts > 0 && execution_progress_->has_blocked_hit) {
+      const Eigen::Vector2d chord = (local_target_pt_ - start_pt_).head<2>();
+      const double len = chord.norm();
+      const Eigen::Vector2d rel(execution_progress_->blocked_hit_x - start_pt_.x(),
+                                execution_progress_->blocked_hit_y - start_pt_.y());
+      if (len > .05 && rel.dot(chord) > 0.) {
+        const double cross = chord.x() * rel.y() - chord.y() * rel.x();
+        const double side = std::abs(cross) > .05 ? (cross > 0. ? -1. : 1.) : 1.;
+        const Eigen::Vector3d normal(-chord.y() / len, chord.x() / len, 0.);
+        // Offset is derived from geometry, not a fixed list:
+        //   required lateral clearance = robot envelope + environment margin + buffer
+        //   lateral distance of the hit from the current chord reduces the offset
+        double robot_radius = 0.35;
+        const auto poly = planner_manager_->grid_map_->getFootprintPolygon();
+        for (const auto &v : poly) robot_radius = std::max(robot_radius, v.norm());
+        robot_radius += planner_manager_->grid_map_->getFootprintRadius() + .10;
+        const double hit_lateral = std::abs(cross) / len;
+        const double base_offset = std::clamp(robot_radius - hit_lateral + .15, .20, 1.0);
+        for (double scale : {1.0, .65, 1.35, .40}) {
+          const Eigen::Vector3d candidate = local_target_pt_ + side * (base_offset * scale) * normal;
+          if (targetOccupancy(candidate) == 0) {
+            local_target_pt_ = candidate;
+            break;
+          }
+        }
+      }
+    }
 
     if (planner_manager_->grid_map_->usesRealtimeReference()) {
       const auto map=planner_manager_->grid_map_;

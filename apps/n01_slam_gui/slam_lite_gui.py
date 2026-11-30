@@ -89,51 +89,129 @@ from sensor_msgs.msg import Imu, PointCloud2, JointState
 from std_msgs.msg import Bool, String, Float64
 from std_srvs.srv import Trigger
 
-# ---------------------------------------------------------------------------
-# 常量 / 接口清单
-# ---------------------------------------------------------------------------
-def _detect_rosk() -> str:
-    """slam3d release 根目录。
-
-    优先 $SLAM_ROSK；否则从 AMENT_PREFIX_PATH 里找 lite console 所在树
-    （source 哪棵树就用哪棵）；都没有时退回项目默认的 slam3d_20261118。
-    """
-    env = os.environ.get("SLAM_ROSK", "").strip()
-    if env:
-        return env.rstrip("/")
-    tail = "/install/hivecore_slam3d_lite_console"
-    for p in os.environ.get("AMENT_PREFIX_PATH", "").split(":"):
-        if p.endswith(tail):
-            return p[: -len(tail)]
-    return "/home/demo/lyy/slam3d_20261118"
-
-
-ROSK = _detect_rosk()
+from gui_config import (
+    ACCENT,
+    APP_DIR,
+    BACKEND_FAST_LIO,
+    BACKEND_OPTIONS,
+    BACKEND_VENDOR,
+    CENSUS_TOPICS,
+    COL_ERR,
+    COL_IDLE,
+    COL_MAP,
+    COL_OK,
+    COL_RELOC,
+    COL_TRACK,
+    COL_WARN,
+    DEFAULT_FAST_LIO_MAP,
+    DEFAULT_MAP_PATH,
+    DESK_CHAIN_NODES,
+    FAST_LIO_NODES,
+    FAST_MODE_OFFLINE,
+    FAST_MODE_REALTIME,
+    FITNESS_THRESHOLD,
+    GLOBAL_PATH_TOPIC,
+    GOAL_TOPIC,
+    GRID,
+    GRID_IMAGE_PX,
+    GRID_MAX_N,
+    GRID_RES,
+    GROUND_CLEARANCE_M,
+    GUARD_SCRIPT,
+    GUI_CONFIG_DIR,
+    INITIAL_POSE_TOPIC,
+    LOCALIZATION_PARAMS,
+    LOCAL_PATH_TOPIC,
+    LOC_NODE,
+    LOC_SRV_DESC,
+    MAPPING_BAG_DIR,
+    MAPPING_PARAMS,
+    MAP_NODE,
+    MAP_SRV_DESC,
+    MAX_PTS_VIEW,
+    MUTED,
+    NAV_ENTRY,
+    NAV_REPO,
+    NAV_RVIZ_CONFIG,
+    NODE_EXEC_HINTS,
+    OCCUPANCY_GRID_DIR,
+    REPO_ROOT,
+    ROSK,
+    RUNTIME_DIR,
+    SERVICES_DEF,
+    SEVERITY,
+    SLAM_MAPS_DIR,
+    STATIC_TF_PARAMS,
+    SURFACE,
+    TEXT,
+    TOPICS_DEF,
+    TRAIL_C,
+    TRAIL_MAX,
+    UNMANAGED_HINTS,
+    _GRID_MIN_INTERVAL_S,
+    _PROC_DENY,
+    detect_rosk as _detect_rosk,
+    has_rosk_prefix,
+)
+from gui_process_census import (
+    _abs_name,
+    _fmt_proc,
+    _is_protected,
+    _node_hints,
+    _pid_alive,
+    _proc_start_ticks,
+    _ps_snapshot,
+    _safe_signal_record,
+    collect_unmanaged_residue,
+    compute_node_kill_plan,
+    host_procs,
+    pc2_to_xyz as _pc2_to_xyz_impl,
+    run_node_kill,
+)
+from gui_state import AppState, _DESK_LOG_NOISE, _keep_desk_line, walk
+from gui_map_render import (
+    GRID_COLORS,
+    _BLANK_PNG,
+    _GRID_BASE,
+    _GRID_BASE_PTS,
+    _GRID_BOTH,
+    _GRID_CLEARED,
+    _GRID_FREE,
+    _GRID_LIVE,
+    _GRID_REACHABLE,
+    _GRID_REF,
+    _GRID_UNASSESSED,
+    _GRID_UNKNOWN,
+    _OCC_BASE_CACHE,
+    _map_xy_to_pixel,
+    _paint_envelope_conflicts,
+    _paint_goal_robot,
+    _placeholder_png,
+    _points_to_grid_layer,
+    load_occupancy_base_for_pcd,
+    rasterize_points,
+    save_posterior_map,
+    summarize_posterior_changes,
+)
 
 
 def _has_rosk_prefix() -> bool:
     """True when AMENT_PREFIX_PATH contains packages from the selected release."""
-    root = os.path.join(ROSK, "install").rstrip("/") + "/"
-    return any(prefix.startswith(root)
-               for prefix in os.environ.get("AMENT_PREFIX_PATH", "").split(":")
-               if prefix)
-MAX_PTS_VIEW = 6000          # 每帧下采样显示点数
-TRAIL_MAX = 400              # 轨迹保留点数
-LOC_NODE = "/localization_lite_node"
-MAP_NODE = "/mapping_lite_node"
-BACKEND_VENDOR = "甲方 SLAM3D Lite"
-BACKEND_FAST_LIO = "自部署 FAST-LIO2"
-BACKEND_OPTIONS = [BACKEND_VENDOR, BACKEND_FAST_LIO]
-FAST_MODE_OFFLINE = "离线地图（建图 / 加载 PCD 定位）"
-FAST_MODE_REALTIME = "实时（边建图边导航）"
-DEFAULT_FAST_LIO_MAP = "/home/demo/lyy/n01_runtime/slam/fast_lio_map.pcd"
-INITIAL_POSE_TOPIC = "/initialpose"
+    return has_rosk_prefix(ROSK)
+
+
+# Public UI/topic constants (mirrored from gui_config for contract tests)
 GOAL_TOPIC = "/move_base_simple/goal"
 GLOBAL_PATH_TOPIC = "/planning/global_path"
 LOCAL_PATH_TOPIC = "/n01/navigation/path"
+STATIC_TF_PARAMS = os.path.join(NAV_REPO, "config", "n01_static_tf_params.yaml")
+BACKEND_VENDOR = "甲方 SLAM3D Lite"
+BACKEND_FAST_LIO = "自部署 FAST-LIO2"
+FAST_MODE_OFFLINE = "离线地图（建图 / 加载 PCD 定位）"
+FAST_MODE_REALTIME = "实时（边建图边导航）"
+
+
 # Mapping and its replay bag are one lifecycle: one start, one close.
-MAPPING_BAG_DIR = os.path.abspath(os.path.expanduser(
-    os.environ.get("N01_MAPPING_BAG_DIR", "~/lyy/slam_data/bags")))
 _DEFAULT_BAG_TOPICS = (
     "/livox/lidar", "/livox/imu", "/livox/lidar/geo_filtered",
     "/imu/data", "/imu/rpy/filtered", "/odom",
@@ -146,578 +224,20 @@ MAPPING_BAG_TOPICS = tuple(
     item.strip() for item in os.environ.get(
         "N01_MAPPING_BAG_TOPICS", ",".join(_DEFAULT_BAG_TOPICS)).split(",")
     if item.strip()) or _DEFAULT_BAG_TOPICS
-FITNESS_THRESHOLD = 0.030
-GRID_RES = 0.08
-GRID_IMAGE_PX = 560
-GROUND_CLEARANCE_M = 0.06
-_GRID_MIN_INTERVAL_S = 0.30
-GRID_MAX_N = 600
 _GRID_DIAG = {}
-
-# 会话配色（dark 面）
-COL_IDLE = "#8a8a85"
-COL_RELOC = "#c98500"
-COL_TRACK = "#199e70"
-COL_MAP = "#9ec5f4"
-COL_OK = "#199e70"
-COL_WARN = "#c98500"
-COL_ERR = "#e66767"
-ACCENT = "#d95926"
-TRAIL_C = "#c3c2b7"
-SURFACE = "#1a1a19"
-TEXT = "#f0efec"
-MUTED = "#9a9a92"
-GRID = "#2a2a28"
-
-LOC_SRV_DESC = {
-    "load_map": "重新读取 map_path 参数并加载地图（成功后回重定位）",
-    "activate_localization": "激活定位：空闲 → 重定位",
-    "deactivate_localization": "停用定位：不再发布位姿 / TF / 地图",
-    "enter_tracking": "进入追踪（先确认重定位已收敛）",
-    "enter_relocalization": "回到重定位（保留位姿板）",
-}
-MAP_SRV_DESC = {
-    "activate_mapping": "开始建图（从零开始）",
-    "deactivate_mapping": "结束建图：保存 PCD、停止录包、清空内存",
-    "save_map": "保存地图快照（不停止录包）",
-}
-
-TOPICS_DEF = [
-    ("/loc_status", "hivecore_slam3d_lite_localization/msg/LocStatus", "订阅",
-     "定位会话 / 地图 / 收敛状态"),
-    ("/robot_pose", "nav_msgs/msg/Odometry", "订阅", "map 下的定位位姿（仅活动会话）"),
-    ("/body_pose", "nav_msgs/msg/Odometry", "订阅", "导航输入（定位适配 + 运动补偿）"),
-    ("/localization_map", "sensor_msgs/msg/PointCloud2", "订阅", "已加载 PCD（2s/次，体素 0.2m）"),
-    ("/mapping_status", "hivecore_slam3d_lite_mapping/msg/MappingStatus", "订阅", "建图会话 idle | mapping"),
-    ("/cloud_map", "sensor_msgs/msg/PointCloud2", "订阅", "建图累计点云（2s/次）"),
-    ("/livox/lidar/geo_filtered", "sensor_msgs/msg/PointCloud2", "订阅", "SLAM 输入云（判断上游存活）"),
-    ("/initialpose", "geometry_msgs/msg/PoseWithCovarianceStamped", "发布", "仅重定位会话接受"),
-]
-SERVICES_DEF = [
-    (LOC_NODE + "/load_map", "std_srvs/srv/Trigger"),
-    (LOC_NODE + "/activate_localization", "std_srvs/srv/Trigger"),
-    (LOC_NODE + "/deactivate_localization", "std_srvs/srv/Trigger"),
-    (LOC_NODE + "/enter_tracking", "std_srvs/srv/Trigger"),
-    (LOC_NODE + "/enter_relocalization", "std_srvs/srv/Trigger"),
-    (MAP_NODE + "/activate_mapping", "std_srvs/srv/Trigger"),
-    (MAP_NODE + "/deactivate_mapping", "std_srvs/srv/Trigger"),
-    (MAP_NODE + "/save_map", "std_srvs/srv/Trigger"),
-]
-
-SEVERITY = {"info": "INFO", "ok": " OK ", "warn": "WARN", "err": "ERR "}
-
-
-# ---------------------------------------------------------------------------
-# 节点体检：重名检测 + 宿主进程解析（只读；停止需显式确认）
-# ---------------------------------------------------------------------------
-# 节点名 → 命令行特征。只用于把 ROS 节点映射到宿主进程，不用于启动任何东西。
-# 注意 robot_state_publisher 在 hivecore_robot_description 里的可执行文件名是
-# mount_tf_publisher_node，所以两个特征都要匹配。
-NODE_EXEC_HINTS: dict[str, tuple[str, ...]] = {
-    "n01_ground_reference": ("n01_ground_reference",),
-    "localization_lite_node": ("localization_lite_node",),
-    "mapping_lite_node": ("mapping_lite_node",),
-    "complementary_filter_gain_node": ("complementary_filter_node",),
-    "lidar_cloud_preprocess_node": ("lidar_cloud_preprocess_node",),
-    "lidar_cloud_geometric_filter_z_node": ("lidar_cloud_geometric_filter_node",),
-    "static_tf_publisher_node": ("static_tf_publisher_node",),
-    "robot_state_publisher": ("mount_tf_publisher_node", "robot_state_publisher"),
-    "vis_world_localization": ("vis_world_localization",),
-    "vis_world_mapping": ("vis_world_mapping",),
-    "foxglove_bridge": ("foxglove_bridge",),
-    # Display matching only: _PROC_DENY keeps all Livox processes protected.
-    "livox_lidar_publisher": ("livox_ros_driver2_node",),
-    # Navigation stack: same repo, may be started from a terminal instead of
-    # this GUI, so they are listed here and gated by the "external" opt-in.
-    "scan_planner_node": ("scan_planner_node",),
-    "n01_navigation_controller": ("n01_navigation_controller",),
-    "n01_hive2_trajectory_monitor": ("n01_hive2_trajectory_monitor",),
-    "n01_live_scan_goal_gate": ("n01_live_scan_goal_gate",),
-    "n01_static_map": ("static_map_node",),
-    "n01_robot_footprint": ("n01_robot_footprint",),
-    "n01_environment_display": ("n01_environment_display",),
-    "n01_realtime_reference": ("n01_realtime_reference",),
-    "n01_live_scan_bridge": ("live_scan_bridge",),
-    "n01_localization_adapter": ("n01_localization_adapter",),
-}
-# 命令行命中这些特征 → 一律不列入可停止目标（甲方底盘 / 腿控 / 手柄 / 传感器）。
-_PROC_DENY = (
-    "/opt/hivecore", "livox", "chassis", "controller_manager", "hive2_leg",
-    "legs_", "joy_", "battery", "wheel", "ethercat", "motor", "lpms",
-    "person_follow", "steer_drive", "slam_lite_gui",
-)
-# 关键话题：同一话题出现多个发布者 = 同一路数据有多个权威源。
-CENSUS_TOPICS = (
-    "/cmd_vel",
-    "/imu/data", "/imu/rpy/filtered", "/livox/imu", "/livox/lidar",
-    "/livox/lidar/geo_filtered",
-    "/odom", "/loc_status", "/robot_pose", "/localization_map", "/cloud_map",
-    "/mapping_status", "/n01/localization/pose", "/n01/localization/status",
-    "/cloud", "/body_pose", "/planning/global_path",
-    "/n01/live_navigation/hive2_candidate_path",
-    "/n01/live_navigation/readiness", "/grid_map/static_occupancy",
-    "/grid_map/occupancy",
-    # 静态 TF 出现多个发布者 = 重复的 robot_state_publisher，属必须可见的
-    # 多源问题（GUI 本身只订阅，不发布 TF）。不在 CHAIN_COLUMNS 中，
-    # 只参与普查，不影响任何节点的“新鲜度”判定。
-    "/tf_static",
-)
-# desk 的前置链节点：起 new desk 前若已存在，说明有旧 desk 残留（或外部终端在跑）。
-DESK_CHAIN_NODES = (
-    "/complementary_filter_gain_node", "/lidar_cloud_preprocess_node",
-    "/static_tf_publisher_node", "/robot_state_publisher",
-    "/n01_ground_reference", "/n01_localization_adapter",
-    "/n01_mapping_scan_sampler",
-)
-FAST_LIO_NODES = (
-    "/n01/fast_lio/mapping", "/n01_fast_lio_relocalizer",
-    "/n01_fast_lio_pose_adapter",
-)
-# 看门狗：GUI 进程消失时自动停掉整个 desk 进程组，避免 launch 被收养后
-# complementary_filter 等叶子以 ppid=1 孤儿形式继续发布。
-GUARD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "tools", "desk_guard.py")
-
-
-def _abs_name(name: str, ns: str) -> str:
-    ns = (ns or "/").rstrip("/")
-    return f"{ns}/{name}" if ns else f"/{name}"
-
-
-def _proc_start_ticks(pid: int) -> int | None:
-    """Linux /proc starttime（字段 22），用于防止 PID 复用误发信号。"""
-    try:
-        with open(f"/proc/{pid}/stat", "rb") as fh:
-            raw = fh.read().decode("ascii", "replace")
-        fields = raw.rsplit(") ", 1)[1].split()
-        return int(fields[19])
-    except (OSError, IndexError, ValueError):
-        return None
-
-
-def _safe_signal_record(record: dict, sig: int) -> bool:
-    """只向快照中同一 PID、同一启动时刻的进程发信号。"""
-    pid = int(record["pid"])
-    expected = record.get("start_ticks")
-    if expected is None or _proc_start_ticks(pid) != expected:
-        return False
-    try:
-        os.kill(pid, sig)
-        return True
-    except ProcessLookupError:
-        return False
-
-
-def _ps_snapshot() -> list[dict]:
-    """一次 ps 快照：(pid, ppid, pgid, etime, cmd)。失败返回空列表。"""
-    try:
-        out = subprocess.run(["ps", "-eo", "pid=,ppid=,pgid=,etime=,cmd="],
-                             capture_output=True, text=True, timeout=5)
-    except Exception:  # noqa: BLE001
-        return []
-    rows = []
-    for line in out.stdout.splitlines():
-        parts = line.strip().split(None, 4)
-        if len(parts) < 5:
-            continue
-        try:
-            pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
-        except ValueError:
-            continue
-        start_ticks = _proc_start_ticks(pid)
-        rows.append({"pid": pid, "ppid": ppid, "pgid": pgid,
-                     "etime": parts[3], "cmd": parts[4],
-                     "start_ticks": start_ticks})
-    return rows
-
-
-def _is_protected(cmd: str) -> bool:
-    return any(tok in cmd for tok in _PROC_DENY)
-
-
-def _pid_alive(pid: int) -> bool:
-    """进程是否还活着。僵尸（Z）算已死——它只剩一个 pid，不再执行任何代码。"""
-    try:
-        with open(f"/proc/{pid}/stat", "rb") as f:
-            raw = f.read().decode("ascii", "replace")
-        rest = raw.rsplit(") ", 1)[1].split()
-        if rest and rest[0] == "Z":
-            return False
-        return True
-    except FileNotFoundError:
-        return False
-    except (OSError, IndexError):
-        pass                      # /proc 不可读时退回 kill(0) 探测
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _fmt_proc(p: dict) -> str:
-    """宿主进程 → “pid 123（pgid 123，up 01:02）”。
-
-    pgid 用来判断两个同名节点是不是同一个 launch 拉起的；up 用来区分
-    “谁更老”——重名时通常该停的是启动更早的那一份。
-    """
-    extra = []
-    if p.get("pgid"):
-        extra.append(f"pgid {p['pgid']}")
-    if p.get("etime"):
-        extra.append(f"up {p['etime']}")
-    return "pid " + str(p["pid"]) + ("（" + "，".join(extra) + "）" if extra else "")
-
-
-def _node_hints(node_name: str) -> tuple[str, tuple | None]:
-    """节点绝对名 → (匹配用短名, 白名单 hints)。命名空间节点按最后一段匹配。"""
-    base = node_name.lstrip("/")
-    short = base.rsplit("/", 1)[-1]
-    return short, (NODE_EXEC_HINTS.get(base) or NODE_EXEC_HINTS.get(short))
-
-
-def host_procs(node_name: str, snap: list[dict] | None = None) -> tuple[list[dict], bool]:
-    """节点 → (宿主进程, 是否命中可停止白名单)。只读，仅供展示。
-
-    白名单外的节点（例如 N01 导航栈）按节点名做宽松匹配，仅用于在体检页
-    指出是哪个 pid/pgid 占了同名节点；本 GUI 不会停止白名单外的进程。
-    """
-    short, hints = _node_hints(node_name)    # 命名空间节点按最后一段匹配
-    known = hints is not None
-    if not known:
-        if len(short) < 5:     # /tf、/map 这类短名匹配面太大，宁可不猜
-            return [], False
-        hints = (short,)
-    snap = _ps_snapshot() if snap is None else snap
-    me = os.getpid()
-    return ([r for r in snap if r["pid"] != me and any(h in r["cmd"] for h in hints)],
-            known)
-
-
-# 未托管残留识别仅用于只读展示。PPID=1 不能证明进程属于本 GUI，
-# 因此本 GUI 不会自动向这类进程发送信号；只有 ProcManager 登记的专属会话组可自动清理。
-UNMANAGED_HINTS: tuple[str, ...] = tuple(dict.fromkeys(
-    [h for hints in NODE_EXEC_HINTS.values() for h in hints]
-    + ["localization_lite_desk.launch.py", "mapping_lite_desk.launch.py",
-       "desk_guard.py"]
-))
-
-def collect_unmanaged_residue(snap: list[dict] | None = None) -> list[dict]:
-    """只读列出疑似未托管残留；PPID=1 不是所有权证明，禁止自动清理。"""
-    snap = _ps_snapshot() if snap is None else snap
-    me = os.getpid()
-    try:
-        my_pgid = os.getpgid(0)
-    except ProcessLookupError:
-        my_pgid = -1
-    out = []
-    for r in snap:
-        if r["pid"] == me or r.get("ppid") != 1:
-            continue
-        if r.get("pgid") == my_pgid or _is_protected(r["cmd"]):
-            continue
-        if any(h in r["cmd"] for h in UNMANAGED_HINTS):
-            out.append(r)
-    return out
 
 
 def node_kill_plan(node_name: str, snap: list[dict] | None = None) -> dict:
-    """节点 → {宿主进程, 可停止进程, 受保护进程, 相关 launch 父进程}。
-
-    纯计算（ps 快照可注入，便于测试）。不发送任何信号。
-    """
-    short, hints = _node_hints(node_name)
-    known = hints is not None
-    if not hints:
-        # Operator may type any node name. Keep the match long enough to avoid
-        # killing unrelated processes by a two-letter substring.
-        if len(short) < 6:
-            return {"node": node_name, "supported": False, "procs": [],
-                    "killable": [], "protected": [], "launch": []}
-        hints = (short,)
-    snap = _ps_snapshot() if snap is None else snap
-    by_pid = {r["pid"]: r for r in snap}
-    me = os.getpid()
-    procs = [r for r in snap
-             if r["pid"] != me and any(h in r["cmd"] for h in hints)]
-    protected = [r for r in procs if _is_protected(r["cmd"])]
-    managed_pgids = set()
-    manager = globals().get("PROCS")
-    if manager is not None:
-        with manager.lock:
-            managed_pgids = {int(item.get("pgid") or item["proc"].pid)
-                             for item in manager.procs.values()}
-    candidates = [r for r in procs if not _is_protected(r["cmd"])]
-    killable = [r for r in candidates if r.get("pgid") in managed_pgids]
-    unmanaged = [r for r in candidates if r.get("pgid") not in managed_pgids]
-    def launch_parents(rows: list[dict]) -> list[dict]:
-        out: list[dict] = []
-        seen: set[int] = set()
-        for r in rows:
-            cur, depth = r, 0
-            while depth < 8:
-                par = by_pid.get(cur["ppid"])
-                if par is None or par["pid"] == me or par.get("pgid") != r.get("pgid"):
-                    break
-                if ".launch.py" in par["cmd"]:
-                    if par["pid"] not in seen:
-                        seen.add(par["pid"])
-                        out.append(par)
-                    break
-                cur = par
-                depth += 1
-        return out
-    return {"node": node_name, "supported": True, "procs": procs,
-            "killable": killable, "unmanaged": unmanaged, "known": known,
-            "protected": protected, "launch": launch_parents(killable),
-            "external_launch": launch_parents(unmanaged)}
+    return compute_node_kill_plan(node_name, snap=snap, manager=globals().get("PROCS"))
 
 
 def execute_node_kill(node_name: str, include_external: bool = False) -> None:
-    """SIGINT 相关 launch 父进程 + 叶子进程，3s 后对残余 SIGKILL。
-
-    先杀 launch 是因为 desk 里 complementary_filter 是 respawn=True，
-    只杀叶子会被 launch 立刻重新拉起。
-    include_external=True 时也停止不在本 GUI 登记的进程；保护名单始终生效。
-    """
-    plan = node_kill_plan(node_name)
-    if not plan["supported"]:
-        push_log("warn", f"{node_name}: 名称太短或无法匹配，拒绝停止")
-        return
-    if plan["protected"]:
-        push_log("warn", f"{node_name}: 命中保护名单（底盘/雷达/手柄等），跳过 pid="
-                          f"{[r['pid'] for r in plan['protected']]}")
-    pids = {r["pid"] for r in plan["launch"]} | {r["pid"] for r in plan["killable"]}
-    external_launch = plan.get("external_launch", []) if include_external else []
-    if include_external:
-        pids |= {r["pid"] for r in plan["unmanaged"]}
-        pids |= {r["pid"] for r in external_launch}
-    pids.discard(os.getpid())
-    if not pids:
-        push_log("warn", f"{node_name}: 没有找到可停止的宿主进程（已退出 / 无权限）")
-        return
-    push_log("info", f"停止 {node_name}: SIGINT -> {sorted(pids)}"
-                      f"（含 launch {[r['pid'] for r in plan['launch']]}）")
-    records = {r["pid"]: r for r in plan["launch"] + plan["killable"] +
-               plan["unmanaged"] + external_launch}
-    for pid in sorted(pids):
-        record = records.get(pid)
-        if record is not None:
-            _safe_signal_record(record, signal.SIGINT)
-    deadline = time.monotonic() + 3.0
-    while time.monotonic() < deadline:
-        if not any(_pid_alive(p) for p in pids):
-            break
-        time.sleep(0.2)
-    left = [p for p in sorted(pids) if _pid_alive(p)]
-    for pid in left:
-        record = records.get(pid)
-        if record is not None:
-            _safe_signal_record(record, signal.SIGKILL)
-    if left:
-        push_log("warn", f"{node_name}: SIGINT 未生效，已 SIGKILL {left}")
-    else:
-        push_log("ok", f"{node_name}: 已停止")
+    run_node_kill(node_name, node_kill_plan(node_name),
+                  include_external=include_external, log_fn=push_log)
 
 
-# ---------------------------------------------------------------------------
-# PointCloud2 解析
-# ---------------------------------------------------------------------------
 def pc2_to_xyz(msg: PointCloud2) -> np.ndarray | None:
-    """按字段偏移把 PointCloud2 解析为 (N,3) float32。失败返回 None。"""
-    if msg is None or not msg.data or msg.point_step <= 0:
-        return None
-    try:
-        by_name = {f.name: f for f in msg.fields}
-        if not all(n in by_name for n in ("x", "y", "z")):
-            return None
-        offs = [by_name[n].offset for n in ("x", "y", "z")]
-        step = msg.point_step
-        n = len(msg.data) // step
-        if n == 0:
-            return None
-        arr = np.frombuffer(msg.data[: n * step], dtype=np.uint8).reshape(n, step)
-        xyz = np.empty((n, 3), dtype=np.float32)
-        for i, off in enumerate(offs):
-            raw = arr[:, off: off + 4].copy()
-            xyz[:, i] = raw.view(np.float32)[:, 0]
-        if msg.is_bigendian:
-            xyz = xyz.astype(">f4").astype(np.float32)
-        return xyz
-    except Exception as exc:  # noqa: BLE001
-        push_log("warn", f"点云解析失败: {exc}")
-        return None
-
-
-# ---------------------------------------------------------------------------
-# 共享状态
-# ---------------------------------------------------------------------------
-class AppState:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.pose_stamp_age_at_rx = None
-        self.pose_stamp_ns = 0
-        self.pose_revision = 0
-        self.pose_snapshot = None
-        self.odom_snapshot = None
-        self.joint_snapshot = None
-        self.recv_t: dict[str, float] = {
-            k: 0.0 for k in
-            ("loc_status", "mapping_status", "pose", "loc_map", "cloud_map",
-             "input_cloud", "nav_static", "nav_dynamic", "nav_ready",
-             "goal_status", "nav_health", "plan_path", "feasibility", "global_path")
-        }
-        # 最近 2 s 内各话题的接收时间戳，用于在数据链上显示实时 Hz（只读监测）。
-        self.rate_win: dict[str, list[float]] = {}
-        self.loc = {
-            "session": "—", "map_loaded": None, "reloc_ok": None,
-            "reloc_fitness": None, "map_path": "—",
-        }
-        self.mapping = {"session": "—", "save_dir": "—"}
-        self.pose = None            # (x, y, yaw)
-        self.ground_model = None     # measured map plane, never inferred from pose z
-        self.pose_z = None          # map<-base_link z
-        self.pose_frame = ""
-        self.pose_child_frame = ""
-        self.body_root_model_ready = None
-        self.trail: deque[tuple[float, float, float]] = deque(maxlen=TRAIL_MAX)
-        self.loc_pts: np.ndarray | None = None
-        self.loc_seq = 0
-        self.cloud_pts: np.ndarray | None = None
-        self.cloud_seq = 0
-        self.robot_projection=None
-        self.robot_projection_error='等待运行中的URDF'
-        self.projection_joints={};self.projection_joint_times={}
-        self.projection_seq=0;self.body_tilt=(0.,0.)
-        self.nav_inflated_pts=None;self.nav_inflated_seq=0
-        self.ground_live_frames=deque(maxlen=30)
-        self.live_pts = None
-        self.live_seq = 0
-        self.nav_static_pts: np.ndarray | None = None
-        self.nav_dyn_pts: np.ndarray | None = None
-        self.nav_scan_stamp_ns = 0
-        self.nav_fused_pts=None;self.nav_risk_pts=None;self.nav_risk_seq=0
-        self.ref_grid=None;self.live_grid=None;self.grid_seq=0
-        self.search_grid=None
-        self.mapping_floor_cells=set()
-        self.nav_map_seq = 0
-        self.nav_ready = None
-        self.nav_speed_mps = .4
-        self.motion_feedback = MotionFeedback()
-        self.navigation_task = NavigationTaskView()
-        self.motion_events = queue.Queue()
-        self.motion_result = "尚未执行"
-        self.goal_status: dict = {}
-        self.nav_health: dict = {}
-        self.readiness: dict = {}   # 桥接 0.5s 诊断 JSON（各上游新鲜度门控）
-        self.feasibility: dict = {}
-        self.scene_status: dict = {}
-        self.external_goal_yaw = None
-        self.goal_target: tuple[float, float] | None = None
-        self.goal_failed = False
-        self.plan_goal_distance: float | None = None
-        self.plan_xy: list[tuple[float, float]] = []
-        self.plan_pts = 0
-        self.plan_frame = ""
-        self.plan_seq = 0
-        self.plan_active = False      # latest candidate is inside its time window
-        self.plan_stale = False       # last non-empty candidate expired
-        self.plan_pending = False     # a new goal is waiting for its plan
-        self.plan_goal_ns = 0          # wall-clock time of the newest goal
-        self.plan_success_ns = 0       # wall-clock time a fresh active local path arrived
-        self.plan_success_stamp_ns = 0  # Path header stamp of that success
-        self.goal_seq = 0              # newest goal transaction
-        self.global_xy: list[tuple[float, float]] = []
-        self.global_pts = 0
-        self.global_seq = 0
-        self.global_frame = ""
-        self.global_active = False
-        self.global_stale = False
-        self.global_pending = False
-        self.global_success_ns = 0
-        self.global_goal_distance: float | None = None
-        self.ros_ready = False
-        self.ros_error = ""     # rclpy 未能启动时的具体原因（页面显示用）
-        self.cmdq: queue.Queue = queue.Queue()
-        self.pending_initialpose = None
-        self.pending_goal = None
-        self.log_q: queue.Queue = queue.Queue()
-        # 节点在位（由 /get_parameters 服务就绪推断，~1s 刷新）
-        self.loc_node_up = False
-        self.map_node_up = False
-        # 节点普查（1 Hz，rclpy 图 API，只读）
-        self.node_rows: list[dict] = []       # [{name,count,procs,protected,supported}]
-        self.dup_groups: list[str] = []       # 出现 >1 次的节点名
-        self.topic_pubs: dict[str, list[str]] = {}   # 话题 -> 发布者绝对名
-        self.census_at = 0.0
-
-    def recv(self, key: str) -> None:
-        now = time.monotonic()
-        with self.lock:
-            self.recv_t[key] = now
-            ts = self.rate_win.setdefault(key, [])
-            ts.append(now)
-            # 只保留 2 s 窗口内的事件；短列表不裁剪，长列表一次成型
-            if len(ts) > 64:
-                self.rate_win[key] = [t for t in ts if now - t <= 2.0]
-
-    def age_of(self, key: str) -> float | None:
-        with self.lock:
-            t = self.recv_t.get(key, 0.0)
-        return None if t == 0.0 else time.monotonic() - t
-
-    def rate_of(self, key: str) -> float:
-        """最近 2 s 内该话题的近似发布频率（一次性的规划结果可能为 0）。"""
-        now = time.monotonic()
-        with self.lock:
-            ts = self.rate_win.get(key, ())
-            cnt = sum(1 for t in ts if now - t <= 2.0)
-        return cnt / 2.0
-
-    def clear_path_display(self) -> None:
-        """Clear paths/candidates but keep task result and execution feedback."""
-        self.plan_xy = []
-        self.plan_pts = 0
-        self.plan_active = False
-        self.plan_stale = False
-        self.plan_seq += 1
-        self.global_xy = []
-        self.global_pts = 0
-        self.global_active = False
-        self.global_stale = False
-        self.global_seq += 1
-
-    def clear_task_display(self) -> None:
-        """Clear task-scoped overlays; keep maps, pose and current footprint."""
-        self.plan_xy = []
-        self.plan_pts = 0
-        self.plan_frame = ""
-        self.plan_active = False
-        self.plan_stale = False
-        self.plan_pending = False
-        self.plan_success_ns = 0
-        self.plan_success_stamp_ns = 0
-        self.plan_seq += 1
-        self.global_xy = []
-        self.global_pts = 0
-        self.global_frame = ""
-        self.global_active = False
-        self.global_stale = False
-        self.global_pending = False
-        self.global_success_ns = 0
-        self.global_seq += 1
-        self.goal_failed = False
-        self.goal_target = None
-        self.external_goal_yaw = None
-        self.plan_goal_distance = None
-        self.global_goal_distance = None
-        self.plan_goal_ns = 0
-        self.motion_feedback = MotionFeedback()
-        self.motion_result = "尚未执行"
-        if isinstance(getattr(self, "feasibility", None), dict):
-            self.feasibility.pop("failure_context", None)
+    return _pc2_to_xyz_impl(msg, log_fn=push_log)
 
 
 # Share the complete process state as well as the worker.  A few embedding
@@ -733,21 +253,6 @@ if not isinstance(_state_registry, dict) or _state_registry.get("pid") != os.get
 STATE = _state_registry["state"]
 
 
-# Routine mapping INFO lines flood the operator log; warnings/errors always pass.
-_DESK_LOG_NOISE = (
-    'mapping_lite[icp]', 'mapping_lite[scan]', 'mapping_lite[cloud_map]',
-    'mapping_scan_counts', 'pose_forward_stats', 'status_forward_stats',
-    'lidar_cloud_preprocess', 'complementary_filter', 'octomap',
-)
-
-
-def _keep_desk_line(line: str) -> bool:
-    low = (line or '').lower()
-    if any(tag in low for tag in ('[warn]', '[error]', '[fatal]', 'error:', 'failed')):
-        return True
-    return not any(tag in line for tag in _DESK_LOG_NOISE)
-
-
 def push_log(sev: str, text: str) -> None:
     STATE.log_q.put(f"[{time.strftime('%H:%M:%S')}] {SEVERITY.get(sev, sev)} {text}")
 
@@ -758,17 +263,13 @@ def publish_motion_events(events) -> None:
         STATE.motion_events.put(event)
         # Preserve execution results across browser reconnects and GUI restarts.
         try:
-            folder = REPO_ROOT.parent / 'n01_runtime' / 'logs'
+            folder = RUNTIME_DIR / 'logs'
             folder.mkdir(parents=True, exist_ok=True)
             with (folder / 'gui_motion_events.jsonl').open('a', encoding='utf-8') as stream:
                 stream.write(json.dumps(dict(timestamp=time.strftime('%Y-%m-%d %H:%M:%S'),
                                              **event), ensure_ascii=False) + '\n')
         except OSError as exc:
             push_log('warn', f'运动事件日志写入失败：{exc}')
-
-
-def walk(x, y, z, w) -> float:
-    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
 # ---------------------------------------------------------------------------
@@ -1364,7 +865,9 @@ class RosWorker:
         if xyz is not None and body is not None:
             xyz=xyz[np.abs(xyz[:,2]-body[2])<=.05]
             if len(xyz):
-                _,ids=np.unique(np.floor(xyz[:,:2]/.05).astype(np.int32),axis=0,return_index=True)
+                q=np.floor(xyz[:,:2]/.05).astype(np.int64)
+                keys=(q[:,0]<<32)^(q[:,1]&0xFFFFFFFF)
+                _,ids=np.unique(keys,return_index=True)
                 xyz=xyz[ids]
         with STATE.lock:
             STATE.nav_inflated_pts=xyz;STATE.nav_inflated_seq+=1
@@ -1423,9 +926,11 @@ class RosWorker:
         STATE.recv("feasibility")
 
     def _on_nav_fused(self,msg):
+        STATE.recv('nav_fused')
+        if not self._allow_cloud_decode('nav_fused', 0.50):
+            return
         xyz=pc2_to_xyz(msg)
         with STATE.lock:STATE.nav_fused_pts=xyz;STATE.nav_map_seq+=1
-        STATE.recv('nav_fused')
 
     def _on_reference_grid(self,msg):
         try:
@@ -1442,6 +947,9 @@ class RosWorker:
         STATE.recv('grid_map')
 
     def _on_live_grid(self,msg):
+        STATE.recv('grid_map')
+        if getattr(STATE,'live_grid',None) is not None and not self._allow_cloud_decode('live_grid', 0.45):
+            return
         try:
             data=np.asarray(msg.data,dtype=np.int8).reshape(msg.info.height,msg.info.width)
         except Exception:  # noqa: BLE001
@@ -1453,11 +961,12 @@ class RosWorker:
             STATE.grid_seq+=1
         if first:
             push_log('info', f"实时栅格已收到：{data.shape[1]}×{data.shape[0]}，占用 {int((data==100).sum())}")
-        STATE.recv('grid_map')
 
     def _on_search_grid(self, msg):
         if (msg.header.frame_id != 'map' or msg.info.resolution <= 0
                 or msg.info.width * msg.info.height != len(msg.data)):
+            return
+        if getattr(STATE, 'search_grid', None) is not None and not self._allow_cloud_decode('search_grid', 0.45):
             return
         data = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
         with STATE.lock:
@@ -1466,6 +975,8 @@ class RosWorker:
             STATE.grid_seq += 1
 
     def _on_global_grid(self,msg):
+        if getattr(STATE,'global_grid',None) is not None and not self._allow_cloud_decode('global_grid', 0.45):
+            return
         try:
             data=np.asarray(msg.data,dtype=np.int8).reshape(msg.info.height,msg.info.width)
         except Exception:  # noqa: BLE001
@@ -1476,9 +987,11 @@ class RosWorker:
             STATE.grid_seq+=1
 
     def _on_nav_risk(self,msg):
+        STATE.recv('nav_risk')
+        if not self._allow_cloud_decode('nav_risk', 0.45):
+            return
         xyz=pc2_to_xyz(msg)
         with STATE.lock:STATE.nav_risk_pts=xyz;STATE.nav_risk_seq+=1
-        STATE.recv('nav_risk')
 
     def _on_scene_status(self,msg):
         with STATE.lock:STATE.scene_status=self._json_or_empty(msg.data)
@@ -2262,7 +1775,7 @@ class ProcManager:
             "rviz", ["rviz2", "-d", config],
             "FAST-LIO2 实时建图 RViz" if realtime else "FAST-LIO2 重定位 RViz")
 
-    def start_navigation_execution(self, speed: float = 0.4, cbf_enabled: bool = False, task_id: str = '', goal_xy=None, start_disabled=False, route=False, final_yaw=True) -> bool:
+    def start_navigation_execution(self, speed: float = 0.4, cbf_enabled: bool = False, task_id: str = '', goal_xy=None, start_disabled=False, route=False, final_yaw=True, goal_yaw=None) -> bool:
         """Start the opt-in very-slow /cmd_vel path executor.
 
         只跟随经局部规划验证的统一路径，并使用原生四轮几何检查。
@@ -2276,13 +1789,16 @@ class ProcManager:
                "--ros-args", "-p", f"enabled:={str(not start_disabled).lower()}", "-p", f"task_id:={task_id}",
                "-p", f"cbf_enabled:={str(bool(cbf_enabled)).lower()}",
                "-p", f"max_speed_mps:={speed:.3f}",
-               "-p", "max_yaw_rate_radps:=0.22",
+               "-p", "max_yaw_rate_radps:=0.34",
                "-p", "max_accel_mps2:=0.25",
                "-p", f"require_final_yaw:={str(bool(route or final_yaw)).lower()}",
                "-p", f"follow_goal_updates:={str(route).lower()}"]
         if goal_xy is not None:
             cmd += ['-p','require_expected_goal:=true','-p',f'expected_goal_x:={float(goal_xy[0])}',
                     '-p',f'expected_goal_y:={float(goal_xy[1])}']
+            if goal_yaw is not None and math.isfinite(float(goal_yaw)):
+                cmd += ['-p','require_expected_goal_yaw:=true',
+                        '-p',f'expected_goal_yaw:={float(goal_yaw)}']
         return self._spawn("execution", cmd,
                            f"导航控制（max {speed:.3f} m/s，SCAN闭环）")
 
@@ -2389,20 +1905,8 @@ PROCS = _process_manager_registry['manager']
 
 
 # ---------------------------------------------------------------------------
-# N-01 导航生命周期：委托给导航仓库自己的进程组管理器
+# N-01 导航生命周期：路径常量统一来自 gui_config（Single Source of Truth）
 # ---------------------------------------------------------------------------
-NAV_REPO = os.path.abspath(os.path.expanduser(
-    os.environ.get("N01_NAV_REPO", str(REPO_ROOT))))
-NAV_ENTRY = os.path.join(NAV_REPO, "scripts", "n01_navigation.sh")
-# Vendor static TF publisher: use the N-01 override so lidar_link->imu_link->
-# livox_frame is published from YAML at desk startup, without waiting for the
-# optional live IMU calibration stream.
-STATIC_TF_PARAMS = os.path.join(NAV_REPO, "config", "n01_static_tf_params.yaml")
-GUI_CONFIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config")
-LOCALIZATION_PARAMS = os.path.join(GUI_CONFIG_DIR, "n01_localization_lite.yaml")
-MAPPING_PARAMS = os.path.join(GUI_CONFIG_DIR, "n01_mapping_lite.yaml")
-# Keep the page default aligned with the active custom localization YAML.
-DEFAULT_MAP_PATH = "/home/demo/lyy/slam_data/maps/mapping_lite_20261109_140536_087.pcd"
 try:
     _saved_ground = load_map_ground(DEFAULT_MAP_PATH)
 except (OSError, ValueError, KeyError, TypeError):
@@ -2410,7 +1914,6 @@ except (OSError, ValueError, KeyError, TypeError):
 DEFAULT_NAV_GROUND = (float(_saved_ground['a']*_saved_ground['reference_xy'][0]
                             +_saved_ground['b']*_saved_ground['reference_xy'][1]+_saved_ground['c'])
                       if _saved_ground else 0.0)
-NAV_RVIZ_CONFIG = os.path.join(NAV_REPO, "src", "n01_live_navigation", "rviz", "n01_live_navigation.rviz")
 _NAV_ACTION_LOCK = threading.Lock()
 
 def run_navigation_lifecycle(action: str, timeout: float | None = None,
@@ -3384,7 +2887,10 @@ async def start_navigation_motion() -> None:
         # yaw (or the current heading when the operator did not override it).
         # Always ask the controller to rotate in place after entering .08 m.
         final_yaw = True
-        ok=await _start_owned_motion(PROCS.start_navigation_execution,speed,cbf_enabled,task_id,target,True,False,final_yaw)
+        goal_yaw = getattr(STATE, 'external_goal_yaw', None)
+        if goal_yaw is None:
+            goal_yaw = getattr(STATE, 'goal_yaw_frozen', None)
+        ok=await _start_owned_motion(PROCS.start_navigation_execution,speed,cbf_enabled,task_id,target,True,False,final_yaw,goal_yaw)
         if ok:
             await _start_route_motion_when_ready(task_id,STATE.goal_seq,executor_authority=True)
     except asyncio.CancelledError:
@@ -3495,8 +3001,97 @@ def _mapping_navigation_ready():
     return mapping_ready(status, STATE.age_of('n01_status'))
 
 
+async def _prompt_save_posterior_map(posterior_grid, source_pcd: str, base_grid, base_boundary, ground_plane, ground_xy, drift_events: int = 0) -> None:
+    """After stopping navigation, let the operator choose to save the updated posterior map or skip."""
+    if not UI.available or posterior_grid is None:
+        return
+    stats = summarize_posterior_changes(posterior_grid, base_grid)
+    orig_stem = Path(source_pcd).stem if source_pcd else "posterior_map"
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    default_name = f"{orig_stem}_updated_{ts}"
+    with ui.dialog().props("persistent") as dlg, ui.card().classes("w-[28rem] gap-3"):
+        ui.label("保存本次导航更新后的后验地图？").classes("text-base font-bold")
+        ui.label(
+            f"先验底图：{orig_stem}（原底图不会被覆盖）"
+        ).classes("text-xs text-slate-400")
+        ui.label(
+            f"本次会话更新：擦除旧静态格 {stats['erased_cells']} · "
+            f"新增/确认障碍格 {stats['added_cells']} · 当前自由格 {stats['free_cells']}"
+        ).classes("text-xs text-cyan-300")
+        if drift_events > 0:
+            ui.label(
+                f"⚠ 本次会话检测到 {drift_events} 次定位漂移/旋转偏移，漂移期间已自动冻结地图写入，未写入重影墙。"
+            ).classes("text-xs text-amber-300")
+        name_input = ui.input("新地图名称", value=default_name).classes("w-full")
+        with ui.row().classes("w-full justify-end gap-2 mt-2"):
+            ui.button("跳过（保留原底图）", on_click=lambda: dlg.submit(None)).props("outline")
+            ui.button("保存为新地图", on_click=lambda: dlg.submit(name_input.value)).props("color=primary")
+    dlg.open()
+    chosen = await dlg
+    if not chosen:
+        push_log("info", "已跳过保存后验地图，原始先验底图保持不变")
+        return
+    try:
+        res = await asyncio.to_thread(
+            save_posterior_map,
+            posterior_grid,
+            str(chosen),
+            source_pcd=source_pcd or None,
+            base_grid=base_grid,
+            base_boundary=base_boundary,
+            ground_plane=ground_plane,
+            grid_out_dir=OCCUPANCY_GRID_DIR,
+            maps_out_dir=SLAM_MAPS_DIR,
+            pcd_reader=parse_pcd_xyz,
+        )
+        if res.get("pcd") and ground_plane is not None:
+            a, b, c = ground_plane
+            await asyncio.to_thread(
+                save_map_ground,
+                res["pcd"],
+                {"a": float(a), "b": float(b), "c": float(c), "support": 0, "residual": 0.0},
+                ground_xy or (0.0, 0.0),
+            )
+        msg = (
+            f"已保存新后验地图：{res['stem']} "
+            f"(PGM/PNG + {'PCD' if res.get('pcd') else '仅栅格'}，"
+            f"擦除 {res['erased_pixels']} px，新增 {res['added_pixels']} px)"
+        )
+        push_log("ok", msg)
+        notify_user(msg, type="positive")
+    except Exception as exc:  # noqa: BLE001
+        err = f"保存后验地图失败：{exc}"
+        push_log("err", err)
+        notify_user(err, type="negative")
+
+
 async def navigation_action(action: str) -> None:
     env_extra = None
+    stop_posterior_snapshot = None
+    if action == "stop":
+        with STATE.lock:
+            _pg = getattr(STATE, "global_grid", None)
+            _gm = getattr(STATE, "ground_model", None)
+            _pose = STATE.pose
+            _sc = dict(getattr(STATE, "scene_status", {}) or {})
+        if _pg is not None and bool(np.any(_pg[0] >= 0)):
+            _src_pcd = _selected_pcd_path()
+            _bg, _bb = _load_occupancy_base()
+            if _gm is not None:
+                _plane, _gxy = _gm
+                _gplane = (float(_plane.a), float(_plane.b), float(_plane.c))
+            else:
+                _gxy = (float(_pose[0]), float(_pose[1])) if _pose is not None else (0.0, 0.0)
+                _gplane = (0.0, 0.0, float(_grid_ground()))
+            stop_posterior_snapshot = (
+                (_pg[0].copy(), float(_pg[1]), float(_pg[2]), float(_pg[3]), float(_pg[4])),
+                _src_pcd,
+                _bg,
+                _bb,
+                _gplane,
+                _gxy,
+                int(_sc.get("posterior_drift_events", 0) or 0),
+            )
     if action == "start":
         if PROCS.running('desk') and not getattr(PROCS, 'slam_selection', {}).get('navigation_allowed', True):
             msg = '当前为离线建图：请结束并保存地图后进入定位，或停止后选择实时模式再建图导航。'
@@ -3606,6 +3201,10 @@ async def navigation_action(action: str) -> None:
     if ok and action in ('start','stop'):
         with STATE.lock:
             STATE.search_grid=None
+            if action=='stop':
+                STATE.global_grid=None
+                STATE.live_grid=None
+                STATE.ref_grid=None
             STATE.grid_seq=getattr(STATE,'grid_seq',0)+1
     if ok and action=='start':
         STATE.nav_speed_mps=float(env_extra['N01_NAV_SPEED'])
@@ -3621,6 +3220,8 @@ async def navigation_action(action: str) -> None:
     if not ok:
         push_log("err", summary)
     push_log("ok" if ok else "err", f"导航 {action} {'完成' if ok else '失败'}；详情见生命周期面板")
+    if ok and action == "stop" and stop_posterior_snapshot is not None:
+        await _prompt_save_posterior_map(*stop_posterior_snapshot)
 
 
 async def stop_managed_all() -> None:
@@ -3833,6 +3434,136 @@ def send_initialpose() -> None:
     yaw = math.radians(UI["ip_yaw"].value or 0.0)
     WORKER.request_initialpose(float(x), float(y), float(yaw), UI["ip_frame"].value)
     UI["ip_result"].set_text("已排队发布")
+
+
+def quick_align_to_prior() -> None:
+    """One-click fast scan-to-prior alignment using GridMap's 2-D correlative matcher."""
+    if _slam_uses_live_map():
+        notify_user("实时建图模式无离线先验底图，无需对齐", type="info")
+        return
+    if not STATE.ros_ready:
+        notify_user("ROS 未连接", type="negative")
+        return
+    with STATE.lock:
+        sc = dict(getattr(STATE, "scene_status", {}) or {})
+        pose = STATE.pose
+    if pose is None:
+        notify_user("当前无有效位姿，请先启动定位", type="warning")
+        return
+    corr = sc.get("align_correction_xyyaw")
+    raw_inl = float(sc.get("prior_inlier_ratio", 1.0) or 0.0)
+    aln_inl = float(sc.get("aligned_inlier_ratio", raw_inl) or 0.0)
+    ready = bool(sc.get("align_suggestion_ready", False))
+    if not isinstance(corr, (list, tuple)) or len(corr) < 3:
+        notify_user("尚未收到导航栅格的先验重合度评估（请先启动导航）", type="warning")
+        return
+    dx, dy, dyaw = float(corr[0]), float(corr[1]), float(corr[2])
+    shift = math.hypot(dx, dy)
+    if not ready and shift < 0.08 and abs(dyaw) < 0.025:
+        notify_user(f"当前扫描与底图重合率 {raw_inl * 100:.0f}%，位姿已对齐，无需校正", type="positive")
+        return
+    nx = float(pose[0]) + dx
+    ny = float(pose[1]) + dy
+    nyaw = math.atan2(math.sin(float(pose[2]) + dyaw), math.cos(float(pose[2]) + dyaw))
+    if UI.get("ip_x"):
+        UI["ip_x"].value = round(nx, 3)
+    if UI.get("ip_y"):
+        UI["ip_y"].value = round(ny, 3)
+    if UI.get("ip_yaw"):
+        UI["ip_yaw"].value = round(math.degrees(nyaw), 1)
+    frame = UI["ip_frame"].value if UI.get("ip_frame") else "map"
+    WORKER.request_initialpose(nx, ny, nyaw, frame)
+    msg = (
+        f"已发送快速对齐位姿：Δ=({dx:+.2f}m, {dy:+.2f}m, {math.degrees(dyaw):+.1f}°) · "
+        f"底图重合率 {raw_inl * 100:.0f}%→{aln_inl * 100:.0f}%"
+    )
+    if UI.get("ip_result"):
+        UI["ip_result"].set_text(msg)
+    push_log("ok", msg)
+    notify_user(msg, type="positive")
+
+
+_AUTO_ALIGN_STATE = {"drift_since": 0.0, "last_sent": 0.0}
+
+
+def _maybe_auto_align_to_prior() -> None:
+    """Safely auto-publish fast scan-to-prior alignment when stationary and strongly drifted."""
+    if not UI.available or not STATE.ros_ready or _slam_uses_live_map():
+        _AUTO_ALIGN_STATE["drift_since"] = 0.0
+        return
+    if UI.get("auto_align_on") and not UI["auto_align_on"].value:
+        _AUTO_ALIGN_STATE["drift_since"] = 0.0
+        return
+    now = time.monotonic()
+    if now - _AUTO_ALIGN_STATE["last_sent"] < 15.0:
+        return
+    with STATE.lock:
+        _raw_sc = getattr(STATE, "scene_status", None)
+        sc = dict(_raw_sc) if isinstance(_raw_sc, dict) else {}
+        pose = STATE.pose
+        _raw_sf = getattr(STATE, "slow_feedback", None)
+        slow = dict(_raw_sf) if isinstance(_raw_sf, dict) else {}
+    scene_age = STATE.age_of("scene_status")
+    if pose is None or scene_age is None or scene_age > 2.0:
+        _AUTO_ALIGN_STATE["drift_since"] = 0.0
+        return
+    # Never inject /initialpose while the robot is actively translating or rotating.
+    exec_running = PROCS.running("execution")
+    exec_state = str(slow.get("state", "") or "").upper()
+    cmd_v = abs(float(slow.get("cmd_linear_x", 0.0) or 0.0))
+    cmd_w = abs(float(slow.get("cmd_angular_z", 0.0) or 0.0))
+    safe_stationary = (
+        (not exec_running)
+        or (exec_state in ("ARRIVED", "IDLE", "DISABLED", "WAITING_FOR_REPLAN", "SAFETY_HOLD")
+            and cmd_v < 0.01 and cmd_w < 0.01)
+    )
+    if not safe_stationary:
+        _AUTO_ALIGN_STATE["drift_since"] = 0.0
+        return
+    corr = sc.get("align_correction_xyyaw")
+    ready = bool(sc.get("align_suggestion_ready", False))
+    raw_inl = float(sc.get("prior_inlier_ratio", 1.0) or 0.0)
+    aln_inl = float(sc.get("aligned_inlier_ratio", raw_inl) or 0.0)
+    if not (ready and isinstance(corr, (list, tuple)) and len(corr) >= 3):
+        _AUTO_ALIGN_STATE["drift_since"] = 0.0
+        return
+    dx, dy, dyaw = float(corr[0]), float(corr[1]), float(corr[2])
+    shift = math.hypot(dx, dy)
+    high_conf_drift = (
+        raw_inl < 0.45
+        and aln_inl >= 0.65
+        and (aln_inl - raw_inl) >= 0.20
+        and ((0.18 <= shift <= 1.25) or (0.087 <= abs(dyaw) <= 0.32))
+    )
+    if not high_conf_drift:
+        _AUTO_ALIGN_STATE["drift_since"] = 0.0
+        return
+    if _AUTO_ALIGN_STATE["drift_since"] <= 0.0:
+        _AUTO_ALIGN_STATE["drift_since"] = now
+        return
+    if now - _AUTO_ALIGN_STATE["drift_since"] < 2.5:
+        return
+    _AUTO_ALIGN_STATE["drift_since"] = 0.0
+    _AUTO_ALIGN_STATE["last_sent"] = now
+    nx = float(pose[0]) + dx
+    ny = float(pose[1]) + dy
+    nyaw = math.atan2(math.sin(float(pose[2]) + dyaw), math.cos(float(pose[2]) + dyaw))
+    if UI.get("ip_x"):
+        UI["ip_x"].value = round(nx, 3)
+    if UI.get("ip_y"):
+        UI["ip_y"].value = round(ny, 3)
+    if UI.get("ip_yaw"):
+        UI["ip_yaw"].value = round(math.degrees(nyaw), 1)
+    frame = UI["ip_frame"].value if UI.get("ip_frame") else "map"
+    WORKER.request_initialpose(nx, ny, nyaw, frame)
+    msg = (
+        f"检测到静止/停顿漂移，已自动快速对齐：Δ=({dx:+.2f}m, {dy:+.2f}m, {math.degrees(dyaw):+.1f}°) · "
+        f"重合率 {raw_inl * 100:.0f}%→{aln_inl * 100:.0f}%"
+    )
+    if UI.get("ip_result"):
+        UI["ip_result"].set_text(msg)
+    push_log("ok", msg)
+    notify_user(msg, type="positive")
 
 
 def begin_relocalization() -> None:
@@ -4501,25 +4232,6 @@ def drain_logs() -> None:
 # ---------------------------------------------------------------------------
 _GRID_VIEW = ViewCache(UI,'grid_view')
 _GRID_CACHE = ViewCache(UI,'grid_cache',{'key':None})
-_BLANK_PNG = (
-    "data:image/png;base64,"
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-)
-GRID_COLORS = {
-    "unknown": (15, 18, 20),
-    "free": (27, 33, 35),
-    "occupied": (112, 166, 224),
-    "dynamic": (225, 142, 64),
-    "grid": (43, 48, 50),
-    "trail": (150, 150, 140),
-    "robot": (217, 89, 38),
-    "goal": (30, 200, 140),
-    "goal_failed": (225, 70, 70),
-    "global_plan": (55, 125, 255),
-    "global_plan_stale": (65, 85, 120),
-    "plan": (35, 220, 220),
-    "plan_stale": (225, 150, 60),
-}
 
 
 def _card2(title: str):
@@ -4749,24 +4461,6 @@ def _grid_source():
     return points,detail,(*seq,source,live is not None,grid_seq,detailed,_GRID_BASE_PTS.get('search') is not None),dynamic,pose,pose_z,trail,grids,style
 
 
-def _placeholder_png(message):
-    """Clean, grid-free dark radar standby canvas when map stream is not yet active."""
-    try:
-        img = Image.new('RGB', (GRID_IMAGE_PX, GRID_IMAGE_PX), (8, 12, 20))
-        draw = ImageDraw.Draw(img)
-        mid = GRID_IMAGE_PX // 2
-        for radius in (GRID_IMAGE_PX // 7, GRID_IMAGE_PX // 4):
-            draw.ellipse((mid - radius, mid - radius, mid + radius, mid + radius),
-                         outline=(20, 30, 48), width=1)
-        draw.line([(mid - 14, mid), (mid + 14, mid)], fill=(30, 46, 72), width=1)
-        draw.line([(mid, mid - 14), (mid, mid + 14)], fill=(30, 46, 72), width=1)
-        buf = io.BytesIO()
-        img.save(buf, format='PNG', compress_level=6)
-        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
-    except Exception:  # noqa: BLE001
-        return _BLANK_PNG
-
-
 def _grid_ground():
     with STATE.lock:
         fitted=STATE.ground_model
@@ -4779,59 +4473,10 @@ def _grid_ground():
     return value if math.isfinite(value) else DEFAULT_NAV_GROUND
 
 
-def _map_xy_to_pixel(x, y, view):
-    px = int(round((x - view["x0"]) / view["size_m"] * GRID_IMAGE_PX))
-    py = int(round((1.0 - (y - view["y0"]) / view["size_m"]) * GRID_IMAGE_PX))
-    return px, py
-
-
 def _rasterize(points, view, ground, dynamic_points, style=None):
-    if points is None or len(points) == 0:
-        return None, ground + GROUND_CLEARANCE_M, ground + 1.60
-    x, y, z = points[:, 0], points[:, 1], points[:, 2]
-    valid = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
     with STATE.lock:
         fitted = STATE.ground_model
-    base = ground if fitted is None else (
-        fitted[0].height(x, y) + ground-fitted[0].height(*fitted[1]))
-    zmin, zmax = ground + GROUND_CLEARANCE_M, ground + 1.60
-    valid &= (z >= base+GROUND_CLEARANCE_M) & (z <= base+1.60)
-    if not valid.any():
-        return None, zmin, zmax
-    x, y = x[valid], y[valid]
-    size_m = view["size_m"]
-    n = max(60, min(GRID_MAX_N, int(round(size_m / GRID_RES))))
-    res = size_m / n
-    ix = np.floor((x - view["x0"]) / res).astype(np.int32)
-    iy = np.floor((y - view["y0"]) / res).astype(np.int32)
-    inside = (ix >= 0) & (ix < n) & (iy >= 0) & (iy < n)
-    occ = np.zeros((n, n), dtype=np.uint8)
-    occ[iy[inside], ix[inside]] = 1
-    dyn = np.zeros_like(occ)
-    if dynamic_points is not None and len(dynamic_points):
-        dx, dy, dz = (dynamic_points[:, 0], dynamic_points[:, 1],
-                      dynamic_points[:, 2])
-        dbase = ground if fitted is None else (
-            fitted[0].height(dx, dy)+ground-fitted[0].height(*fitted[1]))
-        dmask = (np.isfinite(dx) & np.isfinite(dy) & np.isfinite(dz)
-                 & (dz >= dbase+.03) & (dz <= dbase+1.60))
-        dix = np.floor((dx[dmask] - view["x0"]) / res).astype(np.int32)
-        diy = np.floor((dy[dmask] - view["y0"]) / res).astype(np.int32)
-        din = (dix >= 0) & (dix < n) & (diy >= 0) & (diy < n)
-        dyn[diy[din], dix[din]] = 1
-    if style is None:
-        rgb = occupancy_colors(occ,dyn,res)
-    else:
-        ref_color,live_color,flat = style
-        if flat:
-            rgb = np.empty((n,n,3),dtype=np.uint8)
-            rgb[:] = _GRID_UNKNOWN
-            rgb[occ.astype(bool)] = ref_color
-            if dyn.any():
-                rgb[dyn.astype(bool)] = live_color
-        else:
-            rgb = occupancy_colors(occ,dyn,res)
-    return rgb, zmin, zmax
+    return rasterize_points(points, view, ground, dynamic_points, fitted=fitted, style=style)
 
 
 def _grid_overlay(img, view, pose, trail, goal_xy, plan_xy=None,
@@ -5011,19 +4656,6 @@ def _finish_frame(rgb, view, ground, pose, _pose_z, observed, inflated,
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), zmin, zmax
 
 
-_GRID_UNKNOWN=(8,12,20)      # never observed
-_GRID_REACHABLE=(246,246,242)  # free component reachable from robot: white background
-_GRID_UNASSESSED=(76,86,105)   # known free outside planner search coverage
-_GRID_FREE=(34,58,96)        # known free but not reachable: visible dark blue
-_GRID_BASE=(82,58,128)       # global accumulated map, dark purple background
-_GRID_REF=(178,132,255)      # window static reference, purple
-_GRID_LIVE=(79,239,219)      # current live obstacles
-_GRID_BOTH=(255,196,87)      # static + live agree
-_GRID_CLEARED=(60,110,90)    # static says occupied, live says free
-_GRID_BASE_PTS={'pts': None, 'base_grid': None, 'base_boundary': None}
-_OCC_BASE_CACHE = {'key': None, 'grid': None, 'boundary': None, 'path': None}
-
-
 def _selected_pcd_path():
     """Return the PCD whose same-stem occupancy base should be displayed."""
     for key in ('nav_pcd', 'map_path'):
@@ -5043,37 +4675,7 @@ def _selected_pcd_path():
 
 def _load_occupancy_base():
     """Load map_server PGM/JSON for display. Never used by localization math."""
-    pcd = _selected_pcd_path()
-    if not pcd:
-        return None, None
-    p = Path(pcd)
-    stem = p.stem
-    root = Path('/home/demo/lyy/slam_data/occupancy_grid_maps')
-    pgm = root / f'{stem}.pgm'
-    meta = root / f'{stem}.json'
-    if not pgm.is_file():
-        return None, None
-    try:
-        key = (str(pgm), int(pgm.stat().st_mtime_ns), str(meta), int(meta.stat().st_mtime_ns) if meta.is_file() else 0)
-    except OSError:
-        return None, None
-    if _OCC_BASE_CACHE.get('key') == key:
-        return _OCC_BASE_CACHE['grid'], _OCC_BASE_CACHE['boundary']
-    try:
-        data = np.asarray(Image.open(pgm).convert('L'), dtype=np.uint8)
-        data = np.flipud(data)
-        if meta.is_file():
-            m = json.loads(meta.read_text(encoding='utf-8'))
-            ox, oy, _ = m.get('origin', [0., 0., 0.])[:3]
-            res = float(m.get('resolution_m', .05))
-            boundary = m.get('boundary_vertices_m') or []
-        else:
-            ox = oy = 0.; res = .05; boundary = []
-        grid = (data, float(ox), float(oy), float(res), boundary)
-        _OCC_BASE_CACHE.update(key=key, grid=grid, boundary=boundary, path=str(pgm))
-        return grid, boundary
-    except (OSError, ValueError, KeyError, TypeError):
-        return None, None
+    return load_occupancy_base_for_pcd(_selected_pcd_path())
 
 
 def _project_occupancy(ref, live, view, max_n, ref_color=None, live_color=None, base=None, robot_xy=None, reach_layer=None, search_layer=None, mapping=False, base_grid=None):
@@ -5107,15 +4709,25 @@ def _project_occupancy(ref, live, view, max_n, ref_color=None, live_color=None, 
     if base_grid is not None:
         base_layer = sample_layer(base_grid)
         # map_server convention: 0 occupied, 254 free, otherwise unknown.
-        rgb[base_layer == 0] = (0, 0, 0)
-        rgb[base_layer >= 250] = (246, 246, 242)
-        rgb[(base_layer > 0) & (base_layer < 250)] = (128, 128, 128)
+        # Render with the exact same unified palette as the live navigation grid
+        # so static obstacles are consistently purple (never mixed black + purple).
+        rgb[base_layer == 0] = ref_color
+        rgb[base_layer >= 250] = _GRID_REACHABLE
+        rgb[(base_layer > 0) & (base_layer < 250)] = _GRID_UNKNOWN
 
     background = sample_layer(reach_layer)
     static = sample_layer(ref)
     current = sample_layer(live)
     known = (background == 0) | (static == 0) | (current == 0)
-    obstacles = (background == 100) | (static == 100)
+    # Posterior / real-time map semantics: live free (current == 0) or session
+    # posterior free (background == 0) immediately erases vanished static obstacles
+    # from the prior display, while posterior obstacles (background == 100) keep
+    # untouched prior walls + newly confirmed stationary obstacles.
+    cleared_free = (current == 0) | (background == 0)
+    if reach_layer is not None:
+        obstacles = (background == 100) & (current != 0)
+    else:
+        obstacles = (static == 100) & (current != 0)
     search = sample_layer(search_layer)
 
     def search_coverage(layer):
@@ -5128,7 +4740,9 @@ def _project_occupancy(ref, live, view, max_n, ref_color=None, live_color=None, 
         return ((iy >= 0) & (iy < h))[:, None] & ((ix >= 0) & (ix < w))[None, :]
 
     covered = search_coverage(search_layer)
-    if base_grid is None:
+    if base_grid is not None:
+        rgb[cleared_free] = _GRID_REACHABLE
+    else:
         rgb[known] = _GRID_FREE
         if search_layer is None:
             # No planner reachability grid: do not pretend every known-free cell
@@ -5266,43 +4880,6 @@ def _envelope_conflict_cells(pose, yaw, envelope, grids, global_grid=None, max_c
                                       'static' if k == 0 else 'live' if k == 1 else 'global', d))
     cells.sort(key=lambda c: c[3])
     return cells[:max_cells]
-
-
-def _paint_envelope_conflicts(img, view, cells):
-    if not cells:
-        return img
-    draw = ImageDraw.Draw(img, 'RGBA')
-    colors = {'static': '#ff2d55', 'live': '#ff00ff', 'global': '#ff9f0a', 'self': '#ffd60a'}
-    for x, y, layer, _dist in cells:
-        px, py = _map_xy_to_pixel(x, y, view)
-        if not (0 <= px < GRID_IMAGE_PX and 0 <= py < GRID_IMAGE_PX):
-            continue
-        rgb = ImageColor.getrgb(colors.get(layer, '#ff2d55'))
-        r = 3
-        draw.rectangle((px-r, py-r, px+r, py+r), fill=(*rgb, 190), outline=(*rgb, 255))
-    return img
-
-
-def _paint_goal_robot(img, view, goal_xy, yaw, polygons, color, alpha=95):
-    """Semi-transparent URDF ghost at the goal, plus the 8 cm arrival tolerance."""
-    if goal_xy is None or not polygons:
-        return img
-    overlay = Image.new('RGBA', img.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    c, s = math.cos(yaw), math.sin(yaw)
-    rgb = ImageColor.getrgb(color)
-    for _link, poly in polygons:
-        try:
-            world = np.asarray(poly, float) @ np.array([[c, s], [-s, c]]) + np.asarray(goal_xy, float)
-        except (TypeError, ValueError):
-            continue
-        pts = [_map_xy_to_pixel(x, y, view) for x, y in world]
-        if len(pts) >= 3:
-            draw.polygon(pts, fill=(*rgb, alpha), outline=(*rgb, 255))
-    px, py = _map_xy_to_pixel(goal_xy[0], goal_xy[1], view)
-    r = max(2, int(round(.08 / view['size_m'] * GRID_IMAGE_PX)))
-    draw.ellipse((px - r, py - r, px + r, py + r), outline=(*rgb, 220), width=1)
-    return Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
 
 
 def _render_occupancy_frame(grids, view, ground, pose, _pose_z, observed,
@@ -5514,7 +5091,24 @@ async def _draw_grid_async(force: bool = False) -> None:
     if not force and key == _GRID_CACHE.get("key"):
         return
     trail_on = bool(UI["trail_on"].value) if UI.get("trail_on") else True
-    if not grids and (points is None or len(points) == 0):
+    # Treat an all-unknown grid as "no payload" as well: otherwise an empty
+    # update replaces a valid previous frame with a blank one and the live
+    # point-cloud/layer view appears to flicker.
+    has_grid_payload = False
+    if grids:
+        for layer in grids:
+            if layer is not None and len(layer) >= 1:
+                data = layer[0]
+                if data is not None and getattr(data, "size", 0) and np.any(data >= 0):
+                    has_grid_payload = True
+                    break
+    has_payload = bool(points is not None and len(points)) or has_grid_payload
+    if not has_payload:
+        previous = _GRID_CACHE.get('image_source')
+        if previous:
+            if UI.get("grid_info"):
+                UI["grid_info"].set_text(f"{label}：没有新帧，保持上一帧")
+            return
         msg=f"{label}：当前数据源没有数据（话题未启动或未收到）"
         if UI.get("grid_info"):
             UI["grid_info"].set_text(msg)
@@ -5553,7 +5147,7 @@ async def _draw_grid_async(force: bool = False) -> None:
         _GRID_CACHE['image_source']=image_source
     if source is None:
         if UI.get("grid_info"):
-            UI["grid_info"].set_text(f"{label} 当前高度范围内无点；请检查地面 z")
+            UI["grid_info"].set_text(f"{label} 当前高度范围内无点，保持上一帧；请检查地面 z")
         return
     _GRID_VIEW.clear()
     _GRID_VIEW.update(view)
@@ -5564,9 +5158,24 @@ async def _draw_grid_async(force: bool = False) -> None:
                      else "栅格"))
         with STATE.lock:
             ref_g=getattr(STATE,'ref_grid',None);live_g=getattr(STATE,'live_grid',None)
+            _sc=dict(getattr(STATE,'scene_status',{}) or {})
         grid_txt=(f"栅格 ref={'有' if ref_g else '无'}/live={'有' if live_g else '无'}")
+        _align_txt = ""
+        if "prior_inlier_ratio" in _sc:
+            _inl = float(_sc.get("prior_inlier_ratio", 0.0) or 0.0) * 100.0
+            if _sc.get("posterior_write_frozen"):
+                _fr = str(_sc.get("posterior_freeze_reason", "drift"))
+                _corr = _sc.get("align_correction_xyyaw") or [0.0, 0.0, 0.0]
+                _align_txt = (
+                    f" · ⚠漂移已冻结写入({_fr}, 重合{_inl:.0f}%"
+                    + (f", 建议Δ={_corr[0]:+.2f},{_corr[1]:+.2f}m/{math.degrees(_corr[2]):+.1f}°"
+                       if _sc.get("align_suggestion_ready") else "")
+                    + ")"
+                )
+            else:
+                _align_txt = f" · 底图重合 {_inl:.0f}%"
         UI["grid_info"].set_text(
-            f"{label} · {count_text} · {grid_txt} · z [{zmin:.2f}, {zmax:.2f}] · "
+            f"{label} · {count_text} · {grid_txt}{_align_txt} · z [{zmin:.2f}, {zmax:.2f}] · "
             f"ground {ground:.2f} · {size_m:.0f} m 视野 · "
             + ('URDF关节投影 · ' if model_polygons else f'模型未就绪：{model_error} · ')
             + ('紫色包络就绪 · ' if envelope else '等待机器人审核包络 · ')
@@ -6280,6 +5889,7 @@ async def run_geometry_calibration() -> None:
 
 def refresh_console() -> None:
     _maybe_auto_sync_nav_context()
+    _maybe_auto_align_to_prior()
     with STATE.lock:
         loc = dict(STATE.loc)
         mapping = dict(STATE.mapping)
@@ -7260,6 +6870,8 @@ def build_console_page() -> None:
                                     .props('flat dense size=sm').classes('px-1.5 text-slate-300')
                             ui.button("全图", on_click=fit_full_map)\
                                 .props('outline dense size=sm color=cyan-4').classes('px-2')
+                            ui.button("⚡ 快速对齐", on_click=quick_align_to_prior)\
+                                .props('outline dense size=sm color=amber-4').classes('px-2')
 
                     with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap px-0.5"):
                         with ui.row().classes("items-center gap-3"):
@@ -7269,6 +6881,9 @@ def build_console_page() -> None:
                             UI['inflate_on'] = ui.checkbox(
                                 '膨胀边界', value=True, on_change=lambda _: draw_grid(force=True)
                             ).props('dense').classes('text-xs text-slate-300')
+                            UI['auto_align_on'] = ui.checkbox(
+                                '自动对齐', value=True
+                            ).props('dense').classes('text-xs text-amber-300')
                         ui.label('点击画布直接设定导航目标点').classes('text-[11px] text-cyan-300/80')
 
                     UI['map_image'] = ui.interactive_image(
@@ -7376,7 +6991,7 @@ def build_console_page() -> None:
                                 UI["map_cloud_pts"] = _kv("地图点数")
                             with ui.element("div").classes("grid grid-cols-1 md:grid-cols-2 gap-2.5 w-full"):
                                 UI["map_save_dir"] = ui.input(
-                                    "甲方 SLAM3D Lite 保存目录", value="/home/demo/lyy/slam_data/maps"
+                                    "甲方 SLAM3D Lite 保存目录", value=str(SLAM_MAPS_DIR)
                                 ).props("outlined dense").classes("w-full")
                                 UI["fast_lio_map"] = ui.input(
                                     "FAST-LIO2 输出 PCD", value=DEFAULT_FAST_LIO_MAP
@@ -7662,8 +7277,8 @@ def build_page() -> None:
     build_console_page()
     # Element timers belong to this page and are cancelled on deletion. The
     # process-wide worker and owned ROS nodes survive browser reconnects.
-    for interval,callback in ((.5,refresh_console),(1.,refresh_panels),(1.,refresh_chain),
-                              (1.5,refresh_health),(.5,draw_grid),(.5,drain_logs)):
+    for interval,callback in ((.7,refresh_console),(1.,refresh_panels),(1.,refresh_chain),
+                              (1.5,refresh_health),(.7,draw_grid),(.7,drain_logs)):
         view.timers.append(ui.timer(interval,callback))
 
 

@@ -161,26 +161,42 @@ def _nodes(context):
     rviz_config = LaunchConfiguration("rviz_config").perform(context)
     start_adapter = LaunchConfiguration("start_localization_adapter").perform(context).lower() == "true"
     start_rviz = LaunchConfiguration("rviz").perform(context).lower() == "true"
+    use_sim_time = LaunchConfiguration("use_sim_time").perform(context).lower() == "true"
+    home_lyy_rt = os.path.expanduser("~/lyy/n01_runtime")
+    runtime_root = (
+        os.environ.get("N01_RUNTIME_DIR", "").strip()
+        or os.environ.get("N01_RUNTIME_ROOT", "").strip()
+        or (home_lyy_rt if os.path.isdir(home_lyy_rt) else os.path.expanduser("~/n01_runtime"))
+    )
     _guard_single_live_stack(start_adapter, start_rviz)
+    # NOTE: Do NOT use launch_ros.actions.SetParameter(name="use_sim_time", ...).
+    # In ROS 2 Humble rcl, passing `-p use_sim_time:=...` before `--params-file`
+    # registers `/**` at index 0 before node-specific YAML sections
+    # (`n01_static_map:`, `scan_planner_node:`), causing the later inline dict
+    # (`/**`) to be overwritten by YAML defaults! Pass `use_sim_time` in each
+    # node's parameters dict instead.
     return [
         Node(package='n01_live_navigation', executable='n01_environment_display',
              name='n01_environment_display', output='screen',
              prefix='nice -n 10',
              parameters=[{'ground_z_map_m': ground_z, 'ground_slope_x': ground_a,
-                          'ground_slope_y': ground_b, 'resolution_m': .06, 'radius_m': 12.}]),
+                          'ground_slope_y': ground_b, 'resolution_m': .06, 'radius_m': 12.,
+                          'use_sim_time': use_sim_time}]),
         *([Node(package='n01_live_navigation', executable='n01_realtime_reference',
                 name='n01_realtime_reference', output='screen',
-                parameters=[{'input_topic': reference_topic}])] if live_reference else []),
+                parameters=[{'input_topic': reference_topic,
+                             'use_sim_time': use_sim_time}])] if live_reference else []),
         Node(package="n01_live_navigation", executable="n01_robot_footprint",
-             name="n01_robot_footprint", output="screen"),
+             name="n01_robot_footprint", output="screen",
+             parameters=[{"use_sim_time": use_sim_time}]),
         Node(package="n01_live_navigation", executable="n01_perception_consistency",
              name="n01_perception_consistency", output="screen",
-             parameters=[{"radius_m": 1.2}]),
+             parameters=[{"radius_m": 1.2, "use_sim_time": use_sim_time}]),
         Node(package="n01_live_navigation", executable="n01_trajectory_display",
              name="n01_trajectory_display", output="screen",
              prefix="nice -n 10",
              parameters=[{"ground_slope_x": ground_a, "ground_slope_y": ground_b,
-                          "ground_z_map_m": ground_z}]),
+                          "ground_z_map_m": ground_z, "use_sim_time": use_sim_time}]),
         # The adapter may already be running as an independently supervised process.
         # Default false prevents duplicate publishers on /n01/localization/pose.
         Node(
@@ -188,7 +204,8 @@ def _nodes(context):
             name="n01_localization_adapter",
             condition=IfCondition(LaunchConfiguration("start_localization_adapter")),
             parameters=[os.path.join(get_package_share_directory("n01_live_navigation"),
-                "config", "slam3d_lite_adapter.yaml")],
+                "config", "slam3d_lite_adapter.yaml"),
+                {"use_sim_time": use_sim_time}],
             output="screen",
         ),
         Node(
@@ -210,6 +227,7 @@ def _nodes(context):
                     "resolution": static_map_resolution,
                     "min_z": static_map_min_z_effective,
                     "max_z": static_map_max_z_effective,
+                    "use_sim_time": use_sim_time,
                 },
             ],
             output="screen",
@@ -243,7 +261,7 @@ def _nodes(context):
                 "max_tf_wait_s": 3.0, "tf_retry_period_s": 0.02,
                 "ground_plane": [ground_a,ground_b,ground_z], "ground_configured": True,
                 "max_pending_clouds": 3, "max_points": 100000,
-                "max_point_range_m": 40.0, "use_sim_time": False,
+                "max_point_range_m": 40.0, "use_sim_time": use_sim_time,
             }],
             output="screen",
         ),
@@ -254,12 +272,14 @@ def _nodes(context):
                 "max_body_pose_age_s": 3.0,
                 "max_body_pose_rx_age_s": 3.0,
                 "max_dynamic_diagnostic_age_s": 3.0,
+                "use_sim_time": use_sim_time,
             }],
             output="screen",
         ),
         Node(
             package="n01_live_navigation", executable="n01_live_safety_supervisor",
             name="n01_live_safety_supervisor", output="screen",
+            parameters=[{"use_sim_time": use_sim_time}],
         ),
         Node(
             package="n01_live_navigation", executable="n01_live_dynamic_obstacle_tracker",
@@ -281,6 +301,7 @@ def _nodes(context):
                 "min_cluster_points": 6,
                 "max_points": 100000,
                 "max_cloud_age_s": 3.0,
+                "use_sim_time": use_sim_time,
             }],
             output="screen",
         ),
@@ -308,30 +329,34 @@ def _nodes(context):
                 "steering_limit_rad": 3.141592653589793,
                 "environment_margin": env_margin,
                 "max_bspline_receive_age_s": 3.0,
+                "use_sim_time": use_sim_time,
             }],
             output="screen",
         ),
         Node(
             package="n01_live_navigation", executable="n01_live_goal_gate",
             name="n01_live_scan_goal_gate", output="screen",
+            parameters=[{"use_sim_time": use_sim_time}],
         ),
         Node(
             package="n01_live_navigation", executable="n01_navigation_diagnostics",
             name="n01_navigation_diagnostics", output="screen",
             prefix="nice -n 10",
-            parameters=[{"run_log_root": "/home/demo/lyy/n01_runtime/run_logs",
-                         "map_path": pcd}],
+            parameters=[{"run_log_root": os.path.join(runtime_root, "run_logs"),
+                         "map_path": pcd, "use_sim_time": use_sim_time}],
         ),
         Node(
             package="n01_live_navigation", executable="n01_run_cmd_logger",
             name="n01_run_cmd_logger", output="screen",
             prefix="nice -n 10",
-            parameters=[{"log_dir": "/home/demo/lyy/n01_runtime/run_cmd"}],
+            parameters=[{"log_dir": os.path.join(runtime_root, "run_cmd"),
+                         "use_sim_time": use_sim_time}],
         ),
         Node(
             package="rviz2", executable="rviz2", name="n01_live_navigation_rviz",
             condition=IfCondition(LaunchConfiguration("rviz")),
             prefix="nice -n 10",
+            parameters=[{"use_sim_time": use_sim_time}],
             arguments=["-d", rviz_config],
             output="screen",
         ),
@@ -339,7 +364,7 @@ def _nodes(context):
             package="scan_planner", executable="scan_planner_node",
             name="scan_planner_node",
             parameters=[planner_config, navigation_config, {
-                "use_sim_time": False,
+                "use_sim_time": use_sim_time,
                 "fsm.navi_mode": 1,
                 "fsm.thresh_replan": 0.1,
                 "fsm.max_replan_interval_s": 0.5,
@@ -407,13 +432,14 @@ def _nodes(context):
                 "grid_map.static_ego_filter_z_down": 0.80,
                 "grid_map.static_ego_filter_z_up": 0.90,
                 "grid_map.live_ego_filter_enabled": True,
-                "grid_map.live_ego_filter_margin": 0.06,
+                "grid_map.live_ego_filter_margin": 0.03,
+                "grid_map.observation_ttl_s": 1.8,
                 "grid_map.raycast_dedup_resolution": 0.10,
                 "grid_map.reference_updates_enabled": live_reference,
                 "grid_map.static_cloud_topic": "/grid_map/static_occupancy",
                 "grid_map.static_cloud_max_points": 1000000,
                 "grid_map.p_hit": 0.85,
-                "grid_map.p_miss": 0.30,
+                "grid_map.p_miss": 0.22,
                 "grid_map.p_min": 0.12,
                 "grid_map.p_max": 0.98,
                 "grid_map.p_occ": 0.80,
@@ -427,10 +453,10 @@ def _nodes(context):
                 "manager.feasibility_tolerance": 0.5,
                 "manager.planning_horizon": local_horizon,
                 "manager.global_waypoint_spacing": 0.30,
-                # Keep the global guide trackable at the 4WS yaw-rate limit.
-                "manager.min_turn_radius": 0.45,
+                # Keep the global guide trackable at the 4WS yaw-rate limit with wide smooth arcs.
+                "manager.min_turn_radius": 0.65,
                 "manager.max_yaw_rate": 0.45,
-                "optimization.lambda_smooth": 1.0,
+                "optimization.lambda_smooth": 3.0,
                 "optimization.lambda_collision": 1.0,
                 "optimization.lambda_feasibility": 0.1,
                 "optimization.lambda_fitness": 1.0,
@@ -447,6 +473,7 @@ def _nodes(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument("use_sim_time", default_value="false", choices=["true", "false"]),
         DeclareLaunchArgument('navigation_speed_mps', default_value='0.4'),
         DeclareLaunchArgument("map_mode", default_value="offline"),
         DeclareLaunchArgument("realtime_reference_topic", default_value="",

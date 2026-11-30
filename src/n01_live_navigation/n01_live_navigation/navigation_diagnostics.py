@@ -1,7 +1,7 @@
 """Navigation diagnostics recorder.
 
 Writes one JSONL event stream per navigation session under
-/home/demo/lyy/n01_runtime/run_logs. It never prints routine status to the
+$N01_RUNTIME_DIR/run_logs (defaulting to ~/lyy/n01_runtime/run_logs). It never prints routine status to the
 console; logs are flushed to disk during the run and finalized on arrival,
 failure, cancellation or process shutdown.
 """
@@ -61,7 +61,13 @@ def _grid_summary(msg: OccupancyGrid) -> dict:
 class NavigationDiagnostics(Node):
     def __init__(self):
         super().__init__("n01_navigation_diagnostics")
-        self.declare_parameter("run_log_root", "/home/demo/lyy/n01_runtime/run_logs")
+        home_lyy_rt = os.path.expanduser("~/lyy/n01_runtime")
+        default_rt = (
+            os.environ.get("N01_RUNTIME_DIR", "").strip()
+            or os.environ.get("N01_RUNTIME_ROOT", "").strip()
+            or (home_lyy_rt if os.path.isdir(home_lyy_rt) else os.path.expanduser("~/n01_runtime"))
+        )
+        self.declare_parameter("run_log_root", os.path.join(default_rt, "run_logs"))
         self.declare_parameter("map_path", "")
         self.declare_parameter("record_period_s", 0.5)
         self.root = Path(str(self.get_parameter("run_log_root").value))

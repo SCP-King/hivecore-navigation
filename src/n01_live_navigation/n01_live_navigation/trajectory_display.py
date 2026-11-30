@@ -22,14 +22,17 @@ class TrajectoryDisplay(Node):
                             ('ground_slope_x', 'ground_slope_y', 'ground_z_map_m'))
         self.goal = None
         self.footprint = None
+        self._last_pub_mono = {}
+        self._min_pub_period_s = {'global': 0.0, 'local': 0.25, 'execution': 0.25}
         for name, topic, qos in (
             ('global', '/planning/global_path', retained),
             ('local', '/n01/live_navigation/hive2_candidate_path', 10),
             ('execution', '/n01/navigation/path', retained),
         ):
             publisher = self.create_publisher(Path, f'/n01/navigation/rviz/{name}_path', retained)
-            self.create_subscription(Path, topic,
-                                     lambda msg, pub=publisher: pub.publish(self.project_path(msg)), qos)
+            self.create_subscription(
+                Path, topic,
+                lambda msg, pub=publisher, key=name: self._on_display_path(key, pub, msg), qos)
         self.goal_pub = self.create_publisher(MarkerArray, '/n01/navigation/rviz/goal', retained)
         self.create_subscription(PoseStamped, '/n01/live_navigation/goal_gated', self.on_goal, 10)
         self.create_subscription(PolygonStamped, '/n01/robot_footprint', self.on_footprint, retained)
@@ -39,12 +42,32 @@ class TrajectoryDisplay(Node):
         a, b, c = self.ground
         return a*x+b*y+c+.035
 
+    def _on_display_path(self, key, pub, message):
+        period = self._min_pub_period_s.get(key, 0.0)
+        if period > 0.0 and len(message.poses) > 0:
+            now_m = time.monotonic()
+            if now_m - self._last_pub_mono.get(key, 0.0) < period:
+                return
+            self._last_pub_mono[key] = now_m
+        pub.publish(self.project_path(message))
+
     def project_path(self, message):
-        path = copy.deepcopy(message)
-        for item in path.poses:
+        # Mutate the callback-owned message in place (avoids O(N) Python deepcopy)
+        # and cap dense RViz display paths to <= 300 poses while keeping endpoints.
+        poses = message.poses
+        n = len(poses)
+        if n > 300:
+            step = max(1, n // 300)
+            sampled = poses[::step]
+            if sampled[-1] is not poses[-1]:
+                sampled.append(poses[-1])
+            message.poses = sampled
+        a, b, c = self.ground
+        c_off = c + 0.035
+        for item in message.poses:
             p = item.pose.position
-            p.z = self.height(p.x, p.y)
-        return path
+            p.z = a * p.x + b * p.y + c_off
+        return message
 
     def on_goal(self, message):
         if message.header.frame_id == 'map':

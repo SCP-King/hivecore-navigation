@@ -37,6 +37,7 @@
 #include <message_filters/sync_policies/exact_time.h>
 #include <message_filters/time_synchronizer.h>
 
+#include <plan_env/grid_fusion.h>
 #include <plan_env/raycast.h>
 #include <plan_env/static_inflation.hpp>
 #include <plan_env/static_free_evidence.h>
@@ -408,6 +409,7 @@ public:
     return p;
   }
   std::vector<Eigen::Vector2d> getFootprintPolygon() const {return urdf_footprint_enabled_ ? footprintPolygon(md_.body_yaw_) : std::vector<Eigen::Vector2d>();}
+  double getBodyYaw() const { return md_.body_yaw_; }
   double getBodyDown() const { return mp_.obstacles_inflation_z_up; }
   double getBodyUp() const { return mp_.obstacles_inflation_z_down; }
   double getObstacleGroundCutoff(double x=0.0, double y=0.0) const {
@@ -498,9 +500,16 @@ private:
   bool urdf_footprint_enabled_{false},footprint_valid_{false};
   int64_t footprint_stamp_ns_{0};
   double footprint_max_age_s_{3.};
+  static constexpr int kFootprintHeadingBuckets = 64;
   std::vector<Eigen::Vector2d> footprint_polygon_;
   double footprint_cached_yaw_{1e30};
   std::vector<Eigen::Vector2i> footprint_cached_offsets_;
+  std::array<std::vector<Eigen::Vector2i>, kFootprintHeadingBuckets> footprint_lut_;
+  std::array<bool, kFootprintHeadingBuckets> footprint_lut_ready_{};
+  void clearFootprintCache() {
+    footprint_cached_offsets_.clear();
+    footprint_lut_ready_.fill(false);
+  }
   rclcpp::Subscription<geometry_msgs::msg::PolygonStamped>::SharedPtr footprint_sub_;
   rclcpp::Node* node_{nullptr};
   std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
@@ -616,6 +625,25 @@ private:
   int planning_w_{0}, planning_h_{0};
   bool planning_dirty_{true};
   std::unordered_set<uint64_t> known_free_cells_;
+  // Session-persistent posterior map deltas (live observations update the working
+  // posterior map from navigation start until navigation stop; prior global_grid_
+  // remains immutable on disk). Dynamic targets are suppressed from persistence.
+  std::unordered_set<uint64_t> session_cleared_cells_;
+  std::unordered_set<uint64_t> session_occupied_cells_;
+  std::unordered_map<uint64_t, double> session_occ_last_seen_s_;
+  std::unordered_set<uint64_t> latest_scan_hit_cells_;
+  std::unordered_map<uint64_t, LiveOccTrack> live_occ_since_s_;
+  std::unordered_map<uint64_t, double> dynamic_suppressed_until_s_;
+  StaticPersistenceConfig persistence_cfg_{};
+  PoseDriftGuard drift_guard_{};
+  FastScanToPriorAligner prior_aligner_{};
+  PriorAlignmentResult last_prior_align_{};
+  double last_prior_align_s_{-1.};
+  double aligned_recovery_since_s_{-1.};
+  bool posterior_write_frozen_{false};
+  std::string posterior_freeze_reason_{"ok"};
+  uint64_t posterior_drift_events_{0};
+  double last_planning_grid_pub_s_{-1.};
   std::vector<int8_t> reference_grid_data_, live_grid_data_;
   Eigen::Vector2d reference_grid_origin_{Eigen::Vector2d::Zero()};
   double reference_grid_res_{0.1};
@@ -778,11 +806,19 @@ inline int GridMap::getInflateOccupancy(Eigen::Vector3d pos, double yaw, bool al
   };
   if(urdf_footprint_enabled_) {
     if(!footprintReady())return -1;
-    if(std::abs(yaw-footprint_cached_yaw_)>1e-9 || footprint_cached_offsets_.empty()) {
-      footprint_cached_offsets_=plan_env_detail::polygonOffsets(footprintPolygon(yaw),mp_.environment_margin_,mp_.resolution_);
-      footprint_cached_yaw_=yaw;
+    // Flyweight 64-bucket heading LUT (5.625 deg resolution; exact match for all 8 A* directions).
+    // Eliminates repeated polygon rasterization & heap allocations on every A* neighbor expansion.
+    const int bucket = ((static_cast<int>(std::llround(yaw * (kFootprintHeadingBuckets / (2.0 * M_PI)))) %
+                         kFootprintHeadingBuckets) +
+                        kFootprintHeadingBuckets) %
+                       kFootprintHeadingBuckets;
+    if (!footprint_lut_ready_[bucket]) {
+      const double quantized_yaw = bucket * (2.0 * M_PI / kFootprintHeadingBuckets);
+      footprint_lut_[bucket] = plan_env_detail::polygonOffsets(
+          footprintPolygon(quantized_yaw), mp_.environment_margin_, mp_.resolution_);
+      footprint_lut_ready_[bucket] = true;
     }
-    for(const auto &offset:footprint_cached_offsets_) {
+    for(const auto &offset:footprint_lut_[bucket]) {
       const Eigen::Vector3d point=pos+Eigen::Vector3d(offset.x()*mp_.resolution_,offset.y()*mp_.resolution_,0.);
       const int occupied=sample(point);
       if(occupied!=0)return occupied;

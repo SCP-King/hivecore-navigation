@@ -26,8 +26,16 @@ def _resolve_mesh(filename):
         from ament_index_python.packages import get_package_share_directory
         return os.path.join(get_package_share_directory(pkg),sub)
     except Exception:
-        for root in ('/opt/hivecore/hive2-motion/07ee3d0/install/share',
-                     '/opt/hivecore/hive2-motion/1.0.0/install/share'):
+        roots = []
+        env_prefix = os.environ.get('HIVE2_MOTION_PREFIX', '').strip()
+        if env_prefix:
+            roots.append(os.path.join(env_prefix, 'share'))
+        roots.extend((
+            '/opt/hivecore/hive2-motion/current/install/share',
+            '/opt/hivecore/hive2-motion/07ee3d0/install/share',
+            '/opt/hivecore/hive2-motion/1.0.0/install/share',
+        ))
+        for root in roots:
             p=os.path.join(root,pkg,sub)
             if os.path.isfile(p):return p
     raise ValueError('mesh_package_not_found:'+pkg)

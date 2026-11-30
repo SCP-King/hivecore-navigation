@@ -69,7 +69,7 @@ class Hive2TrajectoryMonitor(Node):
             "pitch1_home_reference_rad": 0.7853981633974483,
             "pitch2_home_reference_rad": -1.3089969389957472,
             "pitch_reference_tolerance_rad": 0.08,
-            "environment_margin": 0.06,
+            "environment_margin": 0.02,
             "max_bspline_receive_age_s": 3.0,
         }
         for name, value in defaults.items():
@@ -183,7 +183,7 @@ class Hive2TrajectoryMonitor(Node):
             Odometry, str(get("body_pose_topic")), self.on_body_pose, qos_profile_sensor_data)
         self.create_subscription(
             JointState, str(get("joint_states_topic")), self.on_joint_states, qos_profile_sensor_data)
-        self.create_timer(0.2, self.publish_missing_or_stale_status)
+        self.create_timer(0.33, self.publish_missing_or_stale_status)
 
     def _clear_wheel_markers(self, stamp):
         markers = MarkerArray()
@@ -745,6 +745,15 @@ class Hive2TrajectoryMonitor(Node):
             out.observed_free.data=np.asarray(free,dtype='<f4').tobytes()
 
         self.risk_advice_active=False
+        if out.max_speed<0.08:
+            now_m=time.monotonic()
+            if now_m-getattr(self,'_last_slow_diag',0.)>=1.0:
+                self._last_slow_diag=now_m
+                self.get_logger().warning(
+                    'slow_admission max_speed=%.3f prefix_limited=%s prefix_speed=%.3f screen_speed=%.3f retimed=%s fail_ctx=%s'%(
+                    out.max_speed,getattr(self,'prefix_limited',False),float(getattr(self,'current_prefix_speed',-1.)),
+                    float(screen.get('recommended_speed_mps',-1.)),screen.get('retiming_applied'),
+                    getattr(self,'failure_context',{}).get('reason','')))
         historical=getattr(self,'unconfirmed_risk',np.empty((0,3)))
         if len(historical) and len(states):
             risk=FootprintCollision(historical,self.ground_plane,self.body_pose.pose.pose.position.z,
@@ -752,16 +761,27 @@ class Hive2TrajectoryMonitor(Node):
             if not risk.free([(x,y,yaw)for x,y,z,yaw in states]):
                 out.max_speed=min(out.max_speed,self.max_speed*_live_param(self, 'perception.risk_speed_scale',self.risk_speed_scale));self.risk_advice_active=True
         scene=self.obstacles
+        raw=None;raw_stamp=0
         try:
             from .rotation_scene import live_points
             raw,raw_stamp=live_points(self,with_stamp=True)
+            self._last_rotation_raw=raw;self._last_rotation_stamp_ns=raw_stamp
+        except ValueError:
+            cached_raw=getattr(self,'_last_rotation_raw',None)
+            cached_stamp=int(getattr(self,'_last_rotation_stamp_ns',0) or 0)
+            if cached_raw is not None and cached_stamp>0:
+                cached_age=(self.get_clock().now().nanoseconds-cached_stamp)/1e9
+                max_cache_age=min(1.5,float(_live_param(self,'perception.scene_max_age_s',getattr(self,'scene_max_age_s',3.0))))
+                if -0.1<=cached_age<=max_cache_age:
+                    raw,raw_stamp=cached_raw,cached_stamp
+        if raw is not None and raw_stamp>0:
             out.rotation_stamp.sec=raw_stamp//10**9;out.rotation_stamp.nanosec=raw_stamp%10**9
             scene=np.concatenate((scene,raw));out.rotation_observed=True
             if getattr(self,'dynamic_tracks',None) is not None:
                 predicted=self.dynamic_tracks.update(raw,raw_stamp/1e9)
                 forecast=PointCloud2();forecast.header.frame_id='map';forecast.header.stamp=out.rotation_stamp
                 forecast.height=1;forecast.width=len(predicted);forecast.point_step=12;forecast.row_step=len(predicted)*12;forecast.is_dense=True
-                forecast.fields=[PointField(name=n,offset=i*4,datatype=PointField.FLOAT32,count=1)for i,n in enumerate(('x','y','z'))]
+                forecast.fields=[PointField(name=n,offset=i*4,datatype=7,count=1)for i,n in enumerate(('x','y','z'))]
                 forecast.data=np.asarray(predicted,dtype='<f4').tobytes();self.prediction_pub.publish(forecast)
                 if len(predicted) and len(states):
                     risk=FootprintCollision(predicted,self.ground_plane,self.body_pose.pose.pose.position.z,
@@ -772,14 +792,18 @@ class Hive2TrajectoryMonitor(Node):
                         if now_m-getattr(self,'last_dynamic_replan_at',0.)>=0.5:
                             if getattr(self,'replan_pub',None) is not None:self.replan_pub.publish(Bool(data=True))
                             self.last_dynamic_replan_at=now_m
-        except ValueError:out.rotation_observed=False
+        else:
+            out.rotation_observed=False
         p=self.body_pose.pose.pose.position
         floor=scene[:,:2]@np.asarray(self.ground_plane)[:2]+self.ground_plane[2]
         mask=(scene[:,2]>floor+GROUND_CLEARANCE_M)&(scene[:,2]>=p.z-.90)&(scene[:,2]<=p.z+.25)
         mask&=(np.hypot(scene[:,0]-p.x,scene[:,1]-p.y)<=4.)
         scene=scene[mask]
         if len(scene):
-            _,ids=np.unique(scene[:,:2],axis=0,return_index=True);scene=scene[ids]
+            q = np.rint(scene[:, :2] * 1000.0).astype(np.int64)
+            keys = (q[:, 0] << 32) ^ (q[:, 1] & 0xFFFFFFFF)
+            _, ids = np.unique(keys, return_index=True)
+            scene = scene[ids]
         out.scene_center=Point(x=p.x,y=p.y,z=p.z);out.scene_radius=4.
         if len(scene)>120000:
             out.valid=False;out.reason='scene_certificate_point_budget_exceeded'

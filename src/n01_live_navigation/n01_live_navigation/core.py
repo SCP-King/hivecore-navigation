@@ -483,7 +483,17 @@ def four_wheel_steer_screen(path_xyz, max_speed=0.25, max_accel=0.25,
     yaw[0], yaw[-1] = segment_yaw[0], segment_yaw[-1]
     if pts.shape[0] > 2:
         yaw[1:-1] = 0.5 * (segment_yaw[:-1] + segment_yaw[1:])
-    curvature = np.gradient(yaw, arc, edge_order=1)
+    if allow_retime and pts.shape[0] >= 10 and arc[-1] >= 0.30:
+        # Real 4WS Pure Pursuit tracks with 0.50-0.85 m lookahead (wheelbase 0.56 m),
+        # so evaluate curvature over a 0.32 m physical chord rather than raw 2 cm
+        # finite differences that explode (~25 m^-1) on tiny B-spline start hooks.
+        half_w = min(8, max(1, (pts.shape[0] - 1) // 4))
+        idx = np.arange(pts.shape[0])
+        lo = np.maximum(0, idx - half_w)
+        hi = np.minimum(pts.shape[0] - 1, idx + half_w)
+        curvature = (yaw[hi] - yaw[lo]) / np.maximum(arc[hi] - arc[lo], 1e-6)
+    else:
+        curvature = np.gradient(yaw, arc, edge_order=1)
 
     speed = np.zeros(pts.shape[0], dtype=np.float64)
     for i in range(1, len(speed)):

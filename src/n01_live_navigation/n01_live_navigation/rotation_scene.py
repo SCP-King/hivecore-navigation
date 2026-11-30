@@ -13,8 +13,8 @@ from .arrival_confirmation import prediction_metadata
 
 
 def setup(node):
-    node.rotation_raw=deque(maxlen=10)
-    node.rotation_pose_cache=deque(maxlen=64)
+    node.rotation_raw=deque(maxlen=20)
+    node.rotation_pose_cache=deque(maxlen=128)
     node.readiness=None
     node.rotation_tf=Buffer()
     node.rotation_listener=TransformListener(node.rotation_tf,node)

@@ -4,6 +4,7 @@ This covers geometric IK/FK, not the controller's OTG, current unloading or safe
 Missing SDK/adapter is an explicit failure; there is no proxy-model fallback.
 """
 import ctypes
+import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -12,7 +13,13 @@ import yaml
 
 WHEELS = ('fl', 'fr', 'rl', 'rr')
 MODEL_ID = 'hive2-motion-1.0.0/ChassisKinematics'
-SDK_ROOT = Path('/opt/hivecore/hive2-motion/1.0.0/install')
+_SDK_ENV = os.environ.get('HIVE2_MOTION_PREFIX', '').strip()
+if _SDK_ENV:
+    SDK_ROOT = Path(_SDK_ENV)
+elif Path('/opt/hivecore/hive2-motion/1.0.0/install').is_dir():
+    SDK_ROOT = Path('/opt/hivecore/hive2-motion/1.0.0/install')
+else:
+    SDK_ROOT = Path('/opt/hivecore/hive2-motion/current/install')
 
 
 @dataclass(frozen=True)

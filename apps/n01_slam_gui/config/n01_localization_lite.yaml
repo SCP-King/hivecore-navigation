@@ -63,7 +63,7 @@
     reloc_ndt_max_iterations: 35
     reloc_ndt_step_size: 0.1
     reloc_ndt_transformation_epsilon: 1.0e-06
-    reloc_fitness_score_threshold: 0.05
+    reloc_fitness_score_threshold: 0.08
     reloc_unseated_hunt_enable: false
     reloc_seated_fail_reopen_scans: 3
     reloc_unseated_hunt_oneshot_first: true

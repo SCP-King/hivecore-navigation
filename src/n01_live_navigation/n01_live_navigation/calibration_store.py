@@ -11,7 +11,14 @@ _LOCK = threading.Lock()
 
 
 def default_store():
-    return Path(os.environ.get('N01_NAV_REPO', '/home/demo/lyy/hivecore-navigation'))/'config/n01_map_ground_profiles.json'
+    env_repo = os.environ.get('N01_NAV_REPO', '').strip()
+    if env_repo:
+        return Path(os.path.abspath(os.path.expanduser(env_repo))) / 'config/n01_map_ground_profiles.json'
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / 'config/n01_map_ground_profiles.json'
+        if candidate.is_file():
+            return candidate
+    return Path.home() / 'n01_runtime/config/n01_map_ground_profiles.json'
 
 
 def map_identity(path):

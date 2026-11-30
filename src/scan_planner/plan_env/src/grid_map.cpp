@@ -38,7 +38,7 @@ void GridMap::initMap(rclcpp::Node *node)
     footprint_sub_=node_->create_subscription<geometry_msgs::msg::PolygonStamped>(
       "/n01/robot_footprint",rclcpp::QoS(1).reliable().transient_local(),
       [this](geometry_msgs::msg::PolygonStamped::ConstSharedPtr msg) {
-        footprint_valid_=false;footprint_cached_offsets_.clear();
+        footprint_valid_=false;clearFootprintCache();
         const auto update=[&]() {
         if(msg->header.frame_id!="base_link" || msg->polygon.points.size()<3 || msg->polygon.points.size()>256)return;
         std::vector<Eigen::Vector2d> polygon;
@@ -284,6 +284,7 @@ void GridMap::initMap(rclcpp::Node *node)
       "body_pose", rclcpp::SensorDataQoS(),
       std::bind(&GridMap::slidingMapFrameCallback, this, std::placeholders::_1));
 
+  // 50 ms poll (event-gated by occ_need_update_, so zero idle CPU while keeping <=50 ms dynamic latency).
   occ_timer_ = node_->create_wall_timer(std::chrono::milliseconds(50),
                                         std::bind(&GridMap::updateOccupancyCallback, this));
   // Visualization shares the executor with collision/map updates and the FSM.
@@ -332,7 +333,34 @@ void GridMap::initMap(rclcpp::Node *node)
       pcl::PointCloud<pcl::PointXYZ> cloud;
       try{pcl::fromROSMsg(*msg,cloud);}catch(const std::exception& e){RCLCPP_WARN(node_->get_logger(),"Rejected forecast cloud: %s",e.what());return;}
       std::vector<Eigen::Vector3d> points;
-      for(const auto& p:cloud)if(std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z))points.emplace_back(p.x,p.y,p.z);
+      const double now_dyn = node_->now().seconds();
+      const double suppress_until = now_dyn + persistence_cfg_.dynamic_suppress_ttl_s;
+      const int r_cells = persistence_cfg_.dynamic_suppress_radius_cells;
+      const int r2 = r_cells * r_cells;
+      for(const auto& p:cloud){
+        if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z))continue;
+        points.emplace_back(p.x,p.y,p.z);
+        // Mark moving-target neighborhood as dynamically suppressed so even if a
+        // tracked pedestrian stops briefly, they only block live planning and are
+        // NEVER promoted into session-persistent static obstacles.
+        const int32_t cx = static_cast<int32_t>(std::floor(p.x / 0.1));
+        const int32_t cy = static_cast<int32_t>(std::floor(p.y / 0.1));
+        for (int dy = -r_cells; dy <= r_cells; ++dy) {
+          for (int dx = -r_cells; dx <= r_cells; ++dx) {
+            if (dx * dx + dy * dy > r2) continue;
+            const uint64_t key =
+                (static_cast<uint64_t>(static_cast<uint32_t>(cx + dx)) << 32) |
+                static_cast<uint32_t>(cy + dy);
+            if (dynamic_suppressed_until_s_.size() < 200000 || dynamic_suppressed_until_s_.count(key)) {
+              dynamic_suppressed_until_s_[key] = suppress_until;
+            }
+            live_occ_since_s_.erase(key);
+          if (session_occupied_cells_.erase(key) > 0) {
+            session_occ_last_seen_s_.erase(key);
+          }
+          }
+        }
+      }
       predicted_points_=std::move(points);prediction_stamp_ns_=stamp;
     });
   fused_view_pub_=node_->create_publisher<sensor_msgs::msg::PointCloud2>("/grid_map/fused_reference",rclcpp::QoS(1).reliable().transient_local());
@@ -409,6 +437,11 @@ void GridMap::resetAllMapData()
   prior_observation_since_.clear();static_window_prior_cells_.clear();last_prior_scan_stamp_ns_=0;
   world_changes_.clear(); // Whole-map/coordinate discontinuities revoke historical evidence.
   predicted_points_.clear();prediction_stamp_ns_=0;
+  session_cleared_cells_.clear();session_occupied_cells_.clear();session_occ_last_seen_s_.clear();latest_scan_hit_cells_.clear();
+  live_occ_since_s_.clear();dynamic_suppressed_until_s_.clear();
+  drift_guard_.reset();last_prior_align_=PriorAlignmentResult{};
+  last_prior_align_s_=-1.;aligned_recovery_since_s_=-1.;
+  posterior_write_frozen_=false;posterior_freeze_reason_="ok";posterior_drift_events_=0;
   static_free_evidence_.clear();
   static_refresh_pending_=true;static_restore_urgent_=true;
   std::fill(md_.occupancy_buffer_.begin(), md_.occupancy_buffer_.end(), mp_.clamp_min_log_ - mp_.unknown_flag_);
@@ -759,6 +792,7 @@ void GridMap::raycastProcess()
   Eigen::Vector3d half = Eigen::Vector3d(0.5, 0.5, 0.5);
   Eigen::Vector3d ray_pt, pt_w;
   std::unordered_set<uint64_t> projected_ray_ends;
+  latest_scan_hit_cells_.clear();
 
   for (int i = 0; i < md_.proj_points_cnt; ++i)
   {
@@ -791,6 +825,10 @@ void GridMap::raycastProcess()
         // Ground returns still provide clearing rays, but never occupied ends.
         const bool ground=md_.use_cloud_update_ && i<static_cast<int>(md_.proj_ground_.size())
             ? md_.proj_ground_[i] : pt_w.z()<=getObstacleGroundCutoff(pt_w.x(),pt_w.y());
+        if (!ground && pt_w.z() > getObstacleGroundCutoff(pt_w.x(), pt_w.y()) &&
+            pt_w.z() <= getObstacleHeightMax(pt_w.x(), pt_w.y())) {
+          latest_scan_hit_cells_.insert(coverageKey(pt_w.x(), pt_w.y()));
+        }
         vox_idx = setCacheOccupancy(pt_w, ground ? 0 : 1);
       }
     }
@@ -976,6 +1014,9 @@ void GridMap::visCallback()
   publishSlidingMapBBox();
   publishDepthCloud();
   publishProjectedGrids();
+  if (static_cloud_enabled_ && static_source_valid_) {
+    publishStaticOverlayStatus(true, posterior_write_frozen_ ? posterior_freeze_reason_ : "ready");
+  }
   const double elapsed_ms = std::chrono::duration<double, std::milli>(
       std::chrono::steady_clock::now() - started).count();
   RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
@@ -1038,32 +1079,159 @@ void GridMap::rebuildFusedGrid()
     set(kx*.1+.05,ky*.1+.05,0);
   }
   // Current local returns always win over the global reference.
-  for(const auto& p:getLiveObstaclePoints()){
+  std::vector<std::array<double, 2>> live_xy_samples;
+  const auto live_pts = getLiveObstaclePoints();
+  live_xy_samples.reserve(live_pts.size());
+  for(const auto& p:live_pts){
     if(!p.allFinite())continue;
     set(p.x(),p.y(),100);
+    live_xy_samples.push_back({p.x(), p.y()});
   }
-  // Feed short-horizon dynamic obstacle predictions into the local fused
-  // planning grid (excluding the robot's immediate ego radius so predictions
-  // never falsely trap the start cell) so SCAN proactively plans around
-  // approaching/crossing humans before close-range emergency stops.
+  const double now_s = node_->now().seconds();
+  constexpr size_t kSessionDeltaLimit = 500000;
+  const Eigen::Vector3d body_pos = md_.sliding_map_frame_pos_;
+  const bool have_body_pos = body_pos.allFinite();
+
+  // Fast 2-D correlative scan-to-prior check (< 1 ms): detects wall shift /
+  // localization drift and computes exact (dx, dy, dyaw) for fast alignment.
+  if (have_body_pos && prior_aligner_.ready() && !live_xy_samples.empty() &&
+      (last_prior_align_s_ < 0. || now_s - last_prior_align_s_ >= 0.35)) {
+    last_prior_align_s_ = now_s;
+    const bool force_search = drift_guard_.driftFrozen();
+    last_prior_align_ = prior_aligner_.evaluate(live_xy_samples, body_pos.x(), body_pos.y(), force_search);
+    if (drift_guard_.driftFrozen() && last_prior_align_.valid && !last_prior_align_.misaligned &&
+        last_prior_align_.raw_inlier_ratio >= 0.70 &&
+        std::hypot(last_prior_align_.dx, last_prior_align_.dy) <= 0.15 &&
+        std::abs(last_prior_align_.dyaw) <= 0.044) {
+      if (aligned_recovery_since_s_ < 0.) aligned_recovery_since_s_ = now_s;
+      if (now_s - aligned_recovery_since_s_ >= 1.5) {
+        drift_guard_.noteAlignedRecovery(body_pos.x(), body_pos.y(), md_.body_yaw_);
+        aligned_recovery_since_s_ = -1.;
+      }
+    } else {
+      aligned_recovery_since_s_ = -1.;
+    }
+  }
+
+  const bool pose_blocked = drift_guard_.writeBlocked(now_s);
+  const bool scan_misaligned = last_prior_align_.valid && last_prior_align_.misaligned;
+  const bool allow_persistent_write = !pose_blocked && !scan_misaligned;
+  if (!allow_persistent_write) {
+    if (!posterior_write_frozen_) ++posterior_drift_events_;
+    posterior_write_frozen_ = true;
+    posterior_freeze_reason_ = pose_blocked ? drift_guard_.reason(now_s) : "prior_wall_misaligned";
+    // Purge unconfirmed dwell timers so drifted/rotating frames never accumulate into 6.5 s static commits.
+    live_occ_since_s_.clear();
+    RCLCPP_WARN_THROTTLE(
+        node_->get_logger(), *node_->get_clock(), 3000,
+        "[GridMap] Posterior map writes FROZEN (%s): inlier=%.2f->%.2f suggest=(%+.2fm,%+.2fm,%+.1fdeg)",
+        posterior_freeze_reason_.c_str(), last_prior_align_.raw_inlier_ratio,
+        last_prior_align_.aligned_inlier_ratio, last_prior_align_.dx, last_prior_align_.dy,
+        last_prior_align_.dyaw * 180.0 / M_PI);
+  } else {
+    posterior_write_frozen_ = false;
+    posterior_freeze_reason_ = "ok";
+  }
+
+  fused_origin_=lo.head<2>();fused_res_=res;fused_w_=w;fused_h_=h;
+  fused_2d_.assign(static_cast<size_t>(w)*h,-1);
+  // Real-time posterior fusion: live observations ALWAYS win over the static prior
+  // for instantaneous obstacle avoidance (fused_2d_), while persistent commits
+  // (session_occupied_cells_ / session_cleared_cells_) are gated by:
+  //   1. allow_persistent_write (zero rotation smear, zero stationary/odom/wall drift)
+  //   2. Non-dynamic suppression + <= 6.5 m clear range + >= 6.5 s & >= 8 hits.
+  for(int iy=0;iy<h;++iy)for(int ix=0;ix<w;++ix){
+    const size_t idx=static_cast<size_t>(iy)*w+ix;
+    const int8_t l=local[idx];
+    const double wx=lo.x()+(ix+.5)*res,wy=lo.y()+(iy+.5)*res;
+    const uint64_t key=coverageKey(wx,wy);
+    if(l==100){
+      fused_2d_[idx]=100;
+      const bool hit_in_latest_scan = latest_scan_hit_cells_.count(key) > 0;
+      if (hit_in_latest_scan && session_occupied_cells_.count(key)) {
+        session_occ_last_seen_s_[key] = now_s;
+      }
+      if (allow_persistent_write && hit_in_latest_scan) {
+        session_cleared_cells_.erase(key);
+        auto dit = dynamic_suppressed_until_s_.find(key);
+        const bool suppressed = (dit != dynamic_suppressed_until_s_.end() && now_s <= dit->second);
+        if (suppressed) {
+          live_occ_since_s_.erase(key);
+          session_occupied_cells_.erase(key);
+          session_occ_last_seen_s_.erase(key);
+        } else {
+          const double dist_m = have_body_pos ? std::hypot(wx - body_pos.x(), wy - body_pos.y()) : 0.0;
+          auto it = live_occ_since_s_.find(key);
+          if (it == live_occ_since_s_.end()) {
+            if (live_occ_since_s_.size() < kSessionDeltaLimit) {
+              live_occ_since_s_.emplace(key, LiveOccTrack{now_s, 1});
+            }
+          } else {
+            it->second.hits = std::min(1000000, it->second.hits + 1);
+            if (shouldPromoteStationaryObstacle(it->second, now_s, dist_m, false, persistence_cfg_)) {
+              if (session_occupied_cells_.size() < kSessionDeltaLimit) {
+                session_occupied_cells_.insert(key);
+                session_occ_last_seen_s_[key] = now_s;
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+    if(l==0){
+      fused_2d_[idx]=0;
+      // Latest free rays ALWAYS clear our own temporary/session obstacles immediately
+      // (even during rotation/drift), so moved-away people/chairs never leave ghosts!
+      live_occ_since_s_.erase(key);
+      session_occupied_cells_.erase(key);
+      session_occ_last_seen_s_.erase(key);
+      if (allow_persistent_write) {
+        if(session_cleared_cells_.size()<kSessionDeltaLimit) session_cleared_cells_.insert(key);
+        if(known_free_cells_.size()<kSessionDeltaLimit) known_free_cells_.insert(key);
+      }
+      continue;
+    }
+    live_occ_since_s_.erase(key);
+    if(session_occupied_cells_.count(key)){
+      const double dist_m = have_body_pos ? std::hypot(wx - body_pos.x(), wy - body_pos.y()) : 999.0;
+      const auto seen_it = session_occ_last_seen_s_.find(key);
+      const double last_seen = (seen_it != session_occ_last_seen_s_.end()) ? seen_it->second : 0.0;
+      // Check if 2-D rays are actively observing this cell or its immediate 1-cell neighborhood.
+      bool obs_nearby = hasObservedCoverage(Eigen::Vector3d(wx, wy, 0.0));
+      if (!obs_nearby && dist_m <= persistence_cfg_.visible_evict_range_m) {
+        obs_nearby = hasObservedCoverage(Eigen::Vector3d(wx + res, wy, 0.0)) ||
+                     hasObservedCoverage(Eigen::Vector3d(wx - res, wy, 0.0)) ||
+                     hasObservedCoverage(Eigen::Vector3d(wx, wy + res, 0.0)) ||
+                     hasObservedCoverage(Eigen::Vector3d(wx, wy - res, 0.0));
+      }
+      if (shouldEvictSessionOccupied(now_s, last_seen, dist_m, false, obs_nearby, persistence_cfg_)) {
+        session_occupied_cells_.erase(key);
+        session_occ_last_seen_s_.erase(key);
+      } else {
+        fused_2d_[idx]=100;
+        continue;
+      }
+    }
+    if(session_cleared_cells_.count(key)){
+      fused_2d_[idx]=0;
+      continue;
+    }
+    const int g=globalCellState(wx,wy);
+    fused_2d_[idx]=static_cast<int8_t>(fuseOccupancy2D(l,g==-2?-1:g));
+  }
+  // Feed short-horizon dynamic obstacle predictions ONLY into the transient local
+  // planning snapshot (never written into session_occupied_cells_ or erasing session
+  // cleared memory), excluding the immediate ego radius so predictions never trap start.
   if(predictionFresh()){
     const auto& body=md_.sliding_map_frame_pos_;
     for(const auto& p:predicted_points_){
       if(!p.allFinite())continue;
       if(std::hypot(p.x()-body.x(),p.y()-body.y())<0.65)continue;
-      set(p.x(),p.y(),100);
+      const int ix=static_cast<int>(std::floor((p.x()-lo.x())/res));
+      const int iy=static_cast<int>(std::floor((p.y()-lo.y())/res));
+      if(ix>=0&&iy>=0&&ix<w&&iy<h) fused_2d_[static_cast<size_t>(iy)*w+ix]=100;
     }
-  }
-  fused_origin_=lo.head<2>();fused_res_=res;fused_w_=w;fused_h_=h;
-  fused_2d_.assign(static_cast<size_t>(w)*h,-1);
-  for(int iy=0;iy<h;++iy)for(int ix=0;ix<w;++ix){
-    const int8_t l=local[static_cast<size_t>(iy)*w+ix];
-    if(l==100){fused_2d_[static_cast<size_t>(iy)*w+ix]=100;continue;}
-    if(l==0){fused_2d_[static_cast<size_t>(iy)*w+ix]=0;continue;}
-    const double wx=lo.x()+(ix+.5)*res,wy=lo.y()+(iy+.5)*res;
-    const int g=globalCellState(wx,wy);
-    fused_2d_[static_cast<size_t>(iy)*w+ix]=static_cast<int8_t>(fuseOccupancy2D(l,g==-2?-1:g));
-    if(l==0 && known_free_cells_.size()<500000) known_free_cells_.insert(coverageKey(wx,wy));
   }
   planning_dirty_=true;
   rebuildPlanningGrid();
@@ -1093,26 +1261,44 @@ void GridMap::rebuildPlanningGrid()
     if(ix<0||iy<0||ix>=planning_w_||iy>=planning_h_)return;
     planning_grid_[static_cast<size_t>(iy)*planning_w_+ix]=value;
   };
-  // Global base is copied, never modified.
+  // 1. Copy immutable offline prior base.
   if(has_global){
     for(int iy=0;iy<global_h_;++iy)for(int ix=0;ix<global_w_;++ix){
       const int8_t v=global_grid_[static_cast<size_t>(iy)*global_w_+ix];
       put(global_origin_.x()+ix*global_res_,global_origin_.y()+iy*global_res_,v);
     }
   }
-  // Session-only free memory: unknown -> free, but never clear a global 100.
-  for(const auto key:known_free_cells_){
+  // 2. Session-persistent posterior erasures: live-confirmed free overrides prior 100 & unknown.
+  for(const auto key:session_cleared_cells_){
     const int32_t kx=static_cast<int32_t>(key>>32);
     const int32_t ky=static_cast<int32_t>(key&0xffffffffULL);
-    const int ix=static_cast<int>(std::floor((kx*.1+.05-lo.x())/planning_res_));
-    const int iy=static_cast<int>(std::floor((ky*.1+.05-lo.y())/planning_res_));
-    if(ix>=0&&ix<planning_w_&&iy>=0&&iy<planning_h_){
-      auto&c=planning_grid_[static_cast<size_t>(iy)*planning_w_+ix];
-      if(c<100)c=0;
-    }
+    put(kx*.1+.05,ky*.1+.05,0);
   }
-  // Local overlay: explicit 0/100 wins; -1 leaves global unchanged. This is
-  // what lets local free outside the PCD extent participate in planning.
+  // 3. Session-persistent newly discovered stationary obstacles.
+  for(const auto key:session_occupied_cells_){
+    const int32_t kx=static_cast<int32_t>(key>>32);
+    const int32_t ky=static_cast<int32_t>(key&0xffffffffULL);
+    put(kx*.1+.05,ky*.1+.05,100);
+  }
+  // Publish the CLEAN static posterior map (steps 1..3 ONLY: prior - erased +
+  // confirmed stationary new obstacles, ZERO transient dynamic pedestrians or
+  // forecasts!) onto /grid_map/global_grid (~2 Hz) for GUI persistent rendering
+  // and Stop-Navigation map saving. Transient obstacles still show live in Cyan
+  // via /grid_map/live_grid and block planning immediately via step 4 below.
+  const double now_pub=node_->now().seconds();
+  if(global_grid_pub_ && (last_planning_grid_pub_s_<0. || now_pub-last_planning_grid_pub_s_>=0.5)){
+    last_planning_grid_pub_s_=now_pub;
+    nav_msgs::msg::OccupancyGrid msg;
+    msg.header.frame_id=mp_.frame_id_;msg.header.stamp=node_->now();
+    msg.info.resolution=planning_res_;msg.info.width=planning_w_;msg.info.height=planning_h_;
+    msg.info.origin.position.x=planning_origin_.x();msg.info.origin.position.y=planning_origin_.y();
+    msg.info.origin.orientation.w=1.0;
+    msg.data.resize(planning_grid_.size());
+    for(size_t i=0;i<planning_grid_.size();++i)msg.data[i]=planning_grid_[i];
+    global_grid_pub_->publish(msg);
+  }
+  // 4. Instantaneous local overlay (includes live pedestrians & dynamic forecasts):
+  // explicit 0/100 wins for real-time planning; -1 leaves posterior unchanged.
   if(has_local){
     for(int ly=0;ly<fused_h_;++ly)for(int lx=0;lx<fused_w_;++lx){
       const int8_t v=fused_2d_[static_cast<size_t>(ly)*fused_w_+lx];
@@ -1377,13 +1563,16 @@ void GridMap::rebuildGlobalGrid()
   global_grid_.swap(next);global_tile_version_.swap(versions);
   planning_dirty_=true;
   global_origin_=lo;global_w_=w;global_h_=h;global_res_=res;global_version_++;
+  if (fused_2d_enabled_ && !global_grid_.empty()) {
+    prior_aligner_.buildDistanceField(global_grid_, w, h, lo.x(), lo.y(), res);
+  }
   global_cloud_.clear();global_cloud_.reserve(static_cast<size_t>(w)*h/16+16);
   for(int iy=0;iy<h;++iy)for(int ix=0;ix<w;++ix){
     if(global_grid_[static_cast<size_t>(iy)*w+ix]!=100)continue;
     global_cloud_.push_back(pcl::PointXYZ(lo.x()+ix*res,lo.y()+iy*res,md_.sliding_map_frame_pos_.z()));
   }
   global_cloud_.width=global_cloud_.size();global_cloud_.height=1;global_cloud_.is_dense=true;
-  if(global_grid_pub_){
+  if(global_grid_pub_ && (!fused_2d_enabled_ || planning_grid_.empty())){
     nav_msgs::msg::OccupancyGrid msg;
     msg.header.frame_id=mp_.frame_id_;msg.header.stamp=node_->now();
     msg.info.resolution=res;msg.info.width=w;msg.info.height=h;
@@ -1492,23 +1681,71 @@ void GridMap::ageStaticPriors(){
 
 void GridMap::expireObservations() {
   const double now=node_->now().seconds();observation_now_s_=now;
+  const Eigen::Vector3d body=md_.sliding_map_frame_pos_;
+  const bool have_body=body.allFinite();
+  constexpr double kEgoCoreSq = 0.35 * 0.35;
+  constexpr double kNearBodyBlindZoneSq = 0.72 * 0.72;
+  constexpr double kNearBodyMaxHoldS = 5.0;
+  constexpr double kEgoCoreExpireS = 0.8;
+  constexpr double kRayClearedExpireS = 1.2;
+  bool any_expired=false;
   for(auto it=observation_times_.begin();it!=observation_times_.end();) {
-    if(now<it->second || now-it->second>observation_ttl_s_) {
+    const double age_s = now - it->second;
+    const bool is_occupied = md_.occupancy_buffer_[it->first]>std::min(-.01,mp_.prob_miss_log_);
+    bool should_expire = (age_s < 0.0) || (age_s > observation_ttl_s_);
+    if(is_occupied && age_s >= 0.0){
+      Eigen::Vector3i id;hashIdToGlobalIndex(it->first,id);
+      Eigen::Vector3d vox_pos;indexToPos(id,vox_pos);
+      const uint64_t col_key = coverageKey(vox_pos.x(), vox_pos.y());
+      const bool latest_scan_fresh =
+          (latest_scan_stamp_ns_ > 0) && ((now - latest_scan_stamp_ns_ * 1e-9) <= std::min(0.6, observation_ttl_s_));
+      const bool live_hit_now = latest_scan_fresh && (latest_scan_hit_cells_.count(col_key) > 0);
+      const bool ray_covered = hasObservedCoverage(vox_pos);
+      double r2 = 1e9;
+      if(have_body){
+        const double dx=vox_pos.x()-body.x();
+        const double dy=vox_pos.y()-body.y();
+        r2 = dx*dx + dy*dy;
+      }
+      if(live_hit_now && age_s <= observation_ttl_s_){
+        // Actively seen in a fresh scan -> never expire prematurely.
+        should_expire = false;
+      } else if(r2 <= kEgoCoreSq){
+        // Inside the robot's own physical footprint with zero live hits: expire fast
+        // (0.8 s) so a vanished passerby NEVER traps the robot inside itself.
+        should_expire = (age_s >= kEgoCoreExpireS);
+      } else if(ray_covered && age_s >= kRayClearedExpireS){
+        // 2-D rays are actively sweeping across this (x,y) column to walls behind it
+        // with zero live obstacle returns here -> clear vanished person/chair fast!
+        should_expire = true;
+      } else if(r2 <= kNearBodyBlindZoneSq && latest_scan_fresh){
+        // Unobserved near-body blind wedge (e.g. rear blind cone) during active scanning:
+        // bounded 5 s safety hold rather than an infinite deadlock!
+        should_expire = (age_s >= kNearBodyMaxHoldS);
+      }
+    }
+    if(should_expire) {
       Eigen::Vector3i id;hashIdToGlobalIndex(it->first,id);
       // Age is a quality downgrade, never fabricated free evidence. Keep a
       // world-keyed soft risk, rather than an everlasting hard collision cell.
-      if(md_.occupancy_buffer_[it->first]>std::min(-.01,mp_.prob_miss_log_)){
+      if(is_occupied){
         if(world_changes_.ageHit({id.x(),id.y(),id.z()})){
           static_refresh_pending_=true;static_restore_urgent_=true;route_map_changed_=true;
         }
       }
       applyOccupancyUpdate(id,mp_.clamp_min_log_-mp_.unknown_flag_);
       it=observation_times_.erase(it);
+      any_expired=true;
     }else ++it;
   }
   for(auto it=observed_columns_.begin();it!=observed_columns_.end();)
-    if(now<it->second || now-it->second>observation_ttl_s_)it=observed_columns_.erase(it);else ++it;
+    if(now<it->second || now-it->second>observation_ttl_s_){it=observed_columns_.erase(it);any_expired=true;}else ++it;
+  for(auto it=dynamic_suppressed_until_s_.begin();it!=dynamic_suppressed_until_s_.end();)
+    if(now>it->second){it=dynamic_suppressed_until_s_.erase(it);}else ++it;
   ageStaticPriors();
+  if(any_expired && fused_2d_enabled_){
+    rebuildFusedGrid();
+  }
 }
 
 void GridMap::updateOccupancyCallback()
@@ -1712,6 +1949,10 @@ void GridMap::slidingMapFrameCallback(const nav_msgs::msg::Odometry::ConstShared
   const double previous_yaw=md_.body_yaw_;
   md_.body_yaw_=std::atan2(2.0*(q.w*q.z+q.x*q.y),1.0-2.0*(q.y*q.y+q.z*q.z));
   const double dyaw=std::atan2(std::sin(md_.body_yaw_-previous_yaw),std::cos(md_.body_yaw_-previous_yaw));
+  const double now_s = node_->now().seconds();
+  drift_guard_.update(pos.x, pos.y, md_.body_yaw_,
+                      pose->twist.twist.linear.x, pose->twist.twist.linear.y,
+                      pose->twist.twist.angular.z, now_s);
   if(static_ego_filter_enabled_ && std::abs(dyaw)>0.20){
     // Rotation changes which static points are ego; throttle via the normal
     // static refresh instead of rebuilding every pose callback.
@@ -1827,6 +2068,13 @@ void GridMap::publishStaticOverlayStatus(bool ready, const std::string& reason)
       << (static_window_intersects_source_bounds_ ? "true" : "false")
       << ",\"ready\":" << (ready ? "true" : "false")
       << ",\"reason\":\"" << reason << "\""
+      << ",\"posterior_write_frozen\":" << (posterior_write_frozen_ ? "true" : "false")
+      << ",\"posterior_freeze_reason\":\"" << posterior_freeze_reason_ << "\""
+      << ",\"posterior_drift_events\":" << posterior_drift_events_
+      << ",\"prior_inlier_ratio\":" << last_prior_align_.raw_inlier_ratio
+      << ",\"aligned_inlier_ratio\":" << last_prior_align_.aligned_inlier_ratio
+      << ",\"align_suggestion_ready\":" << (last_prior_align_.suggestion_ready ? "true" : "false")
+      << ",\"align_correction_xyyaw\":[" << last_prior_align_.dx << "," << last_prior_align_.dy << "," << last_prior_align_.dyaw << "]"
       << ",\"window_min_xyz\":["
       << mp_.map_min_boundary_.x() << "," << mp_.map_min_boundary_.y() << ","
       << mp_.map_min_boundary_.z() << "]"
@@ -2071,8 +2319,10 @@ void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr 
 
     const bool ground=ground_labels.empty() ? pt_world.z()<=getObstacleGroundCutoff(pt_world.x(),pt_world.y())
         : std::isfinite(ground_labels[i]) && ground_labels[i]>.5f;
-    // Remove the robot's own live returns before they enter the local live
-    // layer. Static-layer ego filtering cannot cover the current /cloud frame.
+    // Remove only the robot's own live returns using the exact URDF footprint polygon
+    // (fallback to circular radius ONLY when URDF polygon is unavailable).
+    // Never apply historical ego_trail_z_ to live scans: a pedestrian stepping onto a
+    // previously-visited tile must remain visible during reverse or U-turn recovery.
     if(live_ego_filter_enabled_){
       const auto& body=md_.sliding_map_frame_pos_;
       bool self=false;
@@ -2081,17 +2331,11 @@ void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr 
       if(dxy2<0.64 && pt_world.z()>=body.z()-static_ego_filter_z_down_ &&
          pt_world.z()<=body.z()+static_ego_filter_z_up_){
         if(!live_ego_poly.empty()){
-          self=plan_env_detail::polygonHit(Eigen::Vector2d(pt_world.x()-body.x(),pt_world.y()-body.y()),
+          self=plan_env_detail::polygonHit(Eigen::Vector2d(dx,dy),
                                            live_ego_poly,live_ego_filter_margin_);
+        } else {
+          self=dxy2<static_ego_filter_radius_*static_ego_filter_radius_;
         }
-        if(!self)self=dxy2<static_ego_filter_radius_*static_ego_filter_radius_;
-      }
-      if(!self && ego_history_enabled_ && !ego_trail_z_.empty()){
-        const uint64_t key=(static_cast<uint64_t>(static_cast<uint32_t>(
-            static_cast<int32_t>(std::floor(pt.x/std::max(0.05,mp_.resolution_)))))<<32) |
-            static_cast<uint32_t>(static_cast<int32_t>(std::floor(pt.y/std::max(0.05,mp_.resolution_))));
-        auto hit=ego_trail_z_.find(key);
-        if(hit!=ego_trail_z_.end() && pt.z>=hit->second.first && pt.z<=hit->second.second)self=true;
       }
       if(self)continue;
     }
@@ -2144,12 +2388,32 @@ void GridMap::publishMap()
   for(const auto& observed:observation_times_)if(collisionRisk(md_.occupancy_buffer_[observed.first]))addresses.insert(observed.first);
   if(static_cloud_enabled_ && !static_prior_as_cost_)for(const auto& p:static_source_decoded_) {
     Eigen::Vector3d point(p.x,p.y,p.z);if(!isInMap(point))continue;
+    // SSOT: When fused 2-D planning surface is active, do not export stale static PCD
+    // voxels that live rays have already confirmed free in planning_grid_/fused_2d_.
+    // Otherwise scan_planner sees FREE while navigation_controller hits ghost obstacles.
+    if (fused_2d_enabled_) {
+      if (hasPlanningGrid() && planningCellState(point.x(), point.y()) == 0) continue;
+      if (!hasPlanningGrid() && fusedCellState(point.x(), point.y()) == 0) continue;
+    }
     Eigen::Vector3i id;posToIndex(point,id);int a=toAddress(id);if(static_occupancy_buffer_[a])addresses.insert(a);
   }
   for(int addr:addresses) {
     Eigen::Vector3i id;hashIdToGlobalIndex(addr,id);Eigen::Vector3d pos;indexToPos(id,pos);
     if(md_.has_ray_pose_ && pos.z()>md_.ray_pos_.z()+mp_.vis_height_)continue;
     cloud.push_back(pcl::PointXYZ(pos.x(),pos.y(),pos.z()));
+  }
+  // SSOT: also export session-persistent newly discovered stationary obstacles inside
+  // the local map window so navigation_controller shares the exact posterior map.
+  if (fused_2d_enabled_ && !session_occupied_cells_.empty()) {
+    const double body_z = md_.sliding_map_frame_pos_.z();
+    for (const auto key : session_occupied_cells_) {
+      const int32_t kx = static_cast<int32_t>(key >> 32);
+      const int32_t ky = static_cast<int32_t>(key & 0xffffffffULL);
+      const Eigen::Vector3d pt_w(kx * 0.1 + 0.05, ky * 0.1 + 0.05, body_z);
+      if (!isInMap(pt_w)) continue;
+      if (hasPlanningGrid() && planningCellState(pt_w.x(), pt_w.y()) != 100) continue;
+      cloud.push_back(pcl::PointXYZ(pt_w.x(), pt_w.y(), pt_w.z()));
+    }
   }
 
 

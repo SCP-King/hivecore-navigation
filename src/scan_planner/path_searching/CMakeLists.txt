@@ -28,4 +28,12 @@ install(TARGETS path_searching EXPORT export_path_searching
 install(DIRECTORY include/ DESTINATION include)
 ament_export_targets(export_path_searching HAS_LIBRARY_TARGET)
 ament_export_dependencies(Eigen3 plan_env rclcpp)
+
+if(BUILD_TESTING)
+  add_executable(test_planner_policies test/test_planner_policies.cpp)
+  target_include_directories(test_planner_policies PRIVATE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+  add_test(NAME test_planner_policies COMMAND test_planner_policies)
+endif()
+
 ament_package()

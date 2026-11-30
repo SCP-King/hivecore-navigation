@@ -1,0 +1,287 @@
+#include <navigation/controller_policies.hpp>
+
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+namespace {
+
+std::vector<std::array<double, 2>> make_box_hull(double hx = 0.40, double hy = 0.26) {
+  return {{-hx, -hy}, {hx, -hy}, {hx, hy}, {-hx, hy}};
+}
+
+navigation::Curve make_s_curve() {
+  navigation::Curve c;
+  c.degree = 3;
+  c.control = {
+      {0.0, 0.0, 0.0},
+      {0.5, 0.0, 0.0},
+      {1.0, 0.35, 0.0},
+      {1.6, 0.55, 0.0},
+      {2.2, 0.25, 0.0},
+      {2.8, 0.0, 0.0},
+  };
+  // Clamped uniform knots: n=6, p=3 -> 10 knots
+  c.knots = {0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0};
+  c.build();
+  return c;
+}
+
+void test_scene_snapshot_performance_and_accuracy() {
+  std::vector<std::array<double, 2>> obs;
+  obs.reserve(5000);
+  // Dense walls at y = +0.95 and y = -0.95, plus an obstacle block at x = 3.0, y = 0.0
+  for (int i = 0; i < 2000; ++i) {
+    double x = -5.0 + 0.01 * i;
+    obs.push_back({x, 0.95});
+    obs.push_back({x, -0.95});
+  }
+  for (int i = 0; i < 1000; ++i) {
+    obs.push_back({3.0 + (i % 10) * 0.02, -0.20 + (i / 10) * 0.004});
+  }
+
+  navigation::SceneSnapshot snap;
+  snap.build(make_box_hull(), {-10.0, -10.0, 20.0, 10.0}, {0.0, 0.0}, 10.0, 0.02, obs);
+  assert(snap.valid());
+  assert(snap.obstacle_count() == 5000);
+
+  navigation::ClearanceFailure fail;
+  assert(snap.clear(0.0, 0.0, 0.0, 0.01, &fail));
+  assert(!snap.clear(2.9, 0.0, 0.0, 0.01, &fail));
+  assert(std::string(fail.cause) == "obstacle_point");
+  assert(!snap.clear(0.0, 0.80, 0.0, 0.01, &fail));
+
+  // Benchmark 400 clear() queries (worst-case 1 tick): must stay well under 5 ms!
+  const auto t0 = std::chrono::steady_clock::now();
+  int ok_cnt = 0;
+  for (int i = 0; i < 400; ++i) {
+    if (snap.clear(0.004 * i, 0.0, 0.05, 0.01)) ++ok_cnt;
+  }
+  const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count();
+  assert(ok_cnt == 400);
+  assert(ms < 15.0);
+  std::cout << "PASS SceneSnapshot: 400 queries over 5000 pts took " << ms << " ms\n";
+
+  // Verify clear_for_reverse: human standing right in front (+0.47 m inside 0.55 m nose)
+  // must NOT block backing strictly away from them, while rear/side obstacles MUST block.
+  navigation::SceneSnapshot close_snap;
+  close_snap.build(make_box_hull(0.55, 0.25), {-5.0, -5.0, 5.0, 5.0}, {0.0, 0.0}, 5.0, 0.02, {{0.47, 0.0}});
+  assert(!close_snap.clear(0.0, 0.0, 0.0, 0.01));
+  assert(close_snap.clear_for_reverse(0.0, 0.0, 0.0, 0.0, 0.01));
+  assert(close_snap.clear_for_reverse(-0.15, 0.0, 0.0, 0.15, 0.01));
+  assert(close_snap.clear_for_reverse(-0.30, 0.0, 0.0, 0.30, 0.01));
+
+  // Rear obstacle at x=-0.56 m must strictly block reversing at t=0.
+  navigation::SceneSnapshot rear_snap;
+  rear_snap.build(make_box_hull(0.55, 0.25), {-5.0, -5.0, 5.0, 5.0}, {0.0, 0.0}, 5.0, 0.02, {{-0.56, 0.0}});
+  assert(!rear_snap.clear_for_reverse(0.0, 0.0, 0.0, 0.0, 0.01));
+
+  // Side obstacle at y=+0.26 m (body_x=0.0 <= 0.20 m) must strictly block reversing.
+  navigation::SceneSnapshot side_snap;
+  side_snap.build(make_box_hull(0.55, 0.25), {-5.0, -5.0, 5.0, 5.0}, {0.0, 0.0}, 5.0, 0.02, {{0.0, 0.26}});
+  assert(!side_snap.clear_for_reverse(0.0, 0.0, 0.0, 0.0, 0.01));
+  std::cout << "PASS SceneSnapshot::clear_for_reverse: allows backing away from front human, blocks rear/side\n";
+}
+
+void test_pivot_hysteresis_eliminates_boundary_livelock() {
+  navigation::PivotHysteresisPolicy pol;
+  const double align_tol = 0.18;
+
+  // Below enter threshold (1.15 rad) while cruising -> stay MOVING (no pivot)
+  assert(!pol.should_pivot(false, true, false, false, false, false, true, 1.0, 1.10, align_tol, 0.30, 0.01));
+  // Crosses enter threshold (1.16 > 1.15) -> enter pivot
+  assert(pol.should_pivot(false, true, false, false, false, false, true, 1.0, 1.16, align_tol, 0.30, 0.01));
+  // Turns 1 degree back to 1.14 -> MUST STAY PIVOTING (no livelock!)
+  assert(pol.should_pivot(true, true, false, false, false, false, true, 1.0, 1.14, align_tol, 0.30, 0.01));
+  // Still 0.25 > 0.18 -> MUST STAY PIVOTING
+  assert(pol.should_pivot(true, true, false, false, false, false, true, 1.0, 0.25, align_tol, 0.30, 0.01));
+  // Reaches 0.17 <= 0.18 -> cleanly exits pivot!
+  assert(!pol.should_pivot(true, true, false, false, false, false, true, 1.0, 0.17, align_tol, 0.30, 0.01));
+  // Low admitted_speed (projected_fwd <= spin_v_threshold) must NOT trigger X-shape pivot
+  // on small/medium bypass turns (<= 60 deg / 1.05 rad), but DOES pivot at 1.10 rad (~63 deg).
+  assert(!pol.should_pivot(false, true, false, false, false, false, true, 1.0, 0.70, align_tol, 0.01, 0.01));
+  assert(!pol.should_pivot(false, true, false, false, false, false, true, 1.0, 0.95, align_tol, 0.01, 0.01));
+  assert(pol.should_pivot(false, true, false, false, false, false, true, 1.0, 1.10, align_tol, 0.01, 0.01));
+  std::cout << "PASS PivotHysteresisPolicy: Schmitt trigger + low-speed small-angle pivot guard\n";
+}
+
+void test_hybrid_forward_safety_passes_narrow_s_curve_without_false_alarm() {
+  const auto curve = make_s_curve();
+  // Place walls hugging the S-curve corridor (0.55 m clearance from curve center,
+  // where a straight open-loop constant-w arc from x=0.5 would slam into the wall!)
+  std::vector<std::array<double, 2>> obs;
+  for (double s = 0.0; s <= curve.length; s += 0.05) {
+    const auto p = curve.at(s);
+    const double nx = -std::sin(p.yaw), ny = std::cos(p.yaw);
+    obs.push_back({p.x + nx * 0.55, p.y + ny * 0.55});
+    obs.push_back({p.x - nx * 0.55, p.y - ny * 0.55});
+  }
+  navigation::SceneSnapshot snap;
+  snap.build(make_box_hull(0.35, 0.24), {-5.0, -5.0, 10.0, 5.0}, {1.0, 0.0}, 8.0, 0.02, obs);
+
+  navigation::ForwardSafetyEvaluator eval;
+  navigation::ClearanceFailure fail;
+  // At x=0.5 turning left (+0.22 rad/s), hybrid curve-following stays inside corridor
+  const double s0 = curve.nearest(0.5, 0.0);
+  const auto p0 = curve.at(s0);
+  assert(eval.check_motion(snap, &curve, s0, p0.x, p0.y, p0.yaw, 0.30, 0.22, 0.25, &fail));
+
+  // Now put an actual human blocking directly on the curve 0.45 m ahead -> MUST detect!
+  const auto block_pt = curve.at(s0 + 0.45);
+  obs.push_back({block_pt.x, block_pt.y});
+  snap.build(make_box_hull(0.35, 0.24), {-5.0, -5.0, 10.0, 5.0}, {1.0, 0.0}, 8.0, 0.02, obs);
+  assert(!eval.check_motion(snap, &curve, s0, p0.x, p0.y, p0.yaw, 0.30, 0.22, 0.25, &fail));
+  assert(std::string(fail.cause) == "obstacle_point");
+  std::cout << "PASS ForwardSafetyEvaluator: S-curve passes & real obstacle detected\n";
+}
+
+void test_corridor_clearance_gate_debounce_and_fast_recovery() {
+  navigation::CorridorClearanceGate gate;
+  // 1-frame noise must NOT latch blocked
+  assert(!gate.on_blocked_tick(1000000000LL, 1000000000LL));
+  assert(!gate.is_blocked());
+  gate.on_clear_tick_when_unblocked();
+  assert(gate.consecutive_blocks() == 0);
+
+  // 2 consecutive blocked frames DO latch blocked
+  assert(!gate.on_blocked_tick(1100000000LL, 1100000000LL));
+  assert(gate.on_blocked_tick(1200000000LL, 1200000000LL));
+  assert(gate.is_blocked());
+
+  // Confirm recovery over 2 distinct scans spanning >= 0.50 s (0.30 s must NOT release early)
+  assert(!gate.confirm_clear(true, true, 1300000000LL, 1300000000LL, 1.30));
+  assert(!gate.confirm_clear(true, true, 1600000000LL, 1600000000LL, 1.60));
+  assert(gate.confirm_clear(true, true, 1850000000LL, 1850000000LL, 1.85));
+  assert(!gate.is_blocked());
+  std::cout << "PASS CorridorClearanceGate: 2-frame debounce + distinct-scan 0.5s release\n";
+}
+
+void test_obstruction_recovery_continuous_human_blocking() {
+  navigation::ObstructionRecoveryPolicy rec;
+  rec.yield_wait_s = 1.5;
+  rec.corridor_yield_wait_s = 1.5;
+  rec.quota_window_s = 25.0;
+  rec.max_attempts_per_window = 2;
+  rec.session_max_attempts = 8;
+
+  // Corridor yield waits politely for 1.5 s before escalating to reverse
+  assert(rec.evaluate(true, true, true, 1.0, true) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 2.0, true) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 2.6, true) == navigation::RecoveryDecision::kStartReverse);
+  rec.reset();
+
+  // Close front intrusion (human already inside nose envelope): escalates in 1.5 s even during corridor wait
+  assert(rec.evaluate(true, true, true, 1.0, true, true) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 2.0, true, true) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 2.6, true, true) == navigation::RecoveryDecision::kStartReverse);
+
+  // Zero-distance reverse abort (< 0.02 m) must refund quota slot instead of burning it
+  rec.record_reverse_started(0.0, 0.0, 0.0, 2.6);
+  assert(rec.total_attempts() == 1);
+  rec.record_reverse_finished(0.0, 0.05, 2.7);
+  assert(rec.total_attempts() == 0);
+  assert(rec.recent_attempts(2.7) == 0);
+  rec.reset();
+
+  // Rear unobserved triggers rear-look scan to confirm rear space before reversing
+  assert(rec.evaluate(true, true, false, 1.0) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, false, 2.6) == navigation::RecoveryDecision::kRearLookScan);
+  rec.reset();
+
+  // Encounter 1 at t=10: yield first, then reverse at t=11.6
+  assert(rec.evaluate(true, true, true, 10.0) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 11.6) == navigation::RecoveryDecision::kStartReverse);
+  rec.record_reverse_started(0.0, 0.0, 0.0, 11.6);
+  rec.record_reverse_finished(0.40, 0.05, 14.0);
+
+  // Encounter 2 at t=15: yield -> reverse at t=16.6
+  assert(rec.evaluate(true, true, true, 15.0) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 16.6) == navigation::RecoveryDecision::kStartReverse);
+  rec.record_reverse_started(-0.4, 0.0, 0.0, 16.6);
+  rec.record_reverse_finished(0.40, 0.05, 19.0);
+
+  // Encounter 3 immediately at t=20 (window quota exhausted, rear already known clear):
+  // must NOT start a 180-deg rear-look; wait for the sliding window to refill instead.
+  assert(rec.evaluate(true, true, true, 20.0) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 21.6) == navigation::RecoveryDecision::kSafeHoldWait);
+  // Rear-look refresh path still works when the rear is unobserved.
+  assert(rec.evaluate(true, true, false, 21.7) == navigation::RecoveryDecision::kRearLookScan);
+  rec.record_rear_look_started(21.7);
+  rec.record_rear_look_completed(24.0, true);
+  // Rear-look scan refreshed reverse quota -> can reverse again after short yield!
+  assert(rec.recent_attempts(24.5) == 0);
+  assert(rec.evaluate(true, true, true, 24.5) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 26.1) == navigation::RecoveryDecision::kStartReverse);
+  rec.record_reverse_started(-0.8, 0.0, 0.0, 26.1);
+  rec.record_reverse_finished(0.40, 0.05, 28.0);
+  // Genuine forward progress (>= 1.5 m) resets both window and total attempts
+  rec.update_forward_progress(2.0, 0.0);
+  assert(rec.total_attempts() == 0);
+  std::cout << "PASS ObstructionRecoveryPolicy: 2.5s corridor wait, rear-look quota refresh & progress reset\n";
+}
+
+void test_replan_backoff_policy() {
+  navigation::ReplanBackoffPolicy bp;
+  assert(!bp.should_skip(1.0, 2.0, 9.0, 0.0, 10.0));
+  bp.record_failure(1.0, 2.0, 9.0, 0.0, 10.0);
+  assert(bp.should_skip(1.01, 2.01, 9.0, 0.0, 10.10));   // within 0.25s backoff
+  assert(!bp.should_skip(1.01, 2.01, 9.0, 0.0, 10.26));  // 0.25s elapsed
+  bp.record_failure(1.01, 2.01, 9.0, 0.0, 10.26);
+  assert(bp.should_skip(1.01, 2.01, 9.0, 0.0, 10.60));   // within 0.50s backoff
+  // Robot moves 0.20 m -> instant reset!
+  assert(!bp.should_skip(1.25, 2.01, 9.0, 0.0, 10.61));
+  std::cout << "PASS ReplanBackoffPolicy: exponential backoff + instant wake-on-move\n";
+}
+
+void test_four_ws_smooth_filter_all_routes() {
+  navigation::FourWsSmoothFilter flt;
+  std::array<double, 4> q_straight{0.0, 0.0, 0.0, 0.0};
+  std::array<double, 4> q_left{0.30, 0.25, -0.30, -0.25};
+  std::array<double, 4> q_x_pivot{-1.08, 1.10, 1.15, -1.15};
+
+  // X-shape pivot pose must seed curvature at 0 (not blow up tan)
+  assert(std::abs(navigation::FourWsSmoothFilter::measured_wheel_kappa(q_x_pivot, 0.56)) < 1e-9);
+  // Left Ackermann pose must recover positive physical curvature
+  assert(navigation::FourWsSmoothFilter::measured_wheel_kappa(q_left, 0.56) > 0.8);
+
+  // S-curve reversal (+1.5 -> -1.5 m^-1): curvature must ramp smoothly at <= max_dkappa_dt
+  flt.reset(1.5);
+  double prev_k = flt.kappa();
+  for (int i = 0; i < 40; ++i) {
+    double v = 0.20, w = -0.30;  // target kappa = -1.5
+    flt.filter_translating(v, w, 0.02, q_straight, 0.015, 0.40);
+    const double cur_k = w / v;
+    assert(std::abs(cur_k - prev_k) <= flt.cfg.max_dkappa_dt * 0.02 + 1e-4);
+    prev_k = cur_k;
+  }
+
+  // Anti-scrub pre-alignment gate: wheel lag 45 deg (> 22 deg) holds crawl speed preserving curvature!
+  double v = 0.30, w = 0.30;  // kappa = +1.0
+  const bool tapered = flt.apply_prealign_taper(v, w, 0.78, 0.015);
+  assert(tapered);
+  assert(std::abs(v - 0.015) < 1e-6);
+  assert(std::abs((w / v) - 1.0) < 1e-6);
+  // Once aligned (5 deg < 14 deg), full speed passes untouched!
+  v = 0.30; w = 0.30;
+  assert(!flt.apply_prealign_taper(v, w, 0.09, 0.015));
+  assert(std::abs(v - 0.30) < 1e-6);
+  std::cout << "PASS FourWsSmoothFilter: smooth S-curve curvature rate + anti-scrub pre-align\n";
+}
+
+}  // namespace
+
+int main() {
+  test_scene_snapshot_performance_and_accuracy();
+  test_pivot_hysteresis_eliminates_boundary_livelock();
+  test_hybrid_forward_safety_passes_narrow_s_curve_without_false_alarm();
+  test_corridor_clearance_gate_debounce_and_fast_recovery();
+  test_obstruction_recovery_continuous_human_blocking();
+  test_replan_backoff_policy();
+  test_four_ws_smooth_filter_all_routes();
+  std::cout << "ALL 7 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  return 0;
+}

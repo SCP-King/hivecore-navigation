@@ -142,11 +142,11 @@ def main():
         f'origin: [{x0:.6f}, {y0:.6f}, 0.0]\nnegate: 0\n'
         f'occupied_thresh: 0.65\nfree_thresh: 0.196\n', encoding='utf-8')
     rgb = np.empty((h, w, 3), np.uint8)
-    # Outside-boundary unknown is gray, matching the GUI legend. Occupied cells
-    # and the convex boundary remain black; the boundary is drawn red below.
-    rgb[:] = (128, 128, 128)
-    rgb[reachable] = (250, 250, 245)
-    rgb[occ_out] = (0, 0, 0)
+    # Match the unified GUI map palette: dark navy unknown, warm-white reachable
+    # free space, purple static obstacles, and red convex hull boundary.
+    rgb[:] = (8, 12, 20)
+    rgb[reachable] = (246, 246, 242)
+    rgb[occ_out] = (190, 150, 255)
     pim = Image.fromarray(np.flipud(rgb), mode='RGB')
     pd = ImageDraw.Draw(pim)
     hull_px = [((px - x0) / args.resolution,

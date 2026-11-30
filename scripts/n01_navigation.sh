@@ -182,17 +182,18 @@ start_stack() {
     echo "Reusing localization-owned /n01_localization_adapter."
   fi
 
-  # The scan bridge is part of the navigation stack, but a previous stack (or a
-  # separately managed bridge) may already own it. Reuse it when present, start
-  # it otherwise; requiring it while passing start_scan_bridge:=false deadlocked
-  # every start with "navigation nodes missing".
+  # The scan bridge is part of the navigation stack, but a previous stack (or the
+  # unified localization stack) may already own it. A 2 s --no-daemon DDS spin can
+  # occasionally see /n01_localization_adapter before /n01_live_scan_bridge finishes
+  # discovery; cross-check the process table so we NEVER spawn a duplicate bridge.
   bridge_count="$(grep -Fxc "/n01_live_scan_bridge" <<<"$nodes" || true)"
-  if [[ "${bridge_count:-0}" -gt 1 ]]; then
-    echo "ERROR: duplicate /n01_live_scan_bridge nodes; refusing to start."
+  bridge_proc_count="$(pgrep -fc '[n]01_live_scan_bridge' 2>/dev/null || true)"
+  if [[ "${bridge_count:-0}" -gt 1 ]] || [[ "${bridge_proc_count:-0}" -gt 1 ]]; then
+    echo "ERROR: duplicate /n01_live_scan_bridge nodes (dds=${bridge_count:-0}, proc=${bridge_proc_count:-0}); refusing to start."
     return 3
-  elif [[ "${bridge_count:-0}" -eq 1 ]]; then
+  elif [[ "${bridge_count:-0}" -eq 1 ]] || [[ "${bridge_proc_count:-0}" -eq 1 ]]; then
     start_bridge=false
-    echo "Reusing existing /n01_live_scan_bridge."
+    echo "Reusing existing /n01_live_scan_bridge (dds=${bridge_count:-0}, proc=${bridge_proc_count:-0})."
   else
     start_bridge=true
     echo "Starting /n01_live_scan_bridge with the navigation stack."
@@ -214,7 +215,7 @@ start_stack() {
     use_urdf_footprint:="$([[ "$NAV_FOOTPRINT_MODEL" == "double_cylinder" ]] && echo false || echo true)"
     double_cylinder_radius:="${N01_NAV_DC_RADIUS:-0.25}"
     double_cylinder_offset:="${N01_NAV_DC_OFFSET:-0.18}"
-    environment_margin:="${N01_NAV_ENV_MARGIN:-$([[ "$NAV_FOOTPRINT_MODEL" == "double_cylinder" ]] && echo 0.0 || echo 0.06)}"
+    environment_margin:="${N01_NAV_ENV_MARGIN:-$([[ "$NAV_FOOTPRINT_MODEL" == "double_cylinder" ]] && echo 0.0 || echo 0.04)}"
   )
   if [[ -n "${N01_NAV_MAP_ID:-}" ]]; then
     launch_args+=(map_id:="$N01_NAV_MAP_ID")

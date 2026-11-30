@@ -24,6 +24,7 @@
 #include <scan_planner_msgs/msg/execution_progress.hpp>
 #include <scan_planner_msgs/msg/data_disp.hpp>
 #include <plan_manage/planner_manager.h>
+#include <navigation/controller_policies.hpp>
 #include <navigation/recovery_ladder.hpp>
 #include <traj_utils/planning_visualization.h>
 
@@ -81,6 +82,7 @@ namespace scan_planner
     bool enable_fail_safe_, need_hover_stop_;
     // Bounded recovery: local detour -> global replan -> wait/safe stop.
     navigation::RecoveryLadder recovery_ladder_;
+    navigation::ReplanBackoffPolicy replan_backoff_;
     double recovery_wait_since_{0.};
     rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr recovery_resume_sub_;
     void noteRecoveryFailure();
@@ -145,14 +147,21 @@ namespace scan_planner
     double local_stage_horizon_{4.0};
     double final_handoff_radius_{0.50};
     int auto_resume_attempts_{0}, auto_resume_max_{3};
+    Eigen::Vector3d recovery_wait_pos_{Eigen::Vector3d::Zero()};
+    double recovery_wait_yaw_{0.};
+    bool recovery_wait_pose_valid_{false};
     std::map<std::string,int> local_failure_counts_;
     std::string dominant_local_failure_;
     void publishGlobalPath();
     void refreshGlobalPathSamples();
     bool checkAndRepairDirtyGlobal();
+    void alignGlobalPrefixToLocal();
     std::vector<Eigen::Vector3d> global_path_samples_;
     std::vector<uint32_t> global_path_versions_;
+    path_searching::GlobalLocalAlignmentPolicy global_align_policy_;
     double last_dirty_check_s_{0.};
+    double last_live_global_repair_s_{-1e9};
+    double last_global_refresh_fail_s_{-1e9};
     double end_yaw_{0.};
     void clearGlobalPath();
     void publishPlanningStatus(const std::string& phase,const std::string& reason);

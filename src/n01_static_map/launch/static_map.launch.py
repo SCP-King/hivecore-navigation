@@ -15,7 +15,7 @@ def generate_launch_description():
         DeclareLaunchArgument("config_file", default_value=default_config),
         DeclareLaunchArgument(
             "pcd_path",
-            default_value="/home/demo/lyy/slam_data/maps/cloud_map_20261027_225549.pcd",
+            default_value=os.environ.get("N01_DEFAULT_PCD", ""),
             description="甲方 SLAM 静态 PCD 绝对路径(只读)"),
         DeclareLaunchArgument("frame_id", default_value="map"),
         DeclareLaunchArgument("resolution", default_value="0.05"),

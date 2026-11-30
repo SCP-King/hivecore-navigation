@@ -1,6 +1,15 @@
+import os
 from setuptools import setup, Extension
 
 package_name = "n01_live_navigation"
+
+_hive2_prefix = os.environ.get("HIVE2_MOTION_PREFIX", "").strip()
+if not _hive2_prefix:
+    _hive2_prefix = (
+        "/opt/hivecore/hive2-motion/1.0.0/install"
+        if os.path.isdir("/opt/hivecore/hive2-motion/1.0.0/install/include")
+        else "/opt/hivecore/hive2-motion/current/install"
+    )
 
 setup(
     name=package_name,
@@ -9,15 +18,16 @@ setup(
     ext_modules=[Extension(
         package_name + '._hive2_native',
         sources=[package_name + '/hive2_native.cpp'],
-        include_dirs=['/opt/hivecore/hive2-motion/1.0.0/install/include'],
-        library_dirs=['/opt/hivecore/hive2-motion/1.0.0/install/lib'],
-        runtime_library_dirs=['/opt/hivecore/hive2-motion/1.0.0/install/lib'],
+        include_dirs=[os.path.join(_hive2_prefix, 'include')],
+        library_dirs=[os.path.join(_hive2_prefix, 'lib')],
+        runtime_library_dirs=[os.path.join(_hive2_prefix, 'lib')],
         libraries=['motion_controller'], language='c++', extra_compile_args=['-std=c++17'],
     )],
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
         ("share/" + package_name, ["package.xml"]),
         ("share/" + package_name + "/launch", ["launch/live_scan.launch.py",
+                                               "launch/sim_navigation.launch.py",
                                                "launch/n01_localization_stack.launch.py"]),
         ("share/" + package_name + "/config", ["../../config/navigation.yaml", "config/live_scan.yaml", "config/slam3d_lite_adapter.yaml", "config/slam3d_lite_mapping_adapter.yaml", "config/mola_localization_overrides.yaml"]),
         ("share/" + package_name + "/rviz", ["rviz/n01_live_navigation.rviz"]),

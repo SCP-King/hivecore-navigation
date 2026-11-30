@@ -2,6 +2,7 @@
 #include <functional>
 #include <fstream>
 #include <plan_manage/planner_manager.h>
+#include <navigation/controller_policies.hpp>
 #include <path_searching/dyn_a_star.h>
 #include <chrono>
 #include <thread>
@@ -197,12 +198,14 @@ namespace scan_planner
         clearance_queue.push_back(nid);
       }
     }
-    const int desired_clearance=std::max(1,static_cast<int>(std::ceil(.60/resolution)));
-    auto clearance_cost=[&](int id,double step) {
-      const int d=id>=0?clearance[static_cast<size_t>(id)]:-1;
-      if(d<0)return step*2.0;
-      const double shortage=std::max(0,desired_clearance-d)/double(desired_clearance);
-      return step*(1.0+0.9*shortage);
+    // Soft clearance preference (does NOT enlarge hard inflation, so narrow
+    // doorways remain 100% passable while wide-open space is strongly preferred).
+    const int desired_clearance = std::max(1, static_cast<int>(std::ceil(1.20 / resolution)));
+    auto clearance_cost = [&](int id, double step) {
+      const int d = id >= 0 ? clearance[static_cast<size_t>(id)] : -1;
+      if (d < 0) return step * 2.0;
+      const double shortage = std::max(0, desired_clearance - d) / double(desired_clearance);
+      return step * (1.0 + 2.5 * shortage * shortage + 1.0 * shortage);
     };
     const int start_id = index(start.x(), start.y());
     const int goal_id = index(end.x(), end.y());
@@ -505,9 +508,21 @@ namespace scan_planner
     static int attempt_no = 0;
     static std::ofstream attempt_log = [] {
       std::error_code ec;
-      std::filesystem::create_directories("/home/demo/lyy/n01_runtime/local_attempts", ec);
+      std::string rt_dir;
+      if (const char* env_rt = std::getenv("N01_RUNTIME_DIR"); env_rt && *env_rt) {
+        rt_dir = env_rt;
+      } else if (const char* env_root = std::getenv("N01_RUNTIME_ROOT"); env_root && *env_root) {
+        rt_dir = env_root;
+      } else if (const char* home = std::getenv("HOME"); home && *home) {
+        const std::string lyy_rt = std::string(home) + "/lyy/n01_runtime";
+        rt_dir = std::filesystem::is_directory(lyy_rt, ec) ? lyy_rt : (std::string(home) + "/n01_runtime");
+      } else {
+        rt_dir = "/tmp/n01_runtime";
+      }
+      const std::string log_dir = rt_dir + "/local_attempts";
+      std::filesystem::create_directories(log_dir, ec);
       std::ostringstream name;
-      name << "/home/demo/lyy/n01_runtime/local_attempts/attempts_"
+      name << log_dir << "/attempts_"
            << std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::system_clock::now().time_since_epoch()).count()
            << ".jsonl";
@@ -531,7 +546,7 @@ namespace scan_planner
                   << ",\"first_path_points\":" << first_path_points
                   << ",\"continuous_failures\":" << continuous_failures_count_
                   << "}\n";
-      attempt_log.flush();
+      if (ok || (this_attempt % 20 == 0)) attempt_log.flush();
     };
 
     static int count = 0;
@@ -582,14 +597,54 @@ namespace scan_planner
         }
         else
         {
-          Eigen::Vector3d horizon_dir = ((start_pt - local_target_pt).cross(Eigen::Vector3d(0, 0, 1))).normalized();
-          Eigen::Vector3d vertical_dir = ((start_pt - local_target_pt).cross(horizon_dir)).normalized();
-          Eigen::Vector3d random_inserted_pt = (start_pt + local_target_pt) / 2 +
-                                               (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * horizon_dir * 0.8 * (-0.978 / (continuous_failures_count_ + 0.989) + 0.989) +
-                                               (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * vertical_dir * 0.4 * (-0.978 / (continuous_failures_count_ + 0.989) + 0.989);
+          // Use recent local collision experience to seed the detour on the
+          // side opposite the failed obstacle, instead of reusing the same
+          // deterministic detour forever.
+          double failure_push = 0.0;
+          const Eigen::Vector2d chord2 = (local_target_pt - start_pt).head<2>();
+          const double chord2_len = chord2.norm();
+          if (chord2_len > .05) {
+            for (const auto &f : failure_memory_) {
+              const Eigen::Vector2d rel = f.xy - start_pt.head<2>();
+              const double t = rel.dot(chord2) / (chord2_len * chord2_len);
+              if (t < -.05 || t > 1.05) continue;
+              const double cross = chord2.x() * rel.y() - chord2.y() * rel.x();
+              if (std::abs(cross) < .05) continue;
+              failure_push += (cross > 0. ? -1. : 1.) * .22;
+            }
+            failure_push = std::clamp(failure_push, -.35, .35);
+          }
+          // Deterministic homotopy-locked lateral detour (replaces rand() coin-flipping
+          // so symmetric left/right gaps never oscillate across replans).
+          const Eigen::Vector2d chord = (local_target_pt - start_pt).head<2>();
+          const double chord_len = chord.norm();
+          const Eigen::Vector3d left_normal =
+              chord_len > 1e-4 ? Eigen::Vector3d(-chord.y() / chord_len, chord.x() / chord_len, 0.0)
+                               : Eigen::Vector3d(0.0, 1.0, 0.0);
+          double lateral_offset = side_lock_.deterministic_lateral_offset(continuous_failures_count_, chord_len) + failure_push;
+          const Eigen::Vector3d chord_yaw_vec = local_target_pt - start_pt;
+          const double chord_yaw = std::atan2(chord_yaw_vec.y(), chord_yaw_vec.x());
+          auto offset_mid_free = [&](double offset) {
+            if (!grid_map_) return true;
+            const Eigen::Vector3d mid = (start_pt + local_target_pt) * 0.5 + offset * left_normal;
+            return grid_map_->getInflateOccupancy(mid, chord_yaw, true, false) == 0;
+          };
+          // Never push the initial seed into another obstacle. Shrink the
+          // offset first; if every offset is blocked, fall back to the
+          // original straight seed (0 offset).
+          if (!offset_mid_free(lateral_offset)) {
+            double shrunk = lateral_offset;
+            bool found = false;
+            for (int k = 0; k < 4; ++k) {
+              shrunk *= 0.5;
+              if (offset_mid_free(shrunk)) { lateral_offset = shrunk; found = true; break; }
+            }
+            if (!found) lateral_offset = 0.;
+          }
+          const Eigen::Vector3d mid_inserted_pt = (start_pt + local_target_pt) * 0.5 + lateral_offset * left_normal;
           Eigen::MatrixXd pos(3, 3);
           pos.col(0) = start_pt;
-          pos.col(1) = random_inserted_pt;
+          pos.col(1) = mid_inserted_pt;
           pos.col(2) = local_target_pt;
           Eigen::VectorXd t(2);
           t(0) = t(1) = time / 2;
@@ -709,6 +764,9 @@ namespace scan_planner
     Eigen::MatrixXd ctrl_pts;
     UniformBspline::parameterizeToBspline(ts, point_set, start_end_derivatives, ctrl_pts);
 
+    // Propagate locked homotopy side to A* before initializing collision detours.
+    bspline_optimizer_rebound_->a_star_->setPreferredSide(side_lock_.committed_side_int());
+
     vector<vector<Eigen::Vector3d>> a_star_paths;
     a_star_paths = bspline_optimizer_rebound_->initControlPoints(ctrl_pts, true);
     point_count = point_set.size();
@@ -776,8 +834,20 @@ namespace scan_planner
 
     t_refine = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
 
-    // save planned results
+    // save planned results & update homotopy side commitment to suppress left/right flip-flop
     updateTrajInfo(pos, node_->now());
+    {
+      const double dur = pos.getTimeSum();
+      std::vector<std::array<double, 2>> sampled_xy;
+      sampled_xy.reserve(7);
+      for (int k = 0; k <= 6; ++k) {
+        const Eigen::Vector3d pt = pos.evaluateDeBoorT(dur * (static_cast<double>(k) / 6.0));
+        sampled_xy.push_back({pt.x(), pt.y()});
+      }
+      side_lock_.observe_committed_path(start_pt.x(), start_pt.y(),
+                                        local_target_pt.x(), local_target_pt.y(),
+                                        sampled_xy, node_->now().seconds());
+    }
 
     cout << "total time:\033[42m" << (t_init + t_opt + t_refine)
          << "\033[0m,optimize:" << (t_init + t_opt) << ",refine:" << t_refine << endl;
@@ -857,7 +927,7 @@ namespace scan_planner
   {
     const double now = node_->now().seconds();
     if (!grid_map_->hasStaticSource() || !grid_map_->footprintReady() ||
-        (last_preview_s_ >= 0. && now - last_preview_s_ < 1.))
+        (last_preview_s_ >= 0. && now - last_preview_s_ < 2.5))
       return;
     last_preview_s_ = now;
     searchGlobal(position, position, nullptr, true);
@@ -890,7 +960,7 @@ namespace scan_planner
           pp_.global_waypoint_spacing_,
           start_pos, end_pos, grid_map_->getFootprintCenters(), grid_map_->getGroundCutoffPlane(),
           grid_map_->usesStaticReferenceCost(),grid_map_->getLocalMinimum(),grid_map_->getLocalMaximum(),grid_map_->getFootprintPolygon(),(grid_map_->usesRealtimeReference()||grid_map_->extendsReferenceToGoal()),preview ? nullptr : &last_global_error_,grid_map_->getUnconfirmedPoints(),free_check,
-          preview,0.40,false,0.40,preview ? &grid : nullptr,
+          true,0.35,false,0.40,preview ? &grid : nullptr,
           planning_ready || grid_map_->hasStaticSource());
     if (preview && !grid.data.empty()) {
       // BFS is allowed to traverse unknown, but unknown must not be painted as
@@ -909,11 +979,93 @@ namespace scan_planner
     return path;
   }
 
-  bool SCANPlannerManager::planGlobalTraj(const Eigen::Vector3d &start_pos, const Eigen::Vector3d &start_vel, const Eigen::Vector3d &start_acc,
+  std::vector<Eigen::Vector3d> SCANPlannerManager::searchGlobalSegment(
+      const Eigen::Vector3d &from, const Eigen::Vector3d &to)
+  {
+    if (!grid_map_ || !grid_map_->hasStaticSource() || !grid_map_->footprintReady())
+      return {};
+    std::function<bool(const Eigen::Vector3d&)> reference_free;
+    auto seg = searchGlobal(from, to, &reference_free, false);
+    if (seg.size() >= 3) {
+      smoothGlobalPath(seg, pp_.min_turn_radius_, grid_map_->getResolution(), reference_free);
+    }
+    return seg;
+  }
+
+  bool SCANPlannerManager::localPathClearsFailure(double radius_m) const
+{
+  if (failure_memory_.empty() || local_data_.duration_ <= 1e-4) return true;
+  for (double t = 0.; t <= local_data_.duration_ + 1e-6; t += .05) {
+    const Eigen::Vector3d p = local_data_.position_traj_.evaluateDeBoorT(t);
+    for (const auto &f : failure_memory_)
+      if ((p.head<2>() - f.xy).norm() < radius_m) return false;
+  }
+  return true;
+}
+
+bool SCANPlannerManager::validateLocalPathWithControllerModel() const
+{
+  if (!grid_map_ || local_data_.duration_ <= 1e-4) return false;
+  std::vector<std::array<double, 2>> hull;
+  for (const auto &v : grid_map_->getFootprintPolygon()) hull.push_back({v.x(), v.y()});
+  if (hull.size() < 3) return false;
+  const auto lo = grid_map_->getLocalMinimum();
+  const auto hi = grid_map_->getLocalMaximum();
+  std::array<double, 4> bounds{lo.x(), lo.y(), hi.x(), hi.y()};
+  std::vector<std::array<double, 2>> obstacles;
+  for (const auto &p : grid_map_->getLiveObstaclePoints())
+    obstacles.push_back({p.x(), p.y()});
+  navigation::SceneSnapshot scene;
+  scene.build(hull, bounds, {local_data_.start_pos_.x(), local_data_.start_pos_.y()},
+              100.0, grid_map_->getFootprintRadius(), obstacles, false, 0.10, {});
+  for (double t = 0.; t <= local_data_.duration_ + 1e-6; t += .05) {
+    const Eigen::Vector3d p = local_data_.position_traj_.evaluateDeBoorT(t);
+    const Eigen::Vector3d q = local_data_.position_traj_.evaluateDeBoorT(
+        std::min(local_data_.duration_, t + .05));
+    const double yaw = std::hypot(q.x() - p.x(), q.y() - p.y()) > 1e-5
+                           ? std::atan2(q.y() - p.y(), q.x() - p.x()) : 0.;
+    if (!scene.clear(p.x(), p.y(), yaw, .02)) return false;
+  }
+  return true;
+}
+
+void SCANPlannerManager::addFailureMemory(const Eigen::Vector3d &position, double yaw, double now_s)
+{
+  if (!position.allFinite() || !std::isfinite(now_s)) return;
+  for (auto &f : failure_memory_) {
+    if ((f.xy - position.head<2>()).norm() <= .35) {
+      f.stamp_s = now_s; f.hits++;
+      if (f.hits >= 2) forceOppositeLocalSide(now_s);
+      return;
+    }
+  }
+  FailureMemoryPoint f;
+  f.xy = position.head<2>();
+  f.direction = Eigen::Vector2d(std::cos(yaw), std::sin(yaw));
+  f.stamp_s = now_s; f.hits = 1;
+  failure_memory_.push_back(f);
+  if (failure_memory_.size() > 32) failure_memory_.erase(failure_memory_.begin());
+}
+
+void SCANPlannerManager::updateFailureMemory(const Eigen::Vector3d &position, double now_s)
+{
+  if (!position.allFinite() || !std::isfinite(now_s)) return;
+  failure_memory_.erase(
+      std::remove_if(failure_memory_.begin(), failure_memory_.end(),
+          [&](const FailureMemoryPoint &f) {
+            const double age = now_s - f.stamp_s;
+            const double passed = (position.head<2>() - f.xy).dot(f.direction);
+            return age > failure_ttl_s_ || age < -2.0 || passed > failure_pass_m_;
+          }),
+      failure_memory_.end());
+}
+
+bool SCANPlannerManager::planGlobalTraj(const Eigen::Vector3d &start_pos, const Eigen::Vector3d &start_vel, const Eigen::Vector3d &start_acc,
                                          const Eigen::Vector3d &end_pos, const Eigen::Vector3d &end_vel, const Eigen::Vector3d &end_acc)
   {
 
     last_global_error_.clear();
+    side_lock_.reset();
     std::function<bool(const Eigen::Vector3d&)> reference_free;
     // Global path: A* over the COMPLETE static PCD bounds (not the 10 m
     // sliding local GridMap and not a hard-coded pool size).
