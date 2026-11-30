@@ -232,7 +232,12 @@ class SceneSnapshot {
             const double dy = p[1] - y;
             if (dx * dx + dy * dy > range_sq) continue;
             if (navigation::hits(c * dx + s * dy, -s * dx + c * dy, hull_, margin)) {
-              return reject("obstacle_point", p[0], p[1]);
+              // Distinguish a real body hit from a point that is only inside
+              // the safety-margin band. The latter may be escaped if it is at
+              // the current start pose; it must not silently authorize a full
+              // path through the buffer.
+              const bool physical = navigation::hits(c * dx + s * dy, -s * dx + c * dy, hull_, 0.0);
+              return reject(physical ? "obstacle_point" : "obstacle_point_in_margin", p[0], p[1]);
             }
           }
         }
@@ -405,9 +410,20 @@ struct ForwardSafetyEvaluator {
     double curve_dx = 0.0, curve_dy = 0.0;
     bool curve_attached = false;
 
+    bool start_margin_grace_used = false;
     for (double t = 0.0; t <= horizon + 1e-9; t += cfg.step_s) {
       if (!scene.clear(px, py, a, cfg.clearance_extra_m, out_failure)) {
-        return false;
+        // A point at the current start pose that is outside the physical hull
+        // but inside the safety margin is not a reason to reject the entire
+        // path. Allow a very short escape window; a real body hit still fails
+        // immediately.
+        if (!start_margin_grace_used && t <= cfg.step_s + 1e-9 &&
+            out_failure && out_failure->cause &&
+            std::string(out_failure->cause) == "obstacle_point_in_margin") {
+          start_margin_grace_used = true;
+        } else {
+          return false;
+        }
       }
       if (t < cfg.arc_window_s || curve == nullptr) {
         const double w_t = (t <= cfg.arc_window_s)

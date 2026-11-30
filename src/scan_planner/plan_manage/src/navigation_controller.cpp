@@ -1383,10 +1383,13 @@ class NavigationController : public rclcpp::Node {
       state_ = "REVERSING";
       reason = "reverse_for_rotation_clearance";
     } else if (!arrival_zone_) {
-      // A blocked in-place sweep does not imply the forward Ackermann arc is
-      // blocked. Prefer a forward arc over an ALIGN/replan loop.
-      state_ = "MOVING";
-      reason = "forward_arc_fallback_after_blocked_pivot";
+      // Do not fake a MOVING state with v=0: that produced a 30 s
+      // "MOVING + speed 0" stall. Ask the planner for a forward detour and
+      // let the controller resume only after a valid trajectory arrives.
+      forward_detour_until_s_ = std::max(forward_detour_until_s_, now_s + 1.5);
+      state_ = "WAITING_FOR_REPLAN";
+      reason = "blocked_pivot_forward_detour_required";
+      request_replan();
     } else {
       request_replan();
     }
