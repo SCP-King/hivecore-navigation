@@ -385,7 +385,7 @@ struct ForwardSafetyConfig {
   double arc_window_s = 0.30;
   double max_horizon_s = 1.60;
   double step_s = 0.04;
-  double clearance_extra_m = 0.02;
+  double clearance_extra_m = 0.0;
   double arc_decay_tau_s = 0.35;
 };
 

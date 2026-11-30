@@ -45,9 +45,8 @@
                                0.7853981633974483, -1.3089969389957472,
                                0.7853981633974483, -1.3089969389957472,
                                0.7853981633974483, -1.3089969389957472]
-    # Single source of truth for the execution/planning XY safety margin.
-    # Must match grid_map.environment_margin in live_scan.launch.py.
-    environment_margin: 0.02
+    # Shared XY margin applied once by planning, admission and execution.
+    environment_margin: 0.06
     execution_preview_m: 1.0
     enabled: false
     dry_run: false

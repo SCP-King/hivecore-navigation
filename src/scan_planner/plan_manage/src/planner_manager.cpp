@@ -1007,8 +1007,12 @@ bool SCANPlannerManager::validateLocalPathWithControllerModel() const
 {
   if (!grid_map_ || local_data_.duration_ <= 1e-4) return false;
   std::vector<std::array<double, 2>> hull;
-  for (const auto &v : grid_map_->getFootprintPolygon()) hull.push_back({v.x(), v.y()});
-  if (hull.size() < 3) return false;
+  // SceneSnapshot expects a body-frame hull and rotates it at each sample.
+  const Eigen::Rotation2Dd to_body(-grid_map_->getBodyYaw());
+  for (const auto &v : grid_map_->getFootprintPolygon()) {
+    const auto body = to_body * v;
+    hull.push_back({body.x(), body.y()});
+  }
   const auto lo = grid_map_->getLocalMinimum();
   const auto hi = grid_map_->getLocalMaximum();
   std::array<double, 4> bounds{lo.x(), lo.y(), hi.x(), hi.y()};
@@ -1020,11 +1024,17 @@ bool SCANPlannerManager::validateLocalPathWithControllerModel() const
               100.0, grid_map_->getFootprintRadius(), obstacles, false, 0.10, {});
   for (double t = 0.; t <= local_data_.duration_ + 1e-6; t += .05) {
     const Eigen::Vector3d p = local_data_.position_traj_.evaluateDeBoorT(t);
-    const Eigen::Vector3d q = local_data_.position_traj_.evaluateDeBoorT(
+    const Eigen::Vector3d before = local_data_.position_traj_.evaluateDeBoorT(std::max(0., t - .05));
+    const Eigen::Vector3d after = local_data_.position_traj_.evaluateDeBoorT(
         std::min(local_data_.duration_, t + .05));
-    const double yaw = std::hypot(q.x() - p.x(), q.y() - p.y()) > 1e-5
-                           ? std::atan2(q.y() - p.y(), q.x() - p.x()) : 0.;
-    if (!scene.clear(p.x(), p.y(), yaw, .02)) return false;
+    const Eigen::Vector3d tangent = after - before;
+    const double yaw = tangent.head<2>().norm() > 1e-5
+                           ? std::atan2(tangent.y(), tangent.x()) : grid_map_->getBodyYaw();
+    if (hull.size() >= 3) {
+      if (!scene.clear(p.x(), p.y(), yaw)) return false;
+    } else if (!grid_map_->envelopeBlocker(p, yaw).code.empty()) {
+      return false;
+    }
   }
   return true;
 }

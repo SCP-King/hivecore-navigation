@@ -135,7 +135,8 @@ void test_hybrid_forward_safety_passes_narrow_s_curve_without_false_alarm() {
   obs.push_back({block_pt.x, block_pt.y});
   snap.build(make_box_hull(0.35, 0.24), {-5.0, -5.0, 10.0, 5.0}, {1.0, 0.0}, 8.0, 0.02, obs);
   assert(!eval.check_motion(snap, &curve, s0, p0.x, p0.y, p0.yaw, 0.30, 0.22, 0.25, &fail));
-  assert(std::string(fail.cause) == "obstacle_point");
+  assert(std::string(fail.cause) == "obstacle_point_in_margin");
+  assert(std::hypot(fail.hit[0] - block_pt.x, fail.hit[1] - block_pt.y) < 1e-6);
   std::cout << "PASS ForwardSafetyEvaluator: S-curve passes & real obstacle detected\n";
 }
 
@@ -272,9 +273,27 @@ void test_four_ws_smooth_filter_all_routes() {
   std::cout << "PASS FourWsSmoothFilter: smooth S-curve curvature rate + anti-scrub pre-align\n";
 }
 
+
+void test_shared_margin_applied_once() {
+  navigation::SceneSnapshot scene;
+  navigation::ForwardSafetyEvaluator evaluator;
+  navigation::ClearanceFailure failure;
+  const auto hull = make_box_hull(.40, .26);
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .06, {{0., .33}});
+  // Seven centimetres from the physical hull clears the shared six-centimetre band.
+  assert(evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., .05, 0., .25, &failure));
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .06, {{0., .31}});
+  assert(!evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., .05, 0., .25, &failure));
+  assert(std::string(failure.cause) == "obstacle_point_in_margin");
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .06, {{0., .25}});
+  assert(!evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., .05, 0., .25, &failure));
+  assert(std::string(failure.cause) == "obstacle_point");
+}
+
 }  // namespace
 
 int main() {
+  test_shared_margin_applied_once();
   test_scene_snapshot_performance_and_accuracy();
   test_pivot_hysteresis_eliminates_boundary_livelock();
   test_hybrid_forward_safety_passes_narrow_s_curve_without_false_alarm();
@@ -282,6 +301,6 @@ int main() {
   test_obstruction_recovery_continuous_human_blocking();
   test_replan_backoff_policy();
   test_four_ws_smooth_filter_all_routes();
-  std::cout << "ALL 7 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  std::cout << "ALL 8 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }

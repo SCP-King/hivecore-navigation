@@ -7,6 +7,7 @@ reference. Accumulated maps are never raycast as if they were current scans.
 """
 import os
 import fcntl
+import yaml
 import subprocess
 from collections import Counter
 from n01_live_navigation.calibration_store import load_map_ground
@@ -101,8 +102,13 @@ def _nodes(context):
     use_urdf = LaunchConfiguration("use_urdf_footprint").perform(context).lower() == "true"
     dc_radius = float(LaunchConfiguration("double_cylinder_radius").perform(context))
     dc_offset = float(LaunchConfiguration("double_cylinder_offset").perform(context))
-    env_margin = float(LaunchConfiguration("environment_margin").perform(context))
-    if not (0.1 <= dc_radius <= 0.5 and 0.0 <= dc_offset <= 0.4 and 0.0 <= env_margin <= 0.2):
+    navigation_config = os.path.join(
+        get_package_share_directory("n01_live_navigation"), "config", "navigation.yaml")
+    with open(navigation_config, encoding="utf-8") as stream:
+        shared_margin = yaml.safe_load(stream)["/**"]["ros__parameters"]["environment_margin"]
+    margin_override = LaunchConfiguration("environment_margin").perform(context).strip()
+    env_margin = float(margin_override if margin_override else shared_margin)
+    if not (0.1 <= dc_radius <= 0.5 and 0.0 <= dc_offset <= 0.4 and 0.0 <= env_margin <= 0.1):
         raise RuntimeError("invalid footprint model parameters")
     static_map_resolution = float(LaunchConfiguration("static_map_resolution").perform(context))
     if not (0.05 <= static_map_resolution <= 0.20):
@@ -155,7 +161,6 @@ def _nodes(context):
             and 0.4 <= body_to_ground <= 1.2):
         raise RuntimeError("ground/body height outside bounded research interval")
 
-    navigation_config = os.path.join(get_package_share_directory("n01_live_navigation"), "config", "navigation.yaml")
     planner_config = os.path.join(
         get_package_share_directory("scan_planner"), "config", "planner.yaml")
     rviz_config = LaunchConfiguration("rviz_config").perform(context)
@@ -483,7 +488,7 @@ def generate_launch_description():
         DeclareLaunchArgument("use_urdf_footprint", default_value="true"),
         DeclareLaunchArgument("double_cylinder_radius", default_value="0.25"),
         DeclareLaunchArgument("double_cylinder_offset", default_value="0.18"),
-        DeclareLaunchArgument("environment_margin", default_value="0.02"),
+        DeclareLaunchArgument("environment_margin", default_value=""),
         DeclareLaunchArgument("static_map_resolution", default_value="0.10"),
         DeclareLaunchArgument("static_map_min_z", default_value="-1.20"),
         DeclareLaunchArgument("static_map_max_height_m", default_value="1.60",

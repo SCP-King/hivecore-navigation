@@ -3177,8 +3177,6 @@ async def navigation_action(action: str) -> None:
         if _pmodel == 'double_cylinder':
             env_extra.update({"N01_NAV_DC_RADIUS": "0.25", "N01_NAV_DC_OFFSET": "0.18",
                               "N01_NAV_ENV_MARGIN": "0.0"})
-        else:
-            env_extra["N01_NAV_ENV_MARGIN"] = "0.06"
         if not realtime:
             env_extra["N01_NAV_PCD"] = pcd
             identity=await asyncio.to_thread(map_identity,pcd,REPO_ROOT/'config/n01_sensor_geometry.json')

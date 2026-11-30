@@ -284,3 +284,147 @@ def test_real_monitor_service_and_typed_handoff():
         assert len(p.samples)>3 and not p.rotation_observed
     finally:
         executor.shutdown();monitor.destroy_node();source.destroy_node();rclpy.shutdown()
+
+
+def test_fresh_blocked_trajectory_does_not_timeout(tmp_path):
+    assert os.environ.get('ROS_DOMAIN_ID')=='215', 'must use isolated domain 215'
+    import rclpy
+    from rclpy.qos import QoSProfile,ReliabilityPolicy,DurabilityPolicy
+    from geometry_msgs.msg import Twist,Point,PoseStamped
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import JointState,PointCloud2,PointField
+    from std_msgs.msg import Bool,UInt8,String
+    from scan_planner_msgs.msg import NavigationTrajectory,Bspline
+    from n01_live_navigation.hive2_kinematics import inverse
+    rclpy.init();node=rclpy.create_node('synthetic_navigation_test')
+    pubs={}
+    for topic,typ in [('/body_pose',Odometry),('/odom',Odometry),('/joint_states',JointState),
+            ('/n01/live_navigation/system_health',String),('/n01/navigation/trajectory',NavigationTrajectory),
+            ('/n01/live_navigation/goal_gated',PoseStamped),('/n01/navigation/enable',Bool)]:
+        pubs[topic]=node.create_publisher(typ,topic,10)
+    latched=QoSProfile(depth=10,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    dec=node.create_publisher(UInt8,'/chassis_dec_stop/state',latched)
+    emergency=node.create_publisher(Bool,'/estop',latched)
+    external=node.create_publisher(Twist,'/cmd_vel',10)
+    pose=[0.,0.,0.];command=[0.,0.];joints=[0.]*4
+    statuses=[];outputs=[];current={};packet=None;goal_id=0;enabled=False;publish_scene=True
+    def status(m):
+        value=json.loads(m.data);current.clear();current.update(value);statuses.append(value)
+    def cmd(m):command[:]=[m.linear.x,m.angular.z];outputs.append((time.monotonic(),*command))
+    node.create_subscription(String,'/n01/navigation/execution_status',status,10)
+    node.create_subscription(Twist,'/cmd_vel',cmd,10)
+    log=tmp_path/'controller.log'
+    stream=log.open('w')
+    process=subprocess.Popen([os.environ['N01_CONTROLLER_BINARY'],'--ros-args',
+       '-p','task_id:=synthetic_route','-p','enabled:=false','-p','max_speed_mps:=0.2',
+       '-p','max_yaw_rate_radps:=0.4','-p','max_accel_mps2:=0.3','-p','require_final_yaw:=true',
+       '-p','follow_goal_updates:=true','-p','watchdog.replan_timeout_s:=1.0',
+       '-p','recovery.reverse_enabled:=false'],stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+    last=time.monotonic();last_packet=0.;feedback_delay=0.;scene_delay=0.
+    def step(duration):
+        nonlocal last,last_packet,joints
+        end=time.monotonic()+duration
+        while time.monotonic()<end:
+            rclpy.spin_once(node,timeout_sec=.003)
+            now=time.monotonic();dt=min(.03,now-last);last=now
+            v,w=command;pose[2]+=w*dt;pose[0]+=v*math.cos(pose[2])*dt;pose[1]+=v*math.sin(pose[2])*dt
+            stamp=node.get_clock().now().to_msg();ns=stamp.sec*10**9+stamp.nanosec
+            from rclpy.time import Time
+            feedback_stamp=Time(nanoseconds=ns-int(feedback_delay*1e9)).to_msg()
+            scene_stamp=Time(nanoseconds=ns-int(scene_delay*1e9)).to_msg()
+            p=Odometry();p.header.stamp=feedback_stamp;p.header.frame_id='map';p.child_frame_id='base_link'
+            p.pose.pose.position=Point(x=pose[0],y=pose[1],z=.775)
+            p.pose.pose.orientation.z=math.sin(pose[2]/2);p.pose.pose.orientation.w=math.cos(pose[2]/2)
+            pubs['/body_pose'].publish(p)
+            od=Odometry();od.header.stamp=feedback_stamp;od.header.frame_id='odom';od.child_frame_id='base_link'
+            # Reproduce the known doubled raw pose; measured twist stays true.
+            od.pose.pose.position.x=pose[0]*2;od.pose.pose.position.y=pose[1]*2;od.pose.pose.orientation.w=1.
+            od.twist.twist.linear.x=v;od.twist.twist.angular.z=w;pubs['/odom'].publish(od)
+            if abs(v)+abs(w)>1e-8:joints=inverse((v,0.,w),joints)[0].tolist()
+            j=JointState();j.header.stamp=feedback_stamp;j.name=[f'{leg}_ankle_yaw'for leg in ('fl','fr','rl','rr')];j.position=joints;j.velocity=[0.]*4;pubs['/joint_states'].publish(j)
+            health={'bridge':{'pose_prediction':{'fault':'','source_stamp_ns':ns,'source_age_s':0.,
+               'source_pose':{'x':pose[0],'y':pose[1],'quaternion':[0.,0.,math.sin(pose[2]/2),math.cos(pose[2]/2)]}}}}
+            pubs['/n01/live_navigation/system_health'].publish(String(data=json.dumps(health)))
+            dec.publish(UInt8(data=0));emergency.publish(Bool(data=False))
+            if packet is not None and now-last_packet>.08 and publish_scene:
+                packet.header.stamp=stamp;packet.scene_stamp=scene_stamp;packet.rotation_stamp=scene_stamp;packet.scene_center=Point(x=pose[0],y=pose[1])
+                if packet.require_observed_space:packet.observed_free.header.stamp=stamp
+                pubs['/n01/navigation/trajectory'].publish(packet);last_packet=now
+            assert process.poll()is None,log.read_text()
+            time.sleep(.003)
+    def obstacles(points):
+        cloud=PointCloud2();cloud.header.frame_id='map';cloud.height=1;cloud.width=len(points)
+        cloud.fields=[PointField(name=name,offset=i*4,datatype=7,count=1)for i,name in enumerate(('x','y','z'))]
+        cloud.point_step=12;cloud.row_step=12*len(points);cloud.is_dense=True
+        cloud.data=b''.join(struct.pack('<fff',p.x,p.y,p.z)for p in points)
+        return cloud
+    def goal(x,y,yaw,hold=False):
+        nonlocal packet,goal_id
+        goal_id=node.get_clock().now().nanoseconds
+        g=PoseStamped();g.header.frame_id='map';g.header.stamp=node.get_clock().now().to_msg()
+        goal_id=g.header.stamp.sec*10**9+g.header.stamp.nanosec
+        g.pose.position=Point(x=float(x),y=float(y),z=.775);g.pose.orientation.z=math.sin(yaw/2);g.pose.orientation.w=math.cos(yaw/2)
+        pubs['/n01/live_navigation/goal_gated'].publish(g)
+        packet=NavigationTrajectory();packet.header.frame_id='map';packet.map_id='synthetic_session';packet.goal_id=goal_id;packet.revision=1
+        packet.goal=Point(x=float(x),y=float(y));packet.goal_yaw=float(yaw)
+        packet.scene_valid=True;packet.valid=True;packet.max_steering_rate=1.57;packet.max_wheel_rate=20.;packet.max_speed=.2;packet.max_accel=.3;packet.environment_margin=.06
+        packet.chassis_geometry=[.095,.56,.27,.085,2.,2.5,.01,math.pi,1.]
+        packet.footprint=[Point(x=x,y=y)for x,y in [(-.5,-.22),(.5,-.22),(.5,.22),(-.5,.22)]]
+        packet.ground_plane=[0.,0.,0.];packet.window_bounds=[-5.,-5.,5.,5.];packet.rotation_observed=True
+        packet.scene_radius=4.;packet.hold_position=hold;packet.obstacles=obstacles([])
+        s=Bspline();s.order=3;s.traj_id=1;s.goal_id=goal_id;s.start_time=g.header.stamp
+        # Nominal 0.4 s domain intentionally shorter than actual traversal.
+        s.knots=[0.,0.,0.,0.,.4,.4,.4,.4]
+        s.pos_pts=[Point(x=pose[0]+(x-pose[0])*f,y=pose[1]+(y-pose[1])*f,z=.775)for f in (0.,1/3,2/3,1.)]
+        packet.spline=s
+        current.clear()
+    def until(predicate,timeout=30):
+        end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            step(.04)
+            if predicate() and (not goal_id or current.get("goal_id")==goal_id):return
+        raise AssertionError(f'timeout; pose={pose}, feedback={current}; log={log.read_text()}')
+
+    try:
+        step(1.5)
+        goal(1.,0.,0.)
+        packet.obstacles=obstacles([Point(x=0.,y=.24,z=.775)])
+        pubs['/n01/navigation/enable'].publish(Bool(data=True))
+        until(lambda:current.get('waiting_for_corridor_clearance'),timeout=8)
+        mark=len(statuses)
+        step(3.2)
+        window=statuses[mark:]
+        assert window and not any(v.get('reason')=='replan_timeout' for v in window),window
+        assert all(abs(v.get('cmd_linear_x',0.))+abs(v.get('cmd_angular_z',0.))<1e-8 for v in window)
+        assert current.get('waiting_reason')=='path_blocked',current
+        assert current['valid_trajectory_response_age_s']<.5,current
+
+        # A new timestamp on an invalid candidate cannot acknowledge a usable plan.
+        packet.valid=False
+        step(.4)
+        age=current['valid_trajectory_response_age_s']
+        step(.4)
+        assert current['valid_trajectory_response_age_s']>age+.2,current
+        assert current['trajectory_response_age_s']<.5,current
+
+        # Fresh, valid blocked responses recover the plan timer.
+        packet.valid=True
+        step(.4)
+        assert current['valid_trajectory_response_age_s']<.5,current
+        # Stop only planner responses; feedback and the last scene remain fresh.
+        publish_scene=False
+        mark=len(statuses)
+        step(1.4)
+        assert any(v.get('reason')=='replan_timeout' for v in statuses[mark:]),statuses[mark:]
+        assert abs(command[0])+abs(command[1])<1e-8
+
+        publish_scene=True
+        packet.obstacles=obstacles([])
+        until(lambda:current.get('state')=='MOVING' and command[0]>0.,timeout=8)
+        assert current['environment_margin_m']==packet.environment_margin
+        assert current['forward_check_extra_margin_m']==0.
+    finally:
+        os.killpg(process.pid,signal.SIGINT)
+        try:process.wait(timeout=5)
+        except subprocess.TimeoutExpired:os.killpg(process.pid,signal.SIGKILL);process.wait()
+        stream.close();node.destroy_node();rclpy.shutdown()

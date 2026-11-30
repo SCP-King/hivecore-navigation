@@ -86,6 +86,13 @@ namespace scan_planner
              (ph == "VERIFYING_ARRIVAL" || ph == "ARRIVED")) return;
           if(ph == "WAITING_FOR_REPLAN" || ph == "SAFETY_HOLD" || ph == "REVERSING") {
             force_global_refresh_ = true;
+            if (execution_progress_->has_blocked_hit &&
+                (node_->now() - rclcpp::Time(execution_progress_->header.stamp)).seconds() <= 2.0) {
+              planner_manager_->addFailureMemory(
+                  Eigen::Vector3d(execution_progress_->blocked_hit_x,
+                                  execution_progress_->blocked_hit_y, odom_pos_.z()),
+                  getOdomYaw(), node_->now().seconds());
+            }
           }
         }
         changeFSMExecState(REPLAN_TRAJ,"CONTROLLER_PROGRESS");
@@ -1143,11 +1150,11 @@ namespace scan_planner
             "Local plan blocked inside the robot envelope: %s",detail);
       }
     }
-    // Diagnostics only: do not suppress the only feasible local candidate.
-    // The controller still has its independent forward-clearance check.
     if (plan_success && !planner_manager_->validateLocalPathWithControllerModel()) {
+      plan_success = false;
+      planner_manager_->last_local_error_ = "controller_model_collision_or_window_boundary";
       RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
-          "Local path differs from controller collision model; retaining it for execution-time gate");
+          "Local path rejected by the shared controller collision model");
     }
     publishPlanningStatus(plan_success?"LOCAL_READY":"LOCAL_FAILED",plan_success?"scan_trajectory_available":
         (planner_manager_->last_local_error_.empty()?"scan_no_solution":planner_manager_->last_local_error_));

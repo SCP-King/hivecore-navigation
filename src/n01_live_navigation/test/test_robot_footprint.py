@@ -71,3 +71,19 @@ def test_review_and_planner_share_three_second_model_budget():
     finally:
         node.destroy_node()
         if own_context:rclpy.shutdown()
+
+
+def test_collision_uses_the_admitted_environment_margin():
+    import numpy as np
+    from n01_live_navigation.footprint_collision import FootprintCollision
+    hull=np.array([[-.4,-.26],[.4,-.26],[.4,.26],[-.4,.26]])
+    bounds=[[-5.,-5.],[5.,5.]]
+    states=np.array([[0.,0.,0.]])
+    point=np.array([[0.,.31,.5]])
+    assert FootprintCollision(point,[0.,0.,0.],.5,bounds,footprint=hull,
+                              environment_margin=.02).free(states)
+    assert not FootprintCollision(point,[0.,0.,0.],.5,bounds,footprint=hull,
+                                  environment_margin=.06).free(states)
+    physical=np.array([[0.,.25,.5]])
+    assert not FootprintCollision(physical,[0.,0.,0.],.5,bounds,footprint=hull,
+                                  environment_margin=0.).free(states)

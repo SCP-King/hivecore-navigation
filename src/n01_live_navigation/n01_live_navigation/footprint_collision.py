@@ -9,12 +9,13 @@ ENVIRONMENT_MARGIN = .02
 
 
 class FootprintCollision:
-    def __init__(self, points, plane, z, bounds, voxel_size=.05, footprint=None, height_margin=0.):
+    def __init__(self, points, plane, z, bounds, voxel_size=.05, footprint=None, height_margin=0., environment_margin=ENVIRONMENT_MARGIN):
         p = np.asarray(points, float).reshape((-1, 3))
         plane = np.asarray(plane, float)
         self.bounds = np.asarray(bounds, float)
         if (plane.shape != (3,) or self.bounds.shape != (2, 2)
                 or not np.isfinite(plane).all() or not np.isfinite(self.bounds).all()
+                or not math.isfinite(environment_margin) or not 0 <= environment_margin <= .1
                 or not math.isfinite(z) or not math.isfinite(height_margin) or not 0<=height_margin<=.05 or not 0 <= voxel_size <= .1
                 or np.any(self.bounds[1] <= self.bounds[0])):
             raise ValueError('invalid_collision_geometry')
@@ -28,9 +29,8 @@ class FootprintCollision:
             from .robot_footprint import polygon_hits
             polygon_hits([[0.,0.]],self.polygon)
         self.tree = cKDTree(p[:, :2]) if len(p) else None
-        # Occupancy points are voxel centres. Cover their half diagonal plus
-        # the maximum displacement between 2 cm collision samples.
-        self.radius = ENVIRONMENT_MARGIN
+        # Apply the caller's shared environment margin once.
+        self.radius = environment_margin
 
     def free_batch(self, trajectories):
         s = np.asarray(trajectories, float)

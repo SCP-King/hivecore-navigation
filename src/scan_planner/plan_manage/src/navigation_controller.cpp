@@ -47,7 +47,7 @@ struct ControllerTuning {
   double pivot_chord_min_dist_m = 0.18;
   double keep_curve_remaining_m = 0.60;
   double keep_curve_clear_lookahead_m = 3.0;
-  double keep_curve_extra_margin_m = 0.08;
+  double keep_curve_extra_margin_m = 0.0;
   double candidate_max_offset_m = 0.60;
 
   // Alignment & 4WS steering smoothness
@@ -394,7 +394,6 @@ class NavigationController : public rclcpp::Node {
     reverse_cooldown_until_ = 0.;
     blocked_since_s_ = 0.;
     waiting_for_corridor_clearance_ = false;
-    corridor_gate_since_s_ = 0.;
     clear_scene_frames_ = 0;
     clearance_candidate_.reset();
     forward_clearance_rejection_.reset();
@@ -645,6 +644,10 @@ class NavigationController : public rclcpp::Node {
     map_id_ = m->map_id;
     if (!goal_ || m->goal_id != goal_) {
       goal_ = m->goal_id;
+      last_valid_trajectory_rx_ = 0.;
+      last_valid_trajectory_stamp_ = 0;
+      last_trajectory_response_rx_ = 0.;
+      last_trajectory_response_stamp_ = 0;
       curve_.reset();
       arrived_ = finished_ = false;
       arrival_zone_ = false;
@@ -653,6 +656,11 @@ class NavigationController : public rclcpp::Node {
       last_blocked_reason_.clear();
       start_aligned_ = false;
       adopt_next_valid_curve_ = false;
+    }
+    const int64_t response_stamp = rclcpp::Time(m->header.stamp).nanoseconds();
+    if (response_stamp > last_trajectory_response_stamp_) {
+      last_trajectory_response_stamp_ = response_stamp;
+      last_trajectory_response_rx_ = steady();
     }
     if (!m->valid) {
       // A rejected replacement candidate (m->revision != revision_) must refresh
@@ -665,11 +673,19 @@ class NavigationController : public rclcpp::Node {
       request_replan();
       return;
     }
+    const auto acknowledge_response = [&]() {
+      const int64_t stamp = rclcpp::Time(m->header.stamp).nanoseconds();
+      if (stamp > last_valid_trajectory_stamp_) {
+        last_valid_trajectory_stamp_ = stamp;
+        last_valid_trajectory_rx_ = steady();
+      }
+    };
     latest_packet_valid_ = true;
     if (m->hold_position) {
       if (!have_pose_ || std::hypot(m->goal.x - x_, m->goal.y - y_) > final_approach_radius_ + .05) return;
       adopt_scene(m);
       packet_rx_ = steady();
+      acknowledge_response();
       hold_ = true;
       revision_ = m->revision;
       admitted_speed_ = m->max_speed;
@@ -688,6 +704,7 @@ class NavigationController : public rclcpp::Node {
       adopt_scene(m);
       admitted_speed_ = m->max_speed;
       packet_rx_ = steady();
+      acknowledge_response();
       return;
     }
     try {
@@ -713,6 +730,7 @@ class NavigationController : public rclcpp::Node {
       const double cand_err = wrap(cand_yaw - yaw_);
       if (cand_err * pivot_dir_ < 0. && std::abs(cand_err) > kTune.pivot_flip_reject_rad) {
         packet_rx_ = steady();
+        acknowledge_response();
         return;
       }
     }
@@ -735,6 +753,7 @@ class NavigationController : public rclcpp::Node {
       // Keep the held curve and its own admitted speed; never copy m->max_speed
       // from a rejected replacement candidate onto an unrelated active curve.
       packet_rx_ = steady();
+      acknowledge_response();
       return;
     }
     if (have_pose_) {
@@ -756,6 +775,7 @@ class NavigationController : public rclcpp::Node {
     admitted_speed_ = m->max_speed;
     adopt_next_valid_curve_ = false;
     packet_rx_ = steady();
+    acknowledge_response();
     arrival_since_ = 0.;
   }
 
@@ -912,7 +932,7 @@ class NavigationController : public rclcpp::Node {
     braking_comparison_ = result;
   }
 
-  bool clear_curve(const navigation::Curve& curve, double from, double to, double extra = .02) {
+  bool clear_curve(const navigation::Curve& curve, double from, double to, double extra = 0.) {
     for (double s = from; s <= to + 1e-6; s += .04) {
       auto p = curve.at(s);
       if (!clear(p.x, p.y, p.yaw, extra)) return false;
@@ -1575,7 +1595,6 @@ class NavigationController : public rclcpp::Node {
         if (confirmed_block) {
           if (!waiting_for_corridor_clearance_) {
             publish_replan();
-            corridor_gate_since_s_ = now_s;
           }
           waiting_for_corridor_clearance_ = true;
           if (forward_detour_until_s_ <= 0.)
@@ -1591,7 +1610,11 @@ class NavigationController : public rclcpp::Node {
       reason = physical_reason_.empty() ? "no_safe_command_above_native_translation_threshold" : physical_reason_;
       request_replan();
     } else {
-      if (!waiting_for_corridor_clearance_) corridor_gate_.on_clear_tick_when_unblocked();
+      if (!waiting_for_corridor_clearance_) {
+        corridor_gate_.on_clear_tick_when_unblocked();
+        forward_clearance_rejection_.reset();
+        braking_comparison_.reset();
+      }
       v_before_scale = v;
       // Universal anti-scrub steering pre-alignment gate: tapers |v| while
       // preserving exact curvature (w/v) whenever any wheel lags target > 14..22 deg.
@@ -1706,6 +1729,17 @@ class NavigationController : public rclcpp::Node {
                           ? "TERMINAL_HOLD"
                           : (state_ == "MOVING" ? "LOCAL" : "IDLE")));
 
+    std::string waiting_reason;
+    if (state_ == "WAITING_FOR_REPLAN") {
+      waiting_reason = "planning_response";
+      if (waiting_for_corridor_clearance_ ||
+          physical_reason_ == "corrected_command_collision_unknown_or_outside_scene")
+        waiting_reason = "path_blocked";
+      if (reason == "confirming_corridor_clearance")
+        waiting_reason = "confirming_clearance";
+    }
+    if (state_ == "WAITING_FOR_FEEDBACK" && !latest_packet_valid_)
+      waiting_reason = "trajectory_unavailable";
     Json status = {
         {"task_id", task_}, {"goal_id", goal_}, {"state", state_}, {"phase", state_},
         {"task_state", state_ == "ARRIVED" ? "ARRIVED"
@@ -1737,6 +1771,13 @@ class NavigationController : public rclcpp::Node {
         {"goal_yaw_error_rad", (final_yaw_ && packet_) ? wrap(packet_->goal_yaw - yaw_) : 0.},
         {"trajectory_rejection", packet_rejection_},
         {"waiting_for_corridor_clearance", waiting_for_corridor_clearance_},
+        {"waiting_reason", waiting_reason},
+        {"trajectory_response_age_s",
+            last_trajectory_response_rx_ > 0. ? began - last_trajectory_response_rx_ : -1.},
+        {"valid_trajectory_response_age_s",
+            last_valid_trajectory_rx_ > 0. ? began - last_valid_trajectory_rx_ : -1.},
+        {"environment_margin_m", packet_ ? packet_->environment_margin : 0.},
+        {"forward_check_extra_margin_m", safety_evaluator_.cfg.clearance_extra_m},
         {"admitted_speed_mps", admitted_speed_},
         {"navigation_degraded", admitted_speed_ > 0. && admitted_speed_ < vmax_},
     };
@@ -1843,9 +1884,9 @@ class NavigationController : public rclcpp::Node {
         }
         if (state_ == "WAITING_FOR_FEEDBACK" && state_elapsed >= watchdog_feedback_s_) {
           state_ = "SAFETY_HOLD"; safety_hold_reason_ = "feedback_timeout"; safety_release_since_ = 0.;
-        } else if (state_ == "WAITING_FOR_REPLAN" && state_elapsed >= watchdog_replan_s_) {
-          // The corridor gate must not exempt WAITING from its watchdog: a
-          // blocked gate can otherwise keep the robot stationary indefinitely.
+        } else if (state_ == "WAITING_FOR_REPLAN" &&
+                   began - std::max(state_since_, last_trajectory_response_rx_) >= watchdog_replan_s_) {
+          // A fresh rejection is a response too; it reports an unavailable path.
           state_ = "SAFETY_HOLD"; safety_hold_reason_ = "replan_timeout"; safety_release_since_ = 0.;
         } else if (state_ == "WAITING_FOR_STEERING" && state_elapsed >= watchdog_steering_s_) {
           state_ = "SAFETY_HOLD"; safety_hold_reason_ = "steering_timeout"; safety_release_since_ = 0.;
@@ -1855,7 +1896,12 @@ class NavigationController : public rclcpp::Node {
         }
 
         const bool scene_fresh_for_reverse = sensors_and_scene_fresh() && !manual_ && !estop_ && dec_ == 0 && !finished_;
-        if (state_ == "SAFETY_HOLD" && !waiting_for_corridor_clearance_) {
+        if (state_ == "SAFETY_HOLD" && safety_hold_reason_ == "replan_timeout" &&
+            began - last_trajectory_response_rx_ >= watchdog_replan_s_) {
+          v = w = 0.;
+          reason = "replan_timeout";
+          request_replan();
+        } else if (state_ == "SAFETY_HOLD" && !waiting_for_corridor_clearance_) {
           handle_safety_hold(ready, stagnation_s, began, v, w, reason);
         } else if (state_ == "REVERSING" && scene_fresh_for_reverse) {
           // Keep reverse recovery running cleanly even while trajectory_monitor marks states[0] invalid
@@ -2068,18 +2114,6 @@ class NavigationController : public rclcpp::Node {
 
     if (waiting_for_corridor_clearance_) {
       const bool active = enabled_ && !paused_ && !manual_ && !estop_ && dec_ == 0 && !finished_;
-      // Latch timeout: a blocked corridor gate must never become a permanent
-      // zero-speed wait merely because the release predicate needs v>0.
-      if (corridor_gate_since_s_ > 0. && began - corridor_gate_since_s_ >= 1.0 &&
-          state_ != "REVERSING" && state_ != "REAR_LOOK_SCAN") {
-        waiting_for_corridor_clearance_ = false;
-        corridor_gate_since_s_ = 0.;
-        corridor_gate_.reset();
-        clearance_candidate_.reset();
-        state_ = "WAITING_FOR_REPLAN";
-        reason = "corridor_gate_timeout_replan";
-        request_replan();
-      }
       const bool checked_turn = state_ == "ROTATING" && std::abs(w) > 1e-4 && curve_ &&
                                 clear_curve(*curve_, progress_s_, std::min(curve_->length, progress_s_ + .4));
       const bool can_resume = active && ready && !reverse_replan_pending_ && (v > 0. || checked_turn);
@@ -2091,7 +2125,6 @@ class NavigationController : public rclcpp::Node {
       }
       if (can_resume && forward_clearance_confirmed(v, w, began)) {
         waiting_for_corridor_clearance_ = false;
-        corridor_gate_since_s_ = 0.;
         corridor_gate_.reset();
         clearance_candidate_.reset();
         forward_clearance_rejection_.reset();
@@ -2099,12 +2132,12 @@ class NavigationController : public rclcpp::Node {
         safety_hold_reason_.clear();
         blocked_since_s_ = 0.;
       } else if (active && ready && state_ != "VERIFYING_ARRIVAL" &&
-                 state_ != "REVERSING" && state_ != "REAR_LOOK_SCAN") {
+                 state_ != "SAFETY_HOLD" && state_ != "REVERSING" && state_ != "REAR_LOOK_SCAN") {
         v = w = 0.;
         execution_time_ = execution_time_before_tick;
         state_ = "WAITING_FOR_REPLAN";
-        reason = "corrected_command_collision_unknown_or_outside_scene";
-        safety_hold_reason_ = "forward_corridor_blocked";
+        reason = can_resume ? "confirming_corridor_clearance" : "forward_corridor_blocked";
+        safety_hold_reason_ = can_resume ? "confirming_corridor_clearance" : "forward_corridor_blocked";
         request_replan();
       }
     }
@@ -2219,7 +2252,6 @@ class NavigationController : public rclcpp::Node {
   std::optional<BrakingComparison> braking_comparison_;
   std::optional<ClearanceCandidate> clearance_candidate_;
   bool waiting_for_corridor_clearance_ = false;
-  double corridor_gate_since_s_ = 0.;
   double forward_detour_until_s_ = 0.;
   double last_reverse_hit_x_ = 0., last_reverse_hit_y_ = 0.;
   bool has_last_reverse_hit_ = false;
@@ -2233,6 +2265,10 @@ class NavigationController : public rclcpp::Node {
   double progress_anchor_x_ = 0., progress_anchor_y_ = 0., progress_anchor_yaw_ = 0., progress_anchor_s_ = 0., blocked_since_s_ = 0.;
   std::string last_blocked_reason_, last_state_;
   double state_since_ = 0.;
+  double last_valid_trajectory_rx_ = 0.;
+  int64_t last_valid_trajectory_stamp_ = 0;
+  double last_trajectory_response_rx_ = 0.;
+  int64_t last_trajectory_response_stamp_ = 0;
   std::vector<std::string> leg_home_names_;
   std::vector<double> leg_home_positions_;
   std::unordered_map<std::string, double> leg_positions_;

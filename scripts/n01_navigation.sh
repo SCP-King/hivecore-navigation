@@ -215,8 +215,12 @@ start_stack() {
     use_urdf_footprint:="$([[ "$NAV_FOOTPRINT_MODEL" == "double_cylinder" ]] && echo false || echo true)"
     double_cylinder_radius:="${N01_NAV_DC_RADIUS:-0.25}"
     double_cylinder_offset:="${N01_NAV_DC_OFFSET:-0.18}"
-    environment_margin:="${N01_NAV_ENV_MARGIN:-$([[ "$NAV_FOOTPRINT_MODEL" == "double_cylinder" ]] && echo 0.0 || echo 0.04)}"
   )
+  if [[ -n "${N01_NAV_ENV_MARGIN:-}" ]]; then
+    launch_args+=(environment_margin:="$N01_NAV_ENV_MARGIN")
+  elif [[ "$NAV_FOOTPRINT_MODEL" == "double_cylinder" ]]; then
+    launch_args+=(environment_margin:="0.0")
+  fi
   if [[ -n "${N01_NAV_MAP_ID:-}" ]]; then
     launch_args+=(map_id:="$N01_NAV_MAP_ID")
   fi

@@ -391,7 +391,8 @@ class Hive2TrajectoryMonitor(Node):
         if getattr(self,'require_observed_space',False):
             observed=observed_states(states,footprint,self.observed_free)
         collision=FootprintCollision(self.obstacles,self.ground_plane,
-            self.body_pose.pose.pose.position.z,self.map_window,footprint=footprint)
+            self.body_pose.pose.pose.position.z,self.map_window,footprint=footprint,
+            environment_margin=self.environment_margin)
         geometry=collision.free_batch(states[:,[0,1,3]][:,None,:])
         valid=observed & geometry
         bad=np.flatnonzero(~valid)
