@@ -242,6 +242,44 @@ class NavigationController : public rclcpp::Node {
             if (std::isfinite(gx) && std::isfinite(gy)) global_guide_.push_back({gx, gy});
           }
         });
+    dynamic_tracks_sub_ = create_subscription<std_msgs::msg::String>(
+        "/n01/live_navigation/dynamic_obstacle_status", 10,
+        [this](std_msgs::msg::String::ConstSharedPtr m) {
+          dynamic_tracks_.clear();
+          if (!m || m->data.empty()) return;
+          try {
+            const auto j = Json::parse(m->data);
+            if (!j.contains("tracks") || !j["tracks"].is_array()) return;
+            for (const auto& t : j["tracks"]) {
+              if (!t.value("velocity_valid", false)) continue;
+              if (t.value("track_age_s", 10.0) > 0.35) continue;
+              if (!t.contains("centroid_map") || !t.contains("velocity_map_mps")) continue;
+              const auto& cen = t["centroid_map"];
+              const auto& vel = t["velocity_map_mps"];
+              if (!cen.is_array() || cen.size() < 2 || !vel.is_array() || vel.size() < 2) continue;
+              const double cx = cen[0].get<double>();
+              const double cy = cen[1].get<double>();
+              const double vx = vel[0].get<double>();
+              const double vy = vel[1].get<double>();
+              const double spd = std::hypot(vx, vy);
+              if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(spd)) continue;
+              // Only forward-predict genuinely moving obstacles (0.15..2.50 m/s);
+              // static objects are already handled with exact point geometry in SceneSnapshot.
+              if (spd < 0.15 || spd > 2.50) continue;
+              double radius = 0.28;
+              if (t.contains("minimum_map") && t.contains("maximum_map") &&
+                  t["minimum_map"].is_array() && t["minimum_map"].size() >= 2 &&
+                  t["maximum_map"].is_array() && t["maximum_map"].size() >= 2) {
+                const double wx = t["maximum_map"][0].get<double>() - t["minimum_map"][0].get<double>();
+                const double wy = t["maximum_map"][1].get<double>() - t["minimum_map"][1].get<double>();
+                radius = std::clamp(0.5 * std::hypot(wx, wy), 0.16, 0.65);
+              }
+              dynamic_tracks_.push_back({cx, cy, vx, vy, radius});
+            }
+            dynamic_tracks_rx_ = steady();
+          } catch (...) {
+          }
+        });
     own_gid_ = cmd_->get_gid();
     auto sensor = rclcpp::SensorDataQoS();
     observe_ = create_subscription<geometry_msgs::msg::Twist>(
@@ -1621,10 +1659,14 @@ class NavigationController : public rclcpp::Node {
     smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
     smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
     arc_rollout_active_ = false;
+    dynamic_yield_active_ = false;
+    const std::vector<navigation::DynamicObstacleTrack>* dyn_ptr =
+        (!dynamic_tracks_.empty() && (now_s - dynamic_tracks_rx_ <= 0.8)) ? &dynamic_tracks_ : nullptr;
     if (scene_snapshot_.valid() && distance > final_approach_radius_ && v > 1e-4) {
-      // Phase B: score two-stage 4WS S-curves directly toward the live global A*
-      // guide polyline (1.8 m ahead), falling back to the local curve lookahead.
-      auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + 1.80));
+      // Phase B+C: score two-stage 4WS S-curves directly toward the live global A*
+      // guide polyline (1.8..2.3 m ahead) with time-predicted moving obstacles.
+      const double guide_look = dyn_ptr ? 2.30 : 1.80;
+      auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + guide_look));
       double gx = rollout_goal.x, gy = rollout_goal.y;
       if (global_guide_.size() >= 2) {
         size_t best_i = 0;
@@ -1637,7 +1679,7 @@ class NavigationController : public rclcpp::Node {
         if (best_d2 <= 2.25) {  // within 1.5 m of global guide
           double acc = 0.0;
           size_t idx = best_i;
-          while (idx + 1 < global_guide_.size() && acc < 1.80) {
+          while (idx + 1 < global_guide_.size() && acc < guide_look) {
             acc += std::hypot(global_guide_[idx + 1][0] - global_guide_[idx][0],
                               global_guide_[idx + 1][1] - global_guide_[idx][1]);
             ++idx;
@@ -1648,16 +1690,17 @@ class NavigationController : public rclcpp::Node {
       }
       const auto ro = lattice_planner_.select_command(
           scene_snapshot_, x_, y_, yaw_, v, w, gx, gy,
-          min_cruise_v, wmax_, std::min(accel_, packet_->max_accel));
+          min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr);
       if (ro.active) {
         v = ro.v;
         w = ro.w;
         arc_rollout_active_ = true;
+        dynamic_yield_active_ = ro.dynamic_triggered;
       }
     }
     cbf_active_ = false;
     if (cbf_enabled_ && scene_snapshot_.valid() && v > 1e-4) {
-      const auto cbf_res = cbf_filter_.filter(scene_snapshot_, x_, y_, yaw_, v, w, wmax_);
+      const auto cbf_res = cbf_filter_.filter(scene_snapshot_, x_, y_, yaw_, v, w, wmax_, dyn_ptr);
       if (cbf_res.active) {
         // Keep at least min_cruise_v so ForwardSafetyEvaluator always makes the
         // hard collision verdict (producing first_rejection / has_blocked_hit if
@@ -2261,6 +2304,7 @@ class NavigationController : public rclcpp::Node {
     };
     if (speed_safety_scale_enabled_ && steering_scale_ < .999) add_limit("steering_scale");
     if (arc_rollout_active_) add_limit("lattice_4ws");
+    if (dynamic_yield_active_) add_limit("dynamic_yield");
     if (cbf_active_) add_limit("cbf");
     if (safety_reductions > 0) add_limit("collision_reduction");
     if (admitted_speed_ > 0. && admitted_speed_ < vmax_ - .001) add_limit("admitted_speed");
@@ -2301,6 +2345,9 @@ class NavigationController : public rclcpp::Node {
   rclcpp::Subscription<Packet>::SharedPtr trajectory_sub_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr global_path_sub_;
   std::vector<std::array<double, 2>> global_guide_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr dynamic_tracks_sub_;
+  std::vector<navigation::DynamicObstacleTrack> dynamic_tracks_;
+  double dynamic_tracks_rx_ = -100.0;
   rclcpp::TimerBase::SharedPtr timer_;
   navigation::SceneSnapshot scene_snapshot_;
   navigation::PivotHysteresisPolicy pivot_policy_;
@@ -2313,6 +2360,7 @@ class NavigationController : public rclcpp::Node {
   bool cbf_enabled_ = true;
   bool cbf_active_ = false;
   bool arc_rollout_active_ = false;
+  bool dynamic_yield_active_ = false;
   std::shared_ptr<navigation::Curve> curve_;
   Packet::ConstSharedPtr packet_;
   Json health_, packet_rejection_ = Json::object();

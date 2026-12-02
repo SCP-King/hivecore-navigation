@@ -152,6 +152,7 @@ class SceneSnapshot {
   bool valid() const { return valid_; }
   double footprint_radius() const { return rho_; }
   double environment_margin() const { return env_margin_; }
+  const std::vector<std::array<double, 2>>& hull() const { return hull_; }
   bool has_observed_free() const { return !obs_cells_.empty(); }
   size_t obstacle_count() const { return points_.size(); }
 
@@ -1003,6 +1004,53 @@ class FourWsSmoothFilter {
   bool initialized_ = false;
 };
 
+struct DynamicObstacleTrack {
+  double x = 0.0;        // centroid x in map frame (m)
+  double y = 0.0;        // centroid y in map frame (m)
+  double vx = 0.0;       // velocity x in map frame (m/s)
+  double vy = 0.0;       // velocity y in map frame (m/s)
+  double radius = 0.25;  // half-extent radius (m)
+};
+
+// Evaluate clearance between robot hull at (x, y, yaw) and moving tracks predicted to future time t_s.
+// Returns false if any predicted moving obstacle intersects hull + env_margin + r_eff; also outputs
+// the minimum extra separation (> 0 when clear) for smooth social-passing scoring.
+inline bool dynamic_tracks_clear_at(const SceneSnapshot& scene,
+                                    double x, double y, double yaw, double t_s,
+                                    const std::vector<DynamicObstacleTrack>& tracks,
+                                    double* min_extra_sep_out = nullptr) {
+  if (tracks.empty() || !scene.valid()) {
+    if (min_extra_sep_out) *min_extra_sep_out = 1e9;
+    return true;
+  }
+  const double tc = std::clamp(t_s, 0.0, 3.0);
+  const double c = std::cos(yaw);
+  const double s = std::sin(yaw);
+  const auto& hull = scene.hull();
+  const double env_m = scene.environment_margin();
+  const double rho = scene.footprint_radius();
+  double min_sep = 1e9;
+  for (const auto& tr : tracks) {
+    const double ox = tr.x + tr.vx * tc;
+    const double oy = tr.y + tr.vy * tc;
+    const double dx = ox - x;
+    const double dy = oy - y;
+    const double r_eff = std::clamp(tr.radius, 0.14, 0.70) + 0.06 * tc;
+    const double dist_center = std::hypot(dx, dy);
+    if (dist_center > rho + env_m + r_eff + 0.80) continue;
+    const double bx = c * dx + s * dy;
+    const double by = -s * dx + c * dy;
+    if (navigation::hits(bx, by, hull, env_m + r_eff)) {
+      if (min_extra_sep_out) *min_extra_sep_out = 0.0;
+      return false;
+    }
+    const double approx_sep = std::max(0.0, dist_center - (rho + env_m + r_eff));
+    min_sep = std::min(min_sep, approx_sep);
+  }
+  if (min_extra_sep_out) *min_extra_sep_out = min_sep;
+  return true;
+}
+
 struct PlanarCbfConfig {
   double influence_dist_m = 0.45;   // Only obstacles within env_margin + 0.45 m engage CBF
   double extra_safe_m = 0.0;        // Share exact env_margin SSOT with planner & ForwardSafetyEvaluator
@@ -1020,18 +1068,20 @@ struct PlanarCbfResult {
 };
 
 // 50 Hz 2D rigid-body Control Barrier Function (CBF) safety filter for (v, w).
-// Smoothly decelerates and deflects steering away from nearby obstacles using
-// the exact polygon closest-point Jacobian, without external QP dependencies.
+// Smoothly decelerates and deflects steering away from nearby static & moving
+// obstacles using the exact polygon closest-point Jacobian + relative velocity.
 class PlanarCbfFilter {
  public:
   PlanarCbfConfig cfg;
 
   PlanarCbfResult filter(const SceneSnapshot& scene, double x, double y, double yaw,
-                         double v_ref, double w_ref, double wmax) const {
+                         double v_ref, double w_ref, double wmax,
+                         const std::vector<DynamicObstacleTrack>* dynamic_tracks = nullptr) const {
     PlanarCbfResult res{v_ref, w_ref, false, 1e9};
     if (!scene.valid() || v_ref <= 1e-4) return res;
     const auto nearby = scene.nearest_obstacles(x, y, yaw, cfg.influence_dist_m);
-    if (nearby.empty()) return res;
+    const bool has_dyn = (dynamic_tracks != nullptr && !dynamic_tracks->empty());
+    if (nearby.empty() && !has_dyn) return res;
 
     const double d_safe = scene.environment_margin() + cfg.extra_safe_m;
     struct Halfspace {
@@ -1040,7 +1090,7 @@ class PlanarCbfFilter {
       double rhs;
     };
     std::vector<Halfspace> constraints;
-    constraints.reserve(nearby.size());
+    constraints.reserve(nearby.size() + (has_dyn ? dynamic_tracks->size() : 0));
     bool any_violated = false;
     for (const auto& obs : nearby) {
       res.min_clearance_m = std::min(res.min_clearance_m, obs.clearance);
@@ -1049,8 +1099,6 @@ class PlanarCbfFilter {
       //   -h_dot = nx * v + (cx * ny - cy * nx) * w <= gamma * (clearance - d_safe).
       const double av = obs.nx;
       const double aw = obs.cx * obs.ny - obs.cy * obs.nx;
-      // Ignore obstacles strictly behind that moving forward pulls away from unless
-      // rotational swing is closing in.
       if (av <= 1e-4 && std::abs(aw) <= 1e-4) continue;
       const double h = obs.clearance - d_safe;
       const double rhs = cfg.gamma * h;
@@ -1058,6 +1106,44 @@ class PlanarCbfFilter {
         any_violated = true;
       }
       constraints.push_back({av, aw, rhs});
+    }
+
+    // Relative-velocity dynamic obstacle CBF constraints (4.5C):
+    //   h_dot = -nx*(v - bvx) - (cx*ny - cy*nx)*w + ny*bvy >= -gamma*h
+    //   <=> nx*v + (cx*ny - cy*nx)*w <= gamma*h + (nx*bvx + ny*bvy).
+    if (has_dyn) {
+      const double c = std::cos(yaw);
+      const double s = std::sin(yaw);
+      const double rho = scene.footprint_radius();
+      const double dyn_influence = cfg.influence_dist_m + 0.90;  // 1.35 m early dynamic CBF
+      for (const auto& tr : *dynamic_tracks) {
+        const double dx = tr.x - x;
+        const double dy = tr.y - y;
+        const double dist = std::hypot(dx, dy);
+        const double r_eff = std::clamp(tr.radius, 0.14, 0.70);
+        const double clearance = dist - rho - r_eff;
+        if (clearance > d_safe + dyn_influence) continue;
+        res.min_clearance_m = std::min(res.min_clearance_m, clearance);
+        if (dist < 1e-4) continue;
+        const double bx = c * dx + s * dy;
+        const double by = -s * dx + c * dy;
+        const double nx = bx / dist;
+        const double ny = by / dist;
+        const double bvx = c * tr.vx + s * tr.vy;
+        const double bvy = -s * tr.vx + c * tr.vy;
+        // Effective front lever arm for steering deflection away from oncoming track.
+        const double cx = rho * 0.65 * nx;
+        const double cy = rho * 0.65 * ny;
+        const double av = nx;
+        const double aw = (nx > 0.0 ? (0.35 * ny) : (cx * ny - cy * nx));
+        const double h = clearance - d_safe;
+        const double obs_recede = nx * bvx + ny * bvy;  // negative when approaching robot!
+        const double rhs = cfg.gamma * h + obs_recede;
+        if (av * v_ref + aw * w_ref > rhs + 1e-6) {
+          any_violated = true;
+        }
+        constraints.push_back({av, aw, rhs});
+      }
     }
     if (!any_violated) return res;
 
@@ -1282,6 +1368,7 @@ struct FourWsLatticeCmdResult {
   double v = 0.0;
   double w = 0.0;
   bool active = false;
+  bool dynamic_triggered = false;
   double nominal_clear_m = 0.0;
   double selected_clear_m = 0.0;
   double k1 = 0.0;
@@ -1436,44 +1523,65 @@ class FourWsLatticePlanner {
     return best;
   }
 
-  // 50 Hz Two-Stage S-Curve command selector for NavigationController.
-  // In open space (nominal 1.5 m arc clear): returns (v_nom, w_nom, active=false) in <0.005 ms.
-  // When an obstacle blocks the nominal arc: evaluates two-stage S-curves (dodge + re-align
-  // toward the global guide point) in <0.05 ms and returns the silky Stage-1 command.
+  // 50 Hz Two-Stage S-Curve command selector for NavigationController (4.5B + 4.5C).
+  // In open space (nominal horizon clear of static & time-predicted moving obstacles):
+  // returns (v_nom, w_nom, active=false) in <0.005 ms. When a static obstacle or an
+  // oncoming predicted pedestrian (t = 0..2.5 s) blocks the nominal arc: evaluates
+  // two-stage S-curves in <0.06 ms and returns the silky Stage-1 dodge command.
   FourWsLatticeCmdResult select_command(const SceneSnapshot& scene,
                                         double x, double y, double yaw,
                                         double v_nom, double w_nom,
                                         double goal_x, double goal_y,
-                                        double min_v, double wmax, double decel) {
-    FourWsLatticeCmdResult out{v_nom, w_nom, false, 0.0, 0.0, 0.0, 0.0};
+                                        double min_v, double wmax, double decel,
+                                        const std::vector<DynamicObstacleTrack>* dynamic_tracks = nullptr) {
+    FourWsLatticeCmdResult out{v_nom, w_nom, false, false, 0.0, 0.0, 0.0, 0.0};
     if (!scene.valid() || v_nom <= 1e-3 || wmax <= 1e-3) return out;
 
+    const bool has_dyn = (dynamic_tracks != nullptr && !dynamic_tracks->empty());
     const double ds = cfg.step_m;
-    const double l1 = cfg.stage1_len_m;
-    const double l2 = cfg.stage2_len_m;
+    // Extend rollout horizon to 2.6 m when live moving tracks exist so oncoming
+    // pedestrians are proactively sidestepped 2.5..3.0 m in advance (matching 4WS wmax physics).
+    const double l1 = has_dyn ? std::max(cfg.stage1_len_m, 1.30) : cfg.stage1_len_m;
+    const double l2 = has_dyn ? std::max(cfg.stage2_len_m, 1.30) : cfg.stage2_len_m;
     const double horizon = l1 + l2;
     const double safe_decel = std::max(0.10, decel);
 
-    auto rollout_single = [&](double vc, double wc) -> double {
+    auto pose_clear = [&](double px, double py, double pyaw, double t_s,
+                          bool* hit_dyn = nullptr, double* dyn_sep = nullptr) -> bool {
+      if (!scene.clear(px, py, pyaw, 0.0)) return false;
+      if (has_dyn) {
+        double sep = 1e9;
+        if (!dynamic_tracks_clear_at(scene, px, py, pyaw, t_s, *dynamic_tracks, &sep)) {
+          if (hit_dyn) *hit_dyn = true;
+          return false;
+        }
+        if (dyn_sep) *dyn_sep = std::min(*dyn_sep, sep);
+      }
+      return true;
+    };
+
+    auto rollout_single = [&](double vc, double wc, bool& hit_dyn) -> double {
       double px = x, py = y, pyaw = yaw;
       const double dt_s = ds / std::max(0.05, vc);
       const int steps = std::max(1, static_cast<int>(std::ceil(horizon / ds)));
       double cleared = 0.0;
+      hit_dyn = false;
       for (int i = 1; i <= steps; ++i) {
         pyaw += wc * dt_s;
         px += vc * std::cos(pyaw) * dt_s;
         py += vc * std::sin(pyaw) * dt_s;
-        if (!scene.clear(px, py, pyaw, 0.0)) break;
+        if (!pose_clear(px, py, pyaw, i * dt_s, &hit_dyn)) break;
         cleared = i * ds;
       }
       return std::min(cleared, horizon);
     };
 
-    const double nom_clear = rollout_single(v_nom, w_nom);
+    bool nom_hit_dyn = false;
+    const double nom_clear = rollout_single(v_nom, w_nom, nom_hit_dyn);
     out.nominal_clear_m = nom_clear;
     out.selected_clear_m = nom_clear;
 
-    // Fast path: full nominal horizon (1.8 m) is completely clear -> zero weaving!
+    // Fast path: full nominal horizon is clear of both static & predicted dynamic obstacles!
     if (nom_clear >= horizon - 1e-3) {
       if (++clear_nominal_streak_ >= 20) committed_side_ = 0;
       return out;
@@ -1504,17 +1612,19 @@ class FourWsLatticePlanner {
       vc = std::min(vc, v_nom);
       const double wc = std::clamp(vc * k1, -wmax, wmax);
       const double eff_k1 = wc / std::max(0.03, vc);
+      const double dt_step = ds / std::max(0.05, vc);
 
-      // Roll out Stage 1 (0..l1).
+      // Roll out Stage 1 (0..l1) with time-indexed dynamic obstacle prediction.
       double px = x, py = y, pyaw = yaw;
       double s1_clear = 0.0;
+      double s1_min_dyn_sep = 1e9;
       bool s1_full = true;
       for (int i = 1; i <= n1; ++i) {
         const double dth = eff_k1 * ds;
         px += ds * std::cos(pyaw + 0.5 * dth);
         py += ds * std::sin(pyaw + 0.5 * dth);
         pyaw = wrap_angle(pyaw + dth);
-        if (!scene.clear(px, py, pyaw, 0.0)) {
+        if (!pose_clear(px, py, pyaw, i * dt_step, nullptr, &s1_min_dyn_sep)) {
           s1_full = false;
           break;
         }
@@ -1522,23 +1632,42 @@ class FourWsLatticePlanner {
       }
 
       const double stop_dist = (vc * vc) / (2.0 * safe_decel);
-      const double min_safe_m = std::max(0.55, stop_dist + 0.22);
+      const double min_safe_m = nom_hit_dyn ? std::max(0.35, stop_dist + 0.12)
+                                            : std::max(0.55, stop_dist + 0.22);
       if (s1_clear < min_safe_m) continue;
 
       if (!s1_full) {
-        // Stage-1 partial branch still beats stopping distance and improves over nominal.
-        if (s1_clear <= nom_clear + 0.15) continue;
+        if (!nom_hit_dyn && s1_clear <= nom_clear + 0.15) continue;
+        if (nom_hit_dyn && s1_clear + 1e-3 < nom_clear) continue;
         const double dist_goal = std::hypot(px - goal_x, py - goal_y);
         const double eff_dk = eff_k1 - kappa_nom;
         double side_pen = 0.0;
         if (committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
           if (((eff_dk > 0.0) ? 1 : -1) != committed_side_) side_pen = cfg.side_hysteresis;
         }
+        // When dodging an oncoming moving obstacle, reward perpendicular distance
+        // off the pedestrian's velocity ray so tick 1 immediately sidesteps cleanly
+        // out of their line of travel instead of staying head-on.
+        double ray_lat_sep = 0.0;
+        if (nom_hit_dyn) {
+          double min_ray = 1e9;
+          for (const auto& tr : *dynamic_tracks) {
+            const double spd = std::hypot(tr.vx, tr.vy);
+            if (spd < 1e-3) continue;
+            const double ux = tr.vx / spd, uy = tr.vy / spd;
+            const double rx = px - tr.x, ry = py - tr.y;
+            const double lat = std::abs(rx * (-uy) + ry * ux);
+            min_ray = std::min(min_ray, lat);
+          }
+          if (min_ray < 1e8) ray_lat_sep = min_ray;
+        }
+        const double dyn_pen =
+            has_dyn ? (0.65 * std::max(0.0, 0.45 - s1_min_dyn_sep) - 2.20 * std::min(1.0, ray_lat_sep)) : 0.0;
         const double score =
             cfg.goal_weight * dist_goal
             - cfg.clear_bonus * (s1_clear / horizon)
             + cfg.smooth_weight * std::abs(eff_dk)
-            + side_pen
+            + side_pen + dyn_pen
             + cfg.speed_weight * std::max(0.0, v_nom - vc);
         if (score < best_score) {
           best_score = score; best_v = vc; best_w = wc;
@@ -1562,6 +1691,7 @@ class FourWsLatticePlanner {
         if (std::abs(k2 - eff_k1) > cfg.max_delta_kappa) continue;
         double qx = mx, qy = my, qyaw = myaw;
         double total_clear = s1_clear;
+        double min_dyn_sep = s1_min_dyn_sep;
         for (int i = 1; i <= n2; ++i) {
           const double alpha = std::min(1.0, static_cast<double>(i) / static_cast<double>(n_blend));
           const double k_cur = (1.0 - alpha) * eff_k1 + alpha * k2;
@@ -1569,7 +1699,7 @@ class FourWsLatticePlanner {
           qx += ds * std::cos(qyaw + 0.5 * dth);
           qy += ds * std::sin(qyaw + 0.5 * dth);
           qyaw = wrap_angle(qyaw + dth);
-          if (!scene.clear(qx, qy, qyaw, 0.0)) break;
+          if (!pose_clear(qx, qy, qyaw, (n1 + i) * dt_step, nullptr, &min_dyn_sep)) break;
           total_clear = s1_clear + i * ds;
         }
         if (total_clear <= nom_clear + 0.15 && total_clear < horizon - 1e-3) continue;
@@ -1581,12 +1711,13 @@ class FourWsLatticePlanner {
         if (committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
           if (((eff_dk > 0.0) ? 1 : -1) != committed_side_) side_pen = cfg.side_hysteresis;
         }
+        const double dyn_pen = has_dyn ? 0.65 * std::max(0.0, 0.45 - min_dyn_sep) : 0.0;
         const double score =
             cfg.goal_weight * dist_goal
             + cfg.heading_weight * (dist_goal > 0.25 ? end_aim : 0.0)
             - cfg.clear_bonus * (total_clear / horizon)
             + cfg.smooth_weight * (std::abs(eff_dk) + 0.30 * std::abs(k2 - eff_k1))
-            + side_pen
+            + side_pen + dyn_pen
             + cfg.speed_weight * std::max(0.0, v_nom - vc);
         if (score < best_score) {
           best_score = score; best_v = vc; best_w = wc;
@@ -1601,6 +1732,7 @@ class FourWsLatticePlanner {
       out.v = best_v;
       out.w = best_w;
       out.active = true;
+      out.dynamic_triggered = nom_hit_dyn;
       out.selected_clear_m = best_clear;
       out.k1 = best_k1;
       out.k2 = best_k2;

@@ -393,6 +393,43 @@ void test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller()
   std::cout << "PASS FourWsLatticePlanner: unified 2-stage S-curve for both planner & 50Hz controller\n";
 }
 
+void test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake() {
+  navigation::SceneSnapshot scene;
+  navigation::FourWsLatticePlanner lattice;
+  navigation::PlanarCbfFilter cbf;
+  const auto hull = make_box_hull(.40, .24);
+  // Static scene is completely open!
+  scene.build(hull, {-5., -5., 8., 5.}, {0., 0.}, 6., .03, {{5.5, 4.0}});
+
+  // 1) Oncoming pedestrian 2.8 m ahead walking toward the robot (vx = -0.80 m/s):
+  //    Static-only 4.5B sees open space, while 4.5C predicts the future encounter
+  //    ~2.4 s ahead and proactively curves smoothly right (dynamic_triggered == true)!
+  std::vector<navigation::DynamicObstacleTrack> oncoming{{2.8, 0.20, -0.80, 0.0, 0.25}};
+  const auto static_only = lattice.select_command(scene, 0., 0., 0., 0.35, 0.0, 2.6, 0.0, 0.10, 0.34, 0.25);
+  assert(!static_only.active);
+  const auto dyn_cmd = lattice.select_command(scene, 0., 0., 0., 0.35, 0.0, 2.6, 0.0, 0.10, 0.34, 0.25, &oncoming);
+  assert(dyn_cmd.active);
+  assert(dyn_cmd.dynamic_triggered);
+  assert(dyn_cmd.v >= 0.10 && dyn_cmd.v <= 0.35);
+  assert(dyn_cmd.w < -0.05);
+
+  // 2) Pedestrian ahead walking AWAY faster than the robot (vx = +0.85 m/s > 0.35 m/s):
+  //    Must NOT falsely brake or swerve!
+  lattice.reset();
+  std::vector<navigation::DynamicObstacleTrack> receding{{1.3, 0.0, 0.85, 0.0, 0.25}};
+  const auto rec_cmd = lattice.select_command(scene, 0., 0., 0., 0.35, 0.0, 2.3, 0.0, 0.10, 0.34, 0.25, &receding);
+  assert(!rec_cmd.active);
+  const auto rec_cbf = cbf.filter(scene, 0., 0., 0., 0.35, 0.0, 0.34, &receding);
+  assert(!rec_cbf.active);
+
+  // 3) Relative-velocity CBF: oncoming pedestrian at x=1.25 m, vx=-1.0 m/s engages CBF early!
+  std::vector<navigation::DynamicObstacleTrack> close_oncoming{{1.25, 0.12, -1.0, 0.0, 0.25}};
+  const auto dyn_cbf = cbf.filter(scene, 0., 0., 0., 0.35, 0.0, 0.34, &close_oncoming);
+  assert(dyn_cbf.active);
+  assert(dyn_cbf.v < 0.35);
+  std::cout << "PASS DynamicPrediction 4.5C: proactive oncoming yield, receding no-brake, rel-vel CBF\n";
+}
+
 }  // namespace
 
 int main() {
@@ -407,6 +444,7 @@ int main() {
   test_planar_cbf_filter_deflects_smoothly_and_never_accelerates();
   test_four_ws_arc_rollout_early_smooth_dodge_and_hysteresis();
   test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller();
-  std::cout << "ALL 11 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake();
+  std::cout << "ALL 12 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }
