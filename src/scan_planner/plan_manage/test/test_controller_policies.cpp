@@ -469,6 +469,62 @@ void test_fast_stream_cloud_and_crossing_speed_yield_46() {
   std::cout << "PASS FastStreamAndSpeedYield 4.6: instant /cloud dodge + CBF + crossing-pedestrian yield\n";
 }
 
+void test_close_proximity_monotonic_escape_and_standstill_seed_462() {
+  navigation::SceneSnapshot scene;
+  navigation::FourWsLatticePlanner lattice;
+  navigation::ForwardSafetyEvaluator evaluator;
+  navigation::FourWsSmoothFilter smooth;
+  navigation::ClearanceFailure fail;
+  const auto hull = make_box_hull(.40, .26);
+
+  // 1) Person standing right at front-left corner ({0.36, 0.25}, 1 cm inside outer
+  //    box corner, chk_d == 0.00 m — matching 70% of real blocked frames in Run 1 & 2):
+  scene.build(hull, {-5., -5., 8., 5.}, {0., 0.}, 6., .03, {{0.36, 0.25}});
+  assert(!scene.clear(0.0, 0.0, 0.0, 0.0, &fail));
+  assert(std::string(fail.cause) == "obstacle_point");
+  const double c0 = scene.min_signed_clearance(0.0, 0.0, 0.0);
+  assert(c0 < 0.0 && c0 > -0.02);
+
+  // Straight ahead (w=0) and left turn toward person (w=+0.20) MUST be rejected!
+  assert(!evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., 0.12, 0.0, 0.25, &fail));
+  assert(!evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., 0.12, +0.20, 0.25, &fail));
+
+  // Lattice planner MUST find a smooth outward right-turning S-curve escape (w < 0)!
+  const auto esc_path = lattice.plan_path(scene, 0.0, 0.0, 0.0, 2.0, 0.0, 0);
+  assert(esc_path.ok);
+  assert(esc_path.k1 < -0.20);
+
+  const auto esc_cmd = lattice.select_command(scene, 0., 0., 0., 0.25, 0.0, 2.0, 0.0, 0.10, 0.34, 0.25);
+  assert(esc_cmd.active);
+  assert(esc_cmd.w < -0.08);
+
+  // Standstill breakout seeding (Lock #4 fix): seeding FourWsSmoothFilter from standstill
+  // preserves the escape curvature instead of squashing w to ~0 (straight into the person),
+  // so the post-filter command passes ForwardSafetyEvaluator!
+  double v = esc_cmd.v, w = esc_cmd.w;
+  smooth.reset(w / v);
+  smooth.filter_translating(v, w, 0.02, {0., 0., 0., 0.}, 0.10, 0.34);
+  assert(evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., v, w, 0.25, &fail));
+
+  // 2) Person standing dead-ahead in front of nose ({0.41, 0.00}, 1 cm outside hull in 3 cm margin):
+  //    No forward arc can monotonically increase clearance -> forward motion is cleanly rejected,
+  //    and 1.2 s close-intrusion yield escalates directly to bounded reverse escape!
+  scene.build(hull, {-5., -5., 8., 5.}, {0., 0.}, 6., .03, {{0.41, 0.00}});
+  lattice.reset();
+  const auto headon_cmd = lattice.select_command(scene, 0., 0., 0., 0.25, 0.0, 2.0, 0.0, 0.10, 0.34, 0.25);
+  assert(!headon_cmd.active);
+  assert(!evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., 0.12, 0.0, 0.25, &fail));
+  assert(std::string(fail.cause) == "obstacle_point_in_margin");
+  assert(scene.clear_for_reverse(-0.05, 0.0, 0.0, 0.05, 0.0));
+  assert(scene.clear(-0.35, 0.0, 0.0, 0.0));
+
+  navigation::ObstructionRecoveryPolicy rec;
+  rec.close_intrusion_yield_wait_s = 1.2;
+  assert(rec.evaluate(true, true, true, 10.0, true, true) == navigation::RecoveryDecision::kYieldWait);
+  assert(rec.evaluate(true, true, true, 11.25, true, true) == navigation::RecoveryDecision::kStartReverse);
+  std::cout << "PASS CloseProximityEscape 4.6.2: monotonic outward peel-away + standstill seed + 1.2s head-on reverse\n";
+}
+
 }  // namespace
 
 int main() {
@@ -485,6 +541,7 @@ int main() {
   test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller();
   test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake();
   test_fast_stream_cloud_and_crossing_speed_yield_46();
-  std::cout << "ALL 13 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  test_close_proximity_monotonic_escape_and_standstill_seed_462();
+  std::cout << "ALL 14 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }

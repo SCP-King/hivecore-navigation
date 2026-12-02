@@ -359,6 +359,101 @@ class SceneSnapshot {
     return true;
   }
 
+  // Exact signed clearance (meters) from the physical hull_ (extra = 0) at (x, y, yaw)
+  // to the nearest obstacle within env_margin_ + search_extra_m.
+  //   < 0 : obstacle point penetrates inside hull_
+  //   = 0 : on hull_ boundary
+  //   > 0 : outside hull_ (< env_margin_ means inside safety margin band)
+  // Returns -1.0 if scene invalid, outside bounds/radius, or unobserved when required.
+  double min_signed_clearance(double x, double y, double yaw,
+                              double search_extra_m = 0.25) const {
+    if (!valid_ || hull_.size() < 3) return -1.0;
+    if (require_observed_ && !is_observed_free(x, y)) return -1.0;
+    const double c = std::cos(yaw);
+    const double s = std::sin(yaw);
+    const double margin = env_margin_;
+    for (const auto& p : hull_) {
+      const double wx = x + c * p[0] - s * p[1];
+      const double wy = y + s * p[0] + c * p[1];
+      if (wx - margin < window_bounds_[0] || wy - margin < window_bounds_[1] ||
+          wx + margin > window_bounds_[2] || wy + margin > window_bounds_[3]) {
+        return -1.0;
+      }
+    }
+    if (require_observed_) {
+      const double step = obs_res_;
+      const int gx0 = static_cast<int>(std::floor((x - rho_ - margin - obs_ox_) / step));
+      const int gx1 = static_cast<int>(std::floor((x + rho_ + margin - obs_ox_) / step));
+      const int gy0 = static_cast<int>(std::floor((y - rho_ - margin - obs_oy_) / step));
+      const int gy1 = static_cast<int>(std::floor((y + rho_ + margin - obs_oy_) / step));
+      for (int gx = gx0; gx <= gx1; ++gx) {
+        for (int gy = gy0; gy <= gy1; ++gy) {
+          const double wx = obs_ox_ + (gx + 0.5) * step;
+          const double wy = obs_oy_ + (gy + 0.5) * step;
+          const double dx = wx - x;
+          const double dy = wy - y;
+          if (navigation::hits(c * dx + s * dy, -s * dx + c * dy, hull_, margin)) {
+            if (gx < 0 || gx >= obs_w_ || gy < 0 || gy >= obs_h_ ||
+                obs_cells_[static_cast<size_t>(gy) * obs_w_ + gx] == 0) {
+              return -1.0;
+            }
+          }
+        }
+      }
+    }
+    if (std::hypot(x - scene_center_[0], y - scene_center_[1]) + rho_ + margin > scene_radius_) {
+      return -1.0;
+    }
+    const double max_clear = env_margin_ + std::max(0.05, search_extra_m);
+    double best_clear = max_clear;
+    if (grid_w_ > 0 && grid_h_ > 0) {
+      const double range = rho_ + max_clear;
+      const double range_sq = range * range;
+      const size_t n_edges = hull_.size();
+      const int gx0 = std::max(0, static_cast<int>(std::floor((x - range - grid_ox_) / kCellSize)));
+      const int gx1 = std::min(grid_w_ - 1, static_cast<int>(std::floor((x + range - grid_ox_) / kCellSize)));
+      const int gy0 = std::max(0, static_cast<int>(std::floor((y - range - grid_oy_) / kCellSize)));
+      const int gy1 = std::min(grid_h_ - 1, static_cast<int>(std::floor((y + range - grid_oy_) / kCellSize)));
+      for (int gy = gy0; gy <= gy1; ++gy) {
+        const size_t row_base = static_cast<size_t>(gy) * grid_w_;
+        for (int gx = gx0; gx <= gx1; ++gx) {
+          const size_t cell_idx = row_base + gx;
+          const uint32_t begin = cell_offsets_[cell_idx];
+          const uint32_t end = cell_offsets_[cell_idx + 1];
+          for (uint32_t k = begin; k < end; ++k) {
+            const auto& p = points_[k];
+            const double dx = p[0] - x;
+            const double dy = p[1] - y;
+            if (dx * dx + dy * dy > range_sq) continue;
+            const double bx = c * dx + s * dy;
+            const double by = -s * dx + c * dy;
+            double max_signed = -1e18;
+            double min_dist_sq = 1e18;
+            for (size_t i = 0; i < n_edges; ++i) {
+              const auto& a = hull_[i];
+              const auto& b = hull_[(i + 1) % n_edges];
+              const double ex = b[0] - a[0];
+              const double ey = b[1] - a[1];
+              const double len_sq = ex * ex + ey * ey;
+              if (len_sq < 1e-12) continue;
+              const double inv_len = 1.0 / std::sqrt(len_sq);
+              const double sd = (bx - a[0]) * (ey * inv_len) + (by - a[1]) * (-ex * inv_len);
+              if (sd > max_signed) max_signed = sd;
+              const double t = std::clamp(((bx - a[0]) * ex + (by - a[1]) * ey) / len_sq, 0.0, 1.0);
+              const double qx = a[0] + t * ex;
+              const double qy = a[1] + t * ey;
+              const double dsq = (bx - qx) * (bx - qx) + (by - qy) * (by - qy);
+              if (dsq < min_dist_sq) min_dist_sq = dsq;
+            }
+            const double signed_d = (max_signed <= 0.0) ? max_signed : std::sqrt(min_dist_sq);
+            if (signed_d < best_clear) best_clear = signed_d;
+          }
+        }
+      }
+    }
+    return best_clear;
+  }
+
   // Safe reverse-escape query: strictly enforces full-footprint collision checking
   // against ALL rear/side obstacles (body_x <= front_exempt_x) and against ALL
   // obstacles once backed away > front_exempt_dist_m, while not letting a human
@@ -515,6 +610,10 @@ struct ForwardSafetyEvaluator {
                     double* out_check_v = nullptr) const {
     const double check_v = std::max(cmd_v, cfg.min_check_v_mps);
     if (out_check_v) *out_check_v = check_v;
+    // Preserve the exact physical path curvature kappa = cmd_w / cmd_v when check_v > cmd_v!
+    // Otherwise inflating check_v to 0.25 m/s while keeping low-speed cmd_w flattens the
+    // simulated turn radius by 2..3x and falsely rejects valid low-speed 4WS escape arcs.
+    const double check_w = (cmd_v > 0.01) ? (cmd_w * (check_v / cmd_v)) : cmd_w;
     const double safe_decel = std::max(0.05, decel);
     const double horizon = std::min(cfg.max_horizon_s, cfg.reaction_s + check_v / safe_decel);
 
@@ -523,28 +622,64 @@ struct ForwardSafetyEvaluator {
     double curve_dx = 0.0, curve_dy = 0.0;
     bool curve_attached = false;
 
-    bool start_margin_grace_used = false;
+    // Phase 4.6.2 Directional Monotonic Escape:
+    // When a nearby person/obstacle is already inside the 3 cm margin or grazing <= 4.5 cm
+    // of the outer 4WS corner envelope at t=0, allow ONLY escape arcs whose signed clearance
+    // strictly increases on EVERY step (dh/dt > 0) and achieves full scene.clear() == true
+    // within <= 0.28 m / <= 0.45 s. Parallel scraping or moving closer fails immediately!
+    ClearanceFailure initial_fail;
+    bool in_close_escape = false;
+    double prev_escape_c = 0.0;
+    double start_c0_val = 0.0;
+    if (!scene.clear(x, y, yaw, cfg.clearance_extra_m, &initial_fail)) {
+      const std::string cause_str = (initial_fail.cause != nullptr) ? initial_fail.cause : "";
+      const double c0 = scene.min_signed_clearance(x, y, yaw);
+      if ((cause_str == "obstacle_point_in_margin" || cause_str == "obstacle_point") && c0 >= -0.045) {
+        in_close_escape = true;
+        prev_escape_c = c0;
+        start_c0_val = c0;
+      } else {
+        if (out_failure) *out_failure = initial_fail;
+        return false;
+      }
+    }
+    const bool start_was_close = in_close_escape;
+
+    double escaped_travel_m = 0.0;
+    const double req_step_dc = std::max(1e-4, 0.035 * check_v * cfg.step_s);
     for (double t = 0.0; t <= horizon + 1e-9; t += cfg.step_s) {
-      if (!scene.clear(px, py, a, cfg.clearance_extra_m, out_failure)) {
-        // A point at the current start pose that is outside the physical hull
-        // but inside the safety margin is not a reason to reject the entire
-        // path. Allow a very short escape window; a real body hit still fails
-        // immediately.
-        if (!start_margin_grace_used && t <= cfg.step_s + 1e-9 &&
-            out_failure && out_failure->cause &&
-            std::string(out_failure->cause) == "obstacle_point_in_margin") {
-          start_margin_grace_used = true;
+      if (t > 1e-9) {
+        if (!scene.clear(px, py, a, cfg.clearance_extra_m, out_failure)) {
+          if (in_close_escape && escaped_travel_m <= 0.34) {
+            const double cur_c = scene.min_signed_clearance(px, py, a);
+            if (cur_c >= prev_escape_c + req_step_dc && cur_c >= -0.045) {
+              prev_escape_c = cur_c;
+            } else {
+              if (out_failure) *out_failure = initial_fail;
+              return false;
+            }
+          } else {
+            if (in_close_escape && out_failure) *out_failure = initial_fail;
+            return false;
+          }
         } else {
-          return false;
+          in_close_escape = false;
         }
       }
-      if (t < cfg.arc_window_s || curve == nullptr) {
-        const double w_t = (t <= cfg.arc_window_s)
-                               ? cmd_w
-                               : cmd_w * std::exp(-(t - cfg.arc_window_s) / cfg.arc_decay_tau_s);
+      // Hold the escape curvature over a full 0.30 m spatial peel-out (not 0.30 s,
+      // which at v = 0.12 m/s is only 3.6 cm!) before decaying yaw rate.
+      const double eff_arc_win = start_was_close
+                                     ? (0.30 / std::max(0.05, check_v))
+                                     : cfg.arc_window_s;
+      const double eff_decay_tau = start_was_close ? (0.14 / std::max(0.05, check_v)) : cfg.arc_decay_tau_s;
+      if (t < eff_arc_win || curve == nullptr) {
+        const double w_t = (t <= eff_arc_win)
+                               ? check_w
+                               : check_w * std::exp(-(t - eff_arc_win) / eff_decay_tau);
         a += w_t * cfg.step_s;
         px += check_v * std::cos(a) * cfg.step_s;
         py += check_v * std::sin(a) * cfg.step_s;
+        escaped_travel_m += check_v * cfg.step_s;
       } else {
         if (!curve_attached) {
           arc_end_s = curve->nearest(px, py);
@@ -558,11 +693,18 @@ struct ForwardSafetyEvaluator {
         const auto sample = curve->at(target_s);
         // Smoothly decay lateral offset onto the planned B-spline.
         const double blend = std::exp(-(t - cfg.arc_window_s) / 0.40);
-        px = sample.x + curve_dx * blend;
-        py = sample.y + curve_dy * blend;
+        const double nx = sample.x + curve_dx * blend;
+        const double ny = sample.y + curve_dy * blend;
+        escaped_travel_m += std::hypot(nx - px, ny - py);
+        px = nx;
+        py = ny;
         a = sample.yaw;
         if (target_s >= curve->length - 1e-4) break;
       }
+    }
+    if (in_close_escape && (escaped_travel_m >= 0.24 || prev_escape_c < start_c0_val + 0.015)) {
+      if (out_failure) *out_failure = initial_fail;
+      return false;
     }
     return true;
   }
@@ -1349,9 +1491,9 @@ struct FourWsLatticeConfig {
   double stage1_len_m = 0.90;        // Stage-1 obstacle avoidance arc length (m)
   double stage2_len_m = 0.90;        // Stage-2 return-to-route S-curve length (m)
   double blend_len_m = 0.20;         // Smooth curvature transition length between k1 and k2 (m)
-  double step_m = 0.10;              // Exact URDF polygon collision check spacing (m)
-  double max_curvature = 1.35;       // Max 4WS curvature (rad/m, R >= 0.74 m -> brisk 4WS admission)
-  double max_delta_kappa = 1.90;     // Max |k2 - k1| jump for silky steering transitions
+  double step_m = 0.08;              // Exact URDF polygon collision check spacing (m)
+  double max_curvature = 1.75;       // Max 4WS curvature (rad/m, R >= 0.57 m, well within 2.22 4WS limit)
+  double max_delta_kappa = 2.80;     // Max |k2 - k1| for crisp close-range S-curve counter-steer
   double goal_weight = 1.0;          // Endpoint distance to lookahead / local target
   double heading_weight = 0.30;      // Terminal heading alignment toward target
   double clear_bonus = 1.40;         // Strong reward for full two-stage collision-free travel
@@ -1414,16 +1556,23 @@ class FourWsLatticePlanner {
     const double dist_goal = std::hypot(gx - sx, gy - sy);
     if (dist_goal < 0.20) return best;
 
+    const bool start_clear = scene.clear(sx, sy, syaw, 0.0);
+    const double start_c0 = start_clear ? 1.0 : scene.min_signed_clearance(sx, sy, syaw);
+    if (!start_clear && start_c0 < -0.045) return best;
+
     const double total_len = std::clamp(dist_goal, 0.70, 2.40);
-    const double l1 = 0.50 * total_len;
+    // When escaping a close front/corner obstacle (!start_clear), use a short 0.32 m
+    // Stage-1 peel-out followed immediately by Stage-2 counter-steer so the rear corner
+    // glides past the obstacle instead of swinging outward into it!
+    const double l1 = start_clear ? (0.50 * total_len) : std::min(0.32, 0.35 * total_len);
     const double l2 = total_len - l1;
     const double ds = cfg.step_m;
     const int n1 = std::max(3, static_cast<int>(std::round(l1 / ds)));
     const int n2 = std::max(3, static_cast<int>(std::round(l2 / ds)));
-    const int n_blend = std::max(1, static_cast<int>(std::round(cfg.blend_len_m / ds)));
+    const int n_blend = std::max(1, static_cast<int>(std::round((start_clear ? cfg.blend_len_m : 0.16) / ds)));
 
-    static constexpr double kStage1[9] = {
-        0.0, +0.25, -0.25, +0.55, -0.55, +0.90, -0.90, +1.25, -1.25,
+    static constexpr double kStage1[11] = {
+        0.0, +0.25, -0.25, +0.55, -0.55, +0.90, -0.90, +1.25, -1.25, +1.70, -1.70,
     };
     static constexpr double kStage2Base[7] = {
         0.0, +0.25, -0.25, +0.60, -0.60, +1.00, -1.00,
@@ -1441,18 +1590,29 @@ class FourWsLatticePlanner {
       double px = sx, py = sy, pyaw = syaw;
       stage1_pts.push_back({px, py, pyaw});
       bool s1_ok = true;
+      bool escaping = !start_clear;
+      double prev_c = start_c0;
       for (int i = 1; i <= n1; ++i) {
         const double dth = k1 * ds;
         px += ds * std::cos(pyaw + 0.5 * dth);
         py += ds * std::sin(pyaw + 0.5 * dth);
         pyaw = wrap_angle(pyaw + dth);
         if (!scene.clear(px, py, pyaw, 0.0)) {
+          if (escaping && i * ds <= 0.32) {
+            const double cur_c = scene.min_signed_clearance(px, py, pyaw);
+            if (cur_c >= prev_c + 0.003 && cur_c >= -0.045) {
+              prev_c = cur_c;
+              stage1_pts.push_back({px, py, pyaw});
+              continue;
+            }
+          }
           s1_ok = false;
           break;
         }
+        escaping = false;
         stage1_pts.push_back({px, py, pyaw});
       }
-      if (!s1_ok) continue;
+      if (!s1_ok || escaping) continue;
 
       // Analytical Stage-2 target-homing curvature from Stage-1 midpoint straight to (gx, gy).
       const double mx = px, my = py, myaw = pyaw;
@@ -1603,22 +1763,40 @@ class FourWsLatticePlanner {
     clear_nominal_streak_ = 0;
 
     const double kappa_nom = std::clamp(w_nom / std::max(0.03, v_nom), -cfg.max_curvature, cfg.max_curvature);
-    static constexpr double kOffsets1[9] = {
-        0.0, +0.24, -0.24, +0.52, -0.52, +0.85, -0.85, +1.25, -1.25,
+    static constexpr double kOffsets1[11] = {
+        0.0, +0.24, -0.24, +0.52, -0.52, +0.85, -0.85, +1.25, -1.25, +1.70, -1.70,
     };
     static constexpr double kStage2[5] = {0.0, +0.40, -0.40, +0.85, -0.85};
 
-    const int n1 = std::max(3, static_cast<int>(std::round(l1 / ds)));
-    const int n2 = std::max(3, static_cast<int>(std::round(l2 / ds)));
-    const int n_blend = std::max(1, static_cast<int>(std::round(cfg.blend_len_m / ds)));
+    const int n1_base = std::max(3, static_cast<int>(std::round(l1 / ds)));
+    const int n2_base = std::max(3, static_cast<int>(std::round(l2 / ds)));
 
-    // Phase 4.6 Speed-Yielding: when facing a crossing/oncoming dynamic obstacle or
-    // sudden fast-stream obstacle, evaluate BOTH full speed v_nom AND a gentle yield
-    // speed (~55% v_nom) so the robot can modulate arrival time to let crossing people
-    // pass ahead instead of slamming v = 0.
+    // Phase 4.6.2 Close-Proximity Monotonic Escape support in 50 Hz Lattice:
+    // If start pose is already in margin / light edge contact (>= -0.045 m), allow
+    // candidate arcs whose signed clearance strictly increases on EVERY step (dh/ds > 0)
+    // and achieves full pose_clear() within <= 0.32 m, using a short 0.32 m Stage-1
+    // peel-out + Stage-2 counter-steer so the rear hull never clips the close obstacle!
+    const bool start_slow_clear = scene.clear(x, y, yaw, 0.0);
+    const bool start_fast_clear = !has_fast || fast_scene->clear(x, y, yaw, 0.0);
+    const bool start_in_close = (!start_slow_clear || !start_fast_clear);
+    const int n1 = start_in_close ? std::max(3, static_cast<int>(std::round(0.32 / ds))) : n1_base;
+    const int n2 = start_in_close ? std::max(4, (n1_base + n2_base) - n1) : n2_base;
+    const int n_blend = std::max(1, static_cast<int>(std::round((start_in_close ? 0.16 : cfg.blend_len_m) / ds)));
+    const double start_slow_c0 = start_slow_clear ? 1.0 : scene.min_signed_clearance(x, y, yaw);
+    const double start_fast_c0 = start_fast_clear ? 1.0 : fast_scene->min_signed_clearance(x, y, yaw);
+    const bool can_close_escape =
+        start_in_close && start_slow_c0 >= -0.045 && start_fast_c0 >= -0.045;
+
+    // Phase 4.6 Speed-Yielding: when facing a crossing/oncoming dynamic obstacle,
+    // sudden fast-stream obstacle, or close-proximity escape, evaluate BOTH full speed
+    // v_nom AND a gentle yield speed so the robot peels away smoothly at low speed.
     std::array<double, 2> speed_tiers{v_nom, v_nom};
     int num_tiers = 1;
-    if ((nom_hit_dyn || nom_hit_fast) && v_nom > min_v + 0.04) {
+    if (start_in_close && v_nom > min_v + 0.02) {
+      speed_tiers[0] = std::max(min_v, std::min(v_nom, 0.14));
+      speed_tiers[1] = v_nom;
+      num_tiers = 2;
+    } else if ((nom_hit_dyn || nom_hit_fast) && v_nom > min_v + 0.04) {
       speed_tiers[1] = std::max(min_v, 0.52 * v_nom);
       num_tiers = 2;
     }
@@ -1641,29 +1819,68 @@ class FourWsLatticePlanner {
         const double eff_k1 = wc / std::max(0.03, vc);
         const double dt_step = ds / std::max(0.05, vc);
 
-        // Roll out Stage 1 (0..l1) with time-indexed dynamic obstacle prediction.
+        // Roll out Stage 1 (0..l1) with time-indexed dynamic obstacle prediction
+        // + directional monotonic close-escape verification when start_in_close.
         double px = x, py = y, pyaw = yaw;
         double s1_clear = 0.0;
         double s1_min_dyn_sep = 1e9;
         bool s1_full = true;
+        bool escaping_slow = !start_slow_clear;
+        bool escaping_fast = !start_fast_clear;
+        double prev_slow_c = start_slow_c0;
+        double prev_fast_c = start_fast_c0;
+        if (start_in_close && !can_close_escape) continue;
+
         for (int i = 1; i <= n1; ++i) {
           const double dth = eff_k1 * ds;
           px += ds * std::cos(pyaw + 0.5 * dth);
           py += ds * std::sin(pyaw + 0.5 * dth);
           pyaw = wrap_angle(pyaw + dth);
-          if (!pose_clear(px, py, pyaw, i * dt_step, nullptr, nullptr, &s1_min_dyn_sep)) {
+          const double t_step = i * dt_step;
+          if (escaping_slow || escaping_fast) {
+            if (i * ds > 0.32) { s1_full = false; s1_clear = 0.0; break; }
+            const bool cur_slow_ok = scene.clear(px, py, pyaw, 0.0);
+            if (!cur_slow_ok) {
+              if (!escaping_slow) { s1_full = false; break; }
+              const double cc = scene.min_signed_clearance(px, py, pyaw);
+              if (cc < prev_slow_c + 0.003 || cc < -0.045) { s1_full = false; s1_clear = 0.0; break; }
+              prev_slow_c = cc;
+            } else {
+              escaping_slow = false;
+            }
+            const bool cur_fast_ok = !has_fast || fast_scene->clear(px, py, pyaw, 0.0);
+            if (!cur_fast_ok) {
+              if (!escaping_fast) { s1_full = false; break; }
+              const double fc = fast_scene->min_signed_clearance(px, py, pyaw);
+              if (fc < prev_fast_c + 0.003 || fc < -0.045) { s1_full = false; s1_clear = 0.0; break; }
+              prev_fast_c = fc;
+            } else {
+              escaping_fast = false;
+            }
+            if (has_dyn) {
+              double sep = 1e9;
+              if (!dynamic_tracks_clear_at(scene, px, py, pyaw, t_step, *dynamic_tracks, &sep)) {
+                s1_full = false;
+                break;
+              }
+              s1_min_dyn_sep = std::min(s1_min_dyn_sep, sep);
+            }
+            s1_clear = i * ds;
+            continue;
+          }
+          if (!pose_clear(px, py, pyaw, t_step, nullptr, nullptr, &s1_min_dyn_sep)) {
             s1_full = false;
             break;
           }
           s1_clear = i * ds;
         }
+        if (escaping_slow || escaping_fast) continue;
 
         const double stop_dist = (vc * vc) / (2.0 * safe_decel);
         const double min_safe_m = (nom_hit_dyn || nom_hit_fast) ? std::max(0.35, stop_dist + 0.12)
                                                                 : std::max(0.55, stop_dist + 0.22);
-        if (s1_clear < min_safe_m) continue;
-
         if (!s1_full) {
+          if (s1_clear < min_safe_m) continue;
           if (!nom_hit_dyn && s1_clear <= nom_clear + 0.15) continue;
           if (nom_hit_dyn && s1_clear + 1e-3 < nom_clear) continue;
           const double dist_goal = std::hypot(px - goal_x, py - goal_y);
@@ -1726,6 +1943,7 @@ class FourWsLatticePlanner {
             if (!pose_clear(qx, qy, qyaw, (n1 + i) * dt_step, nullptr, nullptr, &min_dyn_sep)) break;
             total_clear = s1_clear + i * ds;
           }
+          if (total_clear < min_safe_m) continue;
           if (total_clear <= nom_clear + 0.15 && total_clear < horizon - 1e-3) continue;
 
           const double dist_goal = std::hypot(qx - goal_x, qy - goal_y);

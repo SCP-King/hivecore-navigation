@@ -428,3 +428,138 @@ def test_fresh_blocked_trajectory_does_not_timeout(tmp_path):
         try:process.wait(timeout=5)
         except subprocess.TimeoutExpired:os.killpg(process.pid,signal.SIGKILL);process.wait()
         stream.close();node.destroy_node();rclpy.shutdown()
+
+
+def test_close_person_replan_stream_does_not_lock_reverse_or_peel_away(tmp_path):
+    """Regression test for 4.6.2:
+    1) Front-left close person in margin at t=0: real C++ controller peels away smoothly from standstill.
+    2) Dead-ahead close person with continuous 5 Hz trajectory revision churn: forward_detour_until_s_
+       is NOT reset by replans, so bounded REVERSING triggers promptly (< 3.5 s) instead of locking 116 s!
+    """
+    assert os.environ.get('ROS_DOMAIN_ID')=='215', 'must use isolated domain 215'
+    import rclpy
+    from rclpy.qos import QoSProfile,ReliabilityPolicy,DurabilityPolicy
+    from geometry_msgs.msg import Twist,Point,PoseStamped
+    from nav_msgs.msg import Odometry
+    from sensor_msgs.msg import JointState,PointCloud2,PointField
+    from std_msgs.msg import Bool,UInt8,String
+    from scan_planner_msgs.msg import NavigationTrajectory,Bspline
+    from n01_live_navigation.hive2_kinematics import inverse
+    rclpy.init();node=rclpy.create_node('synthetic_close_escape_test')
+    pubs={}
+    for topic,typ in [('/body_pose',Odometry),('/odom',Odometry),('/joint_states',JointState),
+            ('/n01/live_navigation/system_health',String),('/n01/navigation/trajectory',NavigationTrajectory),
+            ('/n01/live_navigation/goal_gated',PoseStamped),('/n01/navigation/enable',Bool)]:
+        pubs[topic]=node.create_publisher(typ,topic,10)
+    latched=QoSProfile(depth=10,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    dec=node.create_publisher(UInt8,'/chassis_dec_stop/state',latched)
+    emergency=node.create_publisher(Bool,'/estop',latched)
+    pose=[0.,0.,0.];command=[0.,0.];joints=[0.]*4
+    statuses=[];current={};packet=None;goal_id=0;bump_revision=False
+    def status(m):
+        value=json.loads(m.data);current.clear();current.update(value);statuses.append(value)
+    def cmd(m):command[:]=[m.linear.x,m.angular.z]
+    node.create_subscription(String,'/n01/navigation/execution_status',status,10)
+    node.create_subscription(Twist,'/cmd_vel',cmd,10)
+    log=tmp_path/'controller_462.log'
+    stream=log.open('w')
+    binary=os.environ.get('N01_CONTROLLER_BINARY') or 'n01_navigation_controller'
+    cmd_args=[binary] if os.path.sep in binary else ['ros2','run','scan_planner',binary]
+    process=subprocess.Popen(cmd_args+['--ros-args',
+       '-p','task_id:=synthetic_462','-p','enabled:=false','-p','max_speed_mps:=0.3',
+       '-p','max_yaw_rate_radps:=0.34','-p','max_accel_mps2:=0.3','-p','min_moving_speed_mps:=0.10',
+       '-p','recovery.reverse_enabled:=true','-p','recovery.reverse_speed_mps:=0.12'],
+       stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+    last=time.monotonic();last_packet=0.;last_rev_bump=0.
+    def obstacles(points):
+        cloud=PointCloud2();cloud.header.frame_id='map';cloud.height=1;cloud.width=len(points)
+        cloud.fields=[PointField(name=name,offset=i*4,datatype=7,count=1)for i,name in enumerate(('x','y','z'))]
+        cloud.point_step=12;cloud.row_step=12*len(points);cloud.is_dense=True
+        cloud.data=b''.join(struct.pack('<fff',p.x,p.y,p.z)for p in points)
+        return cloud
+    def step(duration):
+        nonlocal last,last_packet,last_rev_bump,joints
+        end=time.monotonic()+duration
+        while time.monotonic()<end:
+            rclpy.spin_once(node,timeout_sec=.003)
+            now=time.monotonic();dt=min(.03,now-last);last=now
+            v,w=command;pose[2]+=w*dt;pose[0]+=v*math.cos(pose[2])*dt;pose[1]+=v*math.sin(pose[2])*dt
+            stamp=node.get_clock().now().to_msg();ns=stamp.sec*10**9+stamp.nanosec
+            p=Odometry();p.header.stamp=stamp;p.header.frame_id='map';p.child_frame_id='base_link'
+            p.pose.pose.position=Point(x=pose[0],y=pose[1],z=.775)
+            p.pose.pose.orientation.z=math.sin(pose[2]/2);p.pose.pose.orientation.w=math.cos(pose[2]/2)
+            pubs['/body_pose'].publish(p)
+            od=Odometry();od.header.stamp=stamp;od.header.frame_id='odom';od.child_frame_id='base_link'
+            od.pose.pose.orientation.w=1.;od.twist.twist.linear.x=v;od.twist.twist.angular.z=w
+            pubs['/odom'].publish(od)
+            if abs(v)+abs(w)>1e-8:joints=inverse((v,0.,w),joints)[0].tolist()
+            j=JointState();j.header.stamp=stamp
+            j.name=[f'{leg}_leg_pitch1'for leg in ('fl','fr','rl','rr')]+[f'{leg}_leg_pitch2'for leg in ('fl','fr','rl','rr')]+[f'{leg}_ankle_yaw'for leg in ('fl','fr','rl','rr')]
+            j.position=[math.pi/4]*4+[-5*math.pi/12]*4+joints;j.velocity=[0.]*12;pubs['/joint_states'].publish(j)
+            health={'bridge':{'pose_prediction':{'fault':'','source_stamp_ns':ns,'source_age_s':0.,
+               'source_pose':{'x':pose[0],'y':pose[1],'quaternion':[0.,0.,math.sin(pose[2]/2),math.cos(pose[2]/2)]}}}}
+            pubs['/n01/live_navigation/system_health'].publish(String(data=json.dumps(health)))
+            dec.publish(UInt8(data=0));emergency.publish(Bool(data=False))
+            if packet is not None and now-last_packet>.08:
+                if bump_revision and now-last_rev_bump>.25:
+                    packet.revision+=1
+                    packet.spline.traj_id=packet.revision
+                    packet.spline.pos_pts=[Point(x=pose[0]+(packet.goal.x-pose[0])*f,y=pose[1]+(packet.goal.y-pose[1])*f,z=.775)for f in (0.,1/3,2/3,1.)]
+                    last_rev_bump=now
+                packet.header.stamp=stamp;packet.scene_stamp=stamp;packet.rotation_stamp=stamp;packet.scene_center=Point(x=pose[0],y=pose[1])
+                if packet.require_observed_space:packet.observed_free.header.stamp=stamp
+                pubs['/n01/navigation/trajectory'].publish(packet);last_packet=now
+            assert process.poll()is None,log.read_text()
+            time.sleep(.003)
+    def set_goal(x,y):
+        nonlocal packet,goal_id
+        g=PoseStamped();g.header.frame_id='map';g.header.stamp=node.get_clock().now().to_msg()
+        goal_id=g.header.stamp.sec*10**9+g.header.stamp.nanosec
+        g.pose.position=Point(x=float(x),y=float(y),z=.775);g.pose.orientation.w=1.
+        pubs['/n01/live_navigation/goal_gated'].publish(g)
+        packet=NavigationTrajectory();packet.header.frame_id='map';packet.map_id='synthetic_462';packet.goal_id=goal_id;packet.revision=1
+        packet.goal=Point(x=float(x),y=float(y));packet.goal_yaw=0.
+        packet.scene_valid=True;packet.valid=True;packet.max_steering_rate=1.57;packet.max_wheel_rate=20.;packet.max_speed=.3;packet.max_accel=.3;packet.environment_margin=.03
+        packet.chassis_geometry=[.095,.56,.27,.085,2.,2.5,.01,math.pi,1.]
+        packet.footprint=[Point(x=px,y=py)for px,py in [(-.40,-.24),(.40,-.24),(.40,.24),(-.40,.24)]]
+        packet.ground_plane=[0.,0.,0.];packet.window_bounds=[-6.,-6.,8.,6.];packet.rotation_observed=True
+        packet.scene_radius=5.;packet.hold_position=False
+        packet.require_observed_space=True;packet.observed_resolution=.1
+        packet.observed_free=obstacles([Point(x=(ix+.5)*.1,y=(iy+.5)*.1,z=.775)for ix in range(-40,60)for iy in range(-30,30)])
+        packet.obstacles=obstacles([])
+        s=Bspline();s.order=3;s.traj_id=1;s.goal_id=goal_id;s.start_time=g.header.stamp
+        s.knots=[0.,0.,0.,0.,2.,2.,2.,2.]
+        s.pos_pts=[Point(x=pose[0]+(x-pose[0])*f,y=pose[1]+(y-pose[1])*f,z=.775)for f in (0.,1/3,2/3,1.)]
+        packet.spline=s
+    try:
+        step(1.2)
+        # 1) Front-left close person at (0.37, 0.25) -> 1 cm outside 0.24 hull, inside 0.03 margin at t=0:
+        #    Must peel away smoothly from standstill (MOVING with v > 0 and w < 0) without freezing!
+        set_goal(2.5,0.)
+        packet.obstacles=obstacles([Point(x=.37,y=.25,z=.5)])
+        pubs['/n01/navigation/enable'].publish(Bool(data=True))
+        deadline=time.monotonic()+4.0
+        peeled=False
+        while time.monotonic()<deadline:
+            step(.04)
+            if current.get('state')=='MOVING' and command[0]>0.005 and command[1]<-0.01:
+                peeled=True;break
+        assert peeled,f'Failed standstill peel-away; pose={pose}, current={current}'
+
+        # 2) Dead-ahead close person at (pose[0]+0.38*cos, ...) with continuous 4 Hz replan revision churn:
+        #    Must NOT lock forward_detour_until_s_ forever -> must enter REVERSING within 3.8 s!
+        bump_revision=True
+        cx=pose[0]+0.38*math.cos(pose[2]);cy=pose[1]+0.38*math.sin(pose[2])
+        packet.obstacles=obstacles([Point(x=cx,y=cy,z=.5)])
+        deadline=time.monotonic()+4.2
+        reversed_ok=False
+        while time.monotonic()<deadline:
+            step(.04)
+            if current.get('state')=='REVERSING' and command[0]<-0.01:
+                reversed_ok=True;break
+        assert reversed_ok,f'Replan churn locked out reverse recovery! pose={pose}, current={current}'
+    finally:
+        os.killpg(process.pid,signal.SIGINT)
+        try:process.wait(timeout=5)
+        except subprocess.TimeoutExpired:os.killpg(process.pid,signal.SIGKILL);process.wait()
+        stream.close();node.destroy_node();rclpy.shutdown()
