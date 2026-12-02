@@ -11,16 +11,60 @@ from scipy.spatial import ConvexHull
 ENVIRONMENT_MARGIN = .02
 
 
-def rotation_sweep(points, center, axis, steps=36):
-    p=np.asarray(points,float)-center;axis=np.asarray(axis,float)
-    axis=axis/np.linalg.norm(axis)
-    axial=(p@axis)[:,None]*axis
-    radial=p-axial
-    tangent=np.cross(axis,radial)
-    angles=np.arange(steps)*2*math.pi/steps
-    outer=1/math.cos(math.pi/steps)
-    return (center+axial[:,None,:]+outer*(radial[:,None,:]*np.cos(angles)[None,:,None]
-            +tangent[:,None,:]*np.sin(angles)[None,:,None])).reshape(-1,3)
+def rotation_sweep(points, center, axis, steps=36, max_angle=math.pi):
+    p = np.asarray(points, float) - center
+    axis = np.asarray(axis, float)
+    axis = axis / np.linalg.norm(axis)
+    axial = (p @ axis)[:, None] * axis
+    radial = p - axial
+    tangent = np.cross(axis, radial)
+    if max_angle >= math.pi - 1e-6:
+        angles = np.arange(steps) * 2 * math.pi / steps
+        outer = 1.0 / math.cos(math.pi / steps)
+    else:
+        n = max(4, int(math.ceil(steps * max_angle / math.pi)))
+        angles = np.linspace(-max_angle, max_angle, n + 1)
+        outer = 1.0 / math.cos(max_angle / n)
+    return (center + axial[:, None, :] + outer * (
+        radial[:, None, :] * np.cos(angles)[None, :, None]
+        + tangent[:, None, :] * np.sin(angles)[None, :, None]
+    )).reshape(-1, 3)
+
+
+def _sweep_axis_profile(points, center, axis, steps=16):
+    """Exact circumscribed 360-deg revolution around a 3D axis using extremal (axial, r) profile."""
+    rel = np.asarray(points, float) - center
+    u = np.asarray(axis, float)
+    u = u / np.linalg.norm(u)
+    a = rel @ u
+    rad_vec = rel - a[:, None] * u
+    r = np.linalg.norm(rad_vec, axis=1)
+    # Pick an orthonormal basis (e1, e2) perpendicular to u.
+    ref = np.array([1.0, 0.0, 0.0]) if abs(u[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = np.cross(u, ref)
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(u, e1)
+    # Reduce to convex envelope in (axial, radial) so dense meshes stay O(10) points.
+    ar = np.column_stack((a, r))
+    if len(ar) > 8:
+        try:
+            ar_sym = np.vstack((ar, np.column_stack((a, -r))))
+            hull_idx = ConvexHull(ar_sym).vertices
+            ar = ar_sym[hull_idx]
+            ar = ar[ar[:, 1] >= -1e-9]
+            ar[:, 1] = np.maximum(ar[:, 1], 0.0)
+        except Exception:
+            ar = np.array([[a.min(), r.max()], [a.max(), r.max()]])
+    angles = np.arange(steps) * 2 * math.pi / steps
+    outer = 1.0 / math.cos(math.pi / steps)
+    c = (outer * np.cos(angles))[None, :, None]
+    s = (outer * np.sin(angles))[None, :, None]
+    pts = (
+        center
+        + ar[:, 0:1, None] * u[None, None, :]
+        + ar[:, 1:2, None] * (c * e1[None, None, :] + s * e2[None, None, :])
+    )
+    return pts.reshape(-1, 3)
 
 
 def sweep_joints(model, fresh):
@@ -37,48 +81,60 @@ def sweep_joints(model, fresh):
     return joints
 
 
-def steering_hull(model,joints):
-    """Conservative but fast footprint hull from the live mesh model.
+def steering_hull(model, joints, max_steer_rad=math.pi):
+    """Exact circumscribed 2D footprint hull from the live URDF mesh model.
 
-    A wheel's continuous spin is represented by its bounding circle rather than
-    sweeping every mesh vertex through 36 poses. Ankle-yaw links sweep their 2D
-    hull only. Other links use their transformed 2D hull directly.
+    Continuous wheel joints are swept 360 deg around their true 3D spin axis
+    (preserving real tire width instead of inflating a 3D diagonal disk).
+    Ankle-yaw links are swept over [-max_steer_rad, +max_steer_rad] around
+    their true 3D ankle-yaw joint axis. Default max_steer_rad=pi covers full
+    360-deg steering; translating execution can pass e.g. pi/4 (±45 deg).
     """
-    model.transforms_for(joints)
-    shapes=[]
-    for link,t,points in model.shapes:
-        frame=model.transforms[link]@t
-        p=points@frame[:3,:3].T+frame[:3,3]
-        if 'wheel_link' in link:
-            center=p.mean(axis=0)
-            radius=float(np.linalg.norm(p-center,axis=1).max())
-            a=np.arange(36)*2*math.pi/36
-            xy=np.column_stack((center[0]+radius*np.cos(a),center[1]+radius*np.sin(a)))
+    max_steer_rad = float(np.clip(max_steer_rad, 0.0, math.pi))
+    ref_joints = dict(joints)
+    for _, name, kind, _, _ in model.parents.values():
+        if kind == 'continuous' or name.endswith('_ankle_yaw'):
+            ref_joints[name] = 0.0
+    model.transforms_for(ref_joints)
+    shapes = []
+    for link, t, points in model.shapes:
+        frame = model.transforms[link] @ t
+        p = points @ frame[:3, :3].T + frame[:3, 3]
+        # Walk up kinematic chain from link to base_link, collecting wheel-spin
+        # and ankle-yaw joints in inner-to-outer order.
+        wheel_joint = None
+        ankle_joint = None
+        child = link
+        while child != 'base_link':
+            parent, name, kind, _, axis = model.parents[child]
+            if kind == 'continuous' and wheel_joint is None:
+                wheel_joint = (child, axis)
+            if name.endswith('_ankle_yaw') and ankle_joint is None:
+                ankle_joint = (child, axis)
+            child = parent
+        if wheel_joint is not None:
+            w_child, w_axis = wheel_joint
+            w_tf = model.transforms[w_child]
+            p = _sweep_axis_profile(p, w_tf[:3, 3], w_tf[:3, :3] @ w_axis, steps=16)
+        if ankle_joint is not None and len(p):
+            a_child, a_axis = ankle_joint
+            a_tf = model.transforms[a_child]
+            if max_steer_rad > 1e-6:
+                p = rotation_sweep(
+                    p, a_tf[:3, 3], a_tf[:3, :3] @ a_axis,
+                    steps=24, max_angle=max_steer_rad,
+                )
+        xy = p[:, :2]
+        if len(xy) >= 3:
+            try:
+                xy = xy[np.unique(ConvexHull(xy).vertices)]
+            except Exception:
+                pass
+        if len(xy):
             shapes.append(xy)
-            continue
-        xy=p[:,:2]
-        if len(xy)>=3:
-            try: xy=xy[np.unique(ConvexHull(xy).vertices)]
-            except Exception: pass
-        # ankle_yaw is vertical; its 2D hull is enough and cheap to rotate.
-        child=link; ankle=False
-        while child!='base_link':
-            parent,name,kind,_,axis=model.parents[child]
-            if name.endswith('_ankle_yaw'):
-                ankle=True;break
-            child=parent
-        if ankle and len(xy):
-            center=frame[:3,3]
-            base_xy=xy-center[:2]
-            a=np.arange(36)*2*math.pi/36
-            cos=np.cos(a)[:,None];sin=np.sin(a)[:,None]
-            swept=np.stack([base_xy[None,:,0]*cos-base_xy[None,:,1]*sin,
-                            base_xy[None,:,0]*sin+base_xy[None,:,1]*cos],axis=2)
-            shapes.append((swept+center[:2]).reshape(-1,2))
-        elif len(xy):
-            shapes.append(xy)
-    if not shapes:raise ValueError('urdf_footprint_empty')
-    all_points=np.concatenate(shapes)
+    if not shapes:
+        raise ValueError('urdf_footprint_empty')
+    all_points = np.concatenate(shapes)
     return all_points[ConvexHull(all_points).vertices]
 
 def polygon_hits(points, polygon, margin=ENVIRONMENT_MARGIN):

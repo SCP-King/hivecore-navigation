@@ -13,6 +13,8 @@ from .robot_footprint import steering_hull,describe,sweep_joints
 class RobotFootprintNode(Node):
     def __init__(self):
         super().__init__('n01_robot_footprint')
+        self.declare_parameter('max_steer_rad', 0.7853981633974483)
+        self.max_steer_rad = float(self.get_parameter('max_steer_rad').value)
         self.model=None;self.positions={};self.times={};self.cached_key=None;self.cached=None
         q=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.pub=self.create_publisher(PolygonStamped,'/n01/robot_footprint',q)
@@ -40,7 +42,7 @@ class RobotFootprintNode(Node):
             # 20 ms while retaining the measured stance within a safe margin.
             key=tuple((k,round(float(j[k]),3))for k in sorted(j)if not k.startswith('wheel_')and not k.endswith('_ankle_yaw'))
             if key!=self.cached_key:
-                self.cached=steering_hull(self.model,j);self.cached_key=key
+                self.cached=steering_hull(self.model,j,max_steer_rad=self.max_steer_rad);self.cached_key=key
             for x,y in self.cached:msg.polygon.points.append(Point32(x=float(x),y=float(y),z=0.))
             status=dict(ready=True,reason='ready',**describe(self.cached))
         except ValueError as e:status['reason']=str(e)

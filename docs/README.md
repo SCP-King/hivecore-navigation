@@ -1,24 +1,40 @@
-# 项目文档
+# N-01 导航项目文档索引
 
-更新：2026-11-25。统一维护核心架构、运行、交接与问题清单，过程性排查草稿统一归档至 `/home/demo/lyy/n01_runtime/archive_20261125/`，不为单次排查重复堆积日期文档。
+> 更新：2026-12-02。`docs/` 根目录只保留当前日常开发、实车运行、调参和验收所需的核心文档（以及被集成测试直接引用的参考文档）；历史架构草稿、重复总览和阶段性复盘统一归档至 `docs/archive/`。
 
-| 文档 | 内容 |
-|---|---|
-| [AI 交接索引](AI_HANDOFF_INDEX.md) | 接手阅读顺序、关键运行入口、监控话题与红线警告 |
-| [项目介绍](PROJECT_INTRODUCTION.md) | 项目定位、硬件运动学、软件分层、状态机与安全边界 |
-| [开发指南](DEVELOPMENT_GUIDE.md) | 构建、启动、核心代码入口、关键参数与调试方法 |
-| [问题清单](KNOWN_ISSUES.md) | 当前 P0/P1/P2 问题、验证状态与现场验收优先级 |
-| [当前方案总览](current_scheme_summary.md) | 动态地面链路、坐标帧定义、静态与动态配置汇总 |
-| [当前约束说明](current_constraints.md) | 任务显示隔离、离线地图点分类、规划与执行约束 |
-| [总体架构](architecture.md) | 整体框架、类型化接口、代码职责与实机验收边界 |
-| [运行与操作](operations.md) | 启动入口、GUI 所有权、建图定位导航、路线管理与排障 |
-| [坐标与底盘模型](coordinates_and_chassis.md) | map/机身/雷达/地面、碰撞包络、四轮运动学与限制 |
-| [参数溯源](parameter_provenance.md) | 机械、感知、规划与控制参数的实测或 URDF 来源 |
-| [导航与位姿连续性](navigation.md) | 静态参考与实时地图、原生 SCAN 交付、C++ 闭环执行 |
-| [验证结果与待办](validation.md) | 已完成隔离/现场测试、性能证据与待执行验收项 |
+---
 
-仓库 [README](../README.md) 保留工程入口、目录、构建和集成接口索引。脚本用法见 [scripts/README](../scripts/README.md)。原始日志、PCD、Bag、采样和图表保存在 `/home/demo/lyy/n01_runtime/`，不混入工程说明。
+## 一、核心常驻文档（`docs/` 根目录）
 
-原33份日期文档已归并：地面/TF/感知/模型审计并入坐标文档，路线方案/进度/暂停记录并入运行和导航文档，规划时延/硬件/优化记录并入导航和验证文档。被后续实现替代的固定腿高、错误帧解释、旧模式限制和性能推算不再作为当前操作依据。清理前原文及SHA256清单保存在 `/home/demo/lyy/n01_runtime/reports/docs_consolidation_20261113/`，可追溯恢复。
+### 1. 快速上手与实车运行
+| 文档 | 用途 |
+| --- | --- |
+| [PROJECT_INTRODUCTION.md](PROJECT_INTRODUCTION.md) | 项目定位、系统分层与整体介绍 |
+| [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md) | 开发环境、编译命令、代码规范与测试入口 |
+| [operations.md](operations.md) | 实车启动流程、操作边界与日常运维手册 |
+| [KNOWN_ISSUES.md](KNOWN_ISSUES.md) | 当前已知问题与注意事项清单 |
 
-工作区上级 `/home/demo/lyy/docs/` 的甲方手册PDF、需求原件、开发运行准则及接口对应表是原始依据，本次未删除或改写。
+### 2. 参数、底盘模型与防漏改手册（改代码/调参必看）
+| 文档 | 用途 |
+| --- | --- |
+| [parameter_coupling_map.md](parameter_coupling_map.md) | **参数与硬编码耦合关系图（SSOT 防漏改手册 + 30 秒冒烟命令）** |
+| [parameter_provenance.md](parameter_provenance.md) | 参数来源与修改纪律 |
+| [coordinates_and_chassis.md](coordinates_and_chassis.md) | 坐标系语义、地面平面与四轮转向（4WS）底盘模型 |
+| [unified_z_filter.md](unified_z_filter.md) | 统一 Z 轴高度过滤带规则 |
+
+### 3. 验收与测试引用文档
+| 文档 | 用途 |
+| --- | --- |
+| [acceptance_checklist_customer.md](acceptance_checklist_customer.md) | 按甲方需求规格书 V1.1 整理的验收清单 |
+| [navigation.md](navigation.md) | 导航算法与位姿连续性参考（被 `test_fast_lio2_integration_contract.py` 引用） |
+| [validation.md](validation.md) | 阶段性验证结果与契约记录（被 `test_four_stage_delivery.py` 引用） |
+
+---
+
+## 二、历史归档文档（`docs/archive/`）
+
+以下文档均为 2026-11 迭代过程中的大架构修订稿、重复总览或单项问题复盘，保留备查但不作为当前最新实现依据：
+
+- **历史架构与总览**：[architecture.md](archive/architecture.md)、[current_scheme_summary.md](archive/current_scheme_summary.md)、[system_overview.md](archive/system_overview.md)、[current_constraints.md](archive/current_constraints.md)
+- **历史交接与交付范围**：[AI_HANDOFF_INDEX.md](archive/AI_HANDOFF_INDEX.md)、[HANDOFF_WEB_AI_FIX.md](archive/HANDOFF_WEB_AI_FIX.md)、[acceptance_scope.md](archive/acceptance_scope.md)
+- **历史阶段复盘与单项报告**：[planning_scheme_gaps.md](archive/planning_scheme_gaps.md)、[slam_runtime_alignment.md](archive/slam_runtime_alignment.md)、[slam_mapping_issue_report.md](archive/slam_mapping_issue_report.md)、[pcd_ego_cleanup.md](archive/pcd_ego_cleanup.md)

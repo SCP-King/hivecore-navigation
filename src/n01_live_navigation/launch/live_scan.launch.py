@@ -465,7 +465,7 @@ def _nodes(context):
                 "optimization.lambda_collision": 1.0,
                 "optimization.lambda_feasibility": 0.1,
                 "optimization.lambda_fitness": 1.0,
-                "optimization.dist0": 0.33,
+                "optimization.dist0": 0.18,
                 "optimization.max_vel": speed,
                 "optimization.max_acc": 0.25,
                 "optimization.order": 3,

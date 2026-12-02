@@ -290,6 +290,41 @@ void test_shared_margin_applied_once() {
   assert(std::string(failure.cause) == "obstacle_point");
 }
 
+void test_planar_cbf_filter_deflects_smoothly_and_never_accelerates() {
+  navigation::SceneSnapshot scene;
+  navigation::PlanarCbfFilter cbf;
+  const auto hull = make_box_hull(.40, .24);
+
+  // 1) Open space: command passes through completely untouched.
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{3.0, 2.0}});
+  auto res = cbf.filter(scene, 0., 0., 0., 0.35, 0.05, 0.34);
+  assert(!res.active);
+  assert(std::abs(res.v - 0.35) < 1e-9);
+  assert(std::abs(res.w - 0.05) < 1e-9);
+
+  // 2) Obstacle close outside the front-left corner (x=0.44, y=0.32):
+  //    CBF should smoothly slow down (0 <= v <= v_ref) and steer RIGHT (w < 0) away from it!
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{0.44, 0.32}});
+  res = cbf.filter(scene, 0., 0., 0., 0.35, 0.0, 0.34);
+  assert(res.active);
+  assert(res.v >= 0.0 && res.v <= 0.35);
+  assert(res.w < -0.02);
+
+  // 3) Obstacle strictly behind the robot (x=-0.50, y=0.0):
+  //    Moving forward pulls away from it, so CBF must NOT falsely brake!
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{-0.50, 0.0}});
+  res = cbf.filter(scene, 0., 0., 0., 0.35, 0.0, 0.34);
+  assert(!res.active);
+  assert(std::abs(res.v - 0.35) < 1e-9);
+
+  // 4) Narrow parallel corridor with 4 cm clearance (> 3 cm env_margin):
+  //    CBF shares exact env_margin SSOT and must NOT stall v to 0!
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{0.0, 0.28}, {0.0, -0.28}});
+  res = cbf.filter(scene, 0., 0., 0., 0.25, 0.0, 0.34);
+  assert(res.v >= 0.24);
+  std::cout << "PASS PlanarCbfFilter: smooth deflection, no false rear brake, no narrow-corridor stall\n";
+}
+
 }  // namespace
 
 int main() {
@@ -301,6 +336,7 @@ int main() {
   test_obstruction_recovery_continuous_human_blocking();
   test_replan_backoff_policy();
   test_four_ws_smooth_filter_all_routes();
-  std::cout << "ALL 8 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  test_planar_cbf_filter_deflects_smoothly_and_never_accelerates();
+  std::cout << "ALL 9 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }

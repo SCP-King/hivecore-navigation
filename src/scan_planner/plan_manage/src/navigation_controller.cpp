@@ -124,15 +124,14 @@ class NavigationController : public rclcpp::Node {
     arrival_exit_radius_ = declare_parameter("arrival_exit_radius_m", 0.07);
     if (!std::isfinite(expected_yaw_) || !std::isfinite(expected_yaw_tol_) ||
         expected_yaw_tol_ <= 0.01 || expected_yaw_tol_ > 0.3 ||
-        !std::isfinite(arrival_enter_radius_) || arrival_enter_radius_ < 0.02 || arrival_enter_radius_ > 0.15 ||
+        !std::isfinite(arrival_enter_radius_) || arrival_enter_radius_ < 0.01 || arrival_enter_radius_ > 0.15 ||
         !std::isfinite(arrival_exit_radius_) || arrival_exit_radius_ <= arrival_enter_radius_ || arrival_exit_radius_ > 0.22)
       throw std::invalid_argument("invalid expected goal yaw/arrival radius");
-    bool cbf = declare_parameter("cbf_enabled", false);
-    if (cbf) throw std::invalid_argument("CBF is not part of the SCAN production chain; disable CBF");
+    cbf_enabled_ = declare_parameter("cbf_enabled", true);
 
     const auto fresh_limit = [&](const char* name, double fallback) {
       const double v = declare_parameter(name, fallback);
-      if (!std::isfinite(v) || v < .1 || v > 5.) throw std::invalid_argument(std::string("invalid ") + name);
+      if (!std::isfinite(v) || v < .1 || v > 10.) throw std::invalid_argument(std::string("invalid ") + name);
       return v;
     };
     fresh_limit("feedback.pose_max_age_s", 3.0);
@@ -172,7 +171,7 @@ class NavigationController : public rclcpp::Node {
         reverse_max_attempts_ < 1 || reverse_max_attempts_ > 5)
       throw std::invalid_argument("invalid reverse recovery parameters");
     if (!std::isfinite(final_approach_radius_) || final_approach_radius_ < .2 || final_approach_radius_ > 1.0 ||
-        !std::isfinite(final_approach_stop_) || final_approach_stop_ < .05 ||
+        !std::isfinite(final_approach_stop_) || final_approach_stop_ < .015 ||
         final_approach_stop_ >= final_approach_radius_ ||
         !std::isfinite(final_approach_speed_) || final_approach_speed_ <= 0. || final_approach_speed_ > .3)
       throw std::invalid_argument("invalid final approach parameters");
@@ -402,38 +401,65 @@ class NavigationController : public rclcpp::Node {
   }
 
   double choose_reverse_distance(double now_s) {
-    if (!packet_ || history_.size() < 4) return 0.;
+    if (!packet_) return 0.;
     const double max_dist = std::min(reverse_distance_, 1.50);
     double best_score = 1e9, best_dist = 0.;
     // Walk recent history backwards and evaluate candidate reverse endpoints.
-    double accum = 0.;
-    HistoryPose prev = history_.back();
-    int evaluated = 0;
-    for (auto it = history_.rbegin() + 1; it != history_.rend(); ++it) {
-      accum += std::hypot(it->x - prev.x, it->y - prev.y);
-      prev = *it;
-      if (accum < .15) continue;
-      if (accum > max_dist) break;
-      if (++evaluated > 16) break;
-      const double cx = it->x, cy = it->y, cyaw = it->yaw;
-      if (!clear(cx, cy, cyaw, .01)) continue;
-      // Coarse forward feasibility from this reverse endpoint in its heading.
-      bool fwd_ok = true;
-      for (double f = .05; f <= .45; f += .05) {
-        if (!clear(cx + f * std::cos(cyaw), cy + f * std::sin(cyaw), cyaw, .01)) {
-          fwd_ok = false; break;
+    if (history_.size() >= 4) {
+      double accum = 0.;
+      HistoryPose prev = history_.back();
+      int evaluated = 0;
+      for (auto it = history_.rbegin() + 1; it != history_.rend(); ++it) {
+        accum += std::hypot(it->x - prev.x, it->y - prev.y);
+        prev = *it;
+        if (accum < .15) continue;
+        if (accum > max_dist) break;
+        if (++evaluated > 16) break;
+        const double cx = it->x, cy = it->y, cyaw = it->yaw;
+        if (!clear(cx, cy, cyaw, 0.)) continue;
+        // Coarse forward feasibility from this reverse endpoint in its heading.
+        bool fwd_ok = true;
+        for (double f = .05; f <= .45; f += .05) {
+          if (!clear(cx + f * std::cos(cyaw), cy + f * std::sin(cyaw), cyaw, 0.)) {
+            fwd_ok = false; break;
+          }
         }
+        // Prefer a short retreat with an open forward corridor; a blocked
+        // forward path is heavily penalized, so reversing is skipped if it
+        // does not buy a usable exit.
+        const double score = accum + (fwd_ok ? 0. : 2.0) + .02 * std::abs(cyaw - yaw_);
+        if (score < best_score) { best_score = score; best_dist = accum; }
       }
-      // Prefer a short retreat with an open forward corridor; a blocked
-      // forward path is heavily penalized, so reversing is skipped if it
-      // does not buy a usable exit.
-      const double score = accum + (fwd_ok ? 0. : 2.0) + .02 * std::abs(cyaw - yaw_);
-      if (score < best_score) { best_score = score; best_dist = accum; }
+    }
+    // Straight-back fallback when history is too short (e.g. obstacle appeared
+    // immediately after start or pivot) and rear space is observed clear.
+    if (best_dist <= .05 && scene_snapshot_.valid() &&
+        (history_reverse_safe(now_s) || scene_snapshot_.has_observed_free())) {
+      double clear_back = 0.;
+      for (double d = .05; d <= max_dist + 1e-6; d += .05) {
+        const double bx = x_ - d * std::cos(yaw_);
+        const double by = y_ - d * std::sin(yaw_);
+        if (!clear(bx, by, yaw_, 0.)) break;
+        clear_back = d;
+      }
+      if (clear_back >= .15) best_dist = std::min(clear_back, std::min(max_dist, .35));
     }
     return best_dist;
   }
 
   void begin_reverse_recovery(double now_s) {
+    corridor_gate_.reset();
+    waiting_for_corridor_clearance_ = false;
+    rear_look_active_ = false;
+    reverse_target_dist_ = choose_reverse_distance(now_s);
+    if (reverse_target_dist_ <= .05) {
+      // Do NOT consume reverse quota or latch has_last_reverse_hit_ when no
+      // reverse motion actually starts; otherwise future recoveries deadlock.
+      state_ = "WAITING_FOR_REPLAN";
+      physical_reason_ = "reverse_not_beneficial";
+      request_replan();
+      return;
+    }
     if (!reverse_progress_anchor_) reverse_progress_anchor_ = HistoryPose{x_, y_, yaw_, now_s};
     recovery_policy_.record_reverse_started(x_, y_, yaw_, now_s);
     if (forward_clearance_rejection_) {
@@ -442,21 +468,6 @@ class NavigationController : public rclcpp::Node {
       has_last_reverse_hit_ = true;
     }
     reverse_attempts_ = recovery_policy_.total_attempts();
-    corridor_gate_.reset();
-    waiting_for_corridor_clearance_ = false;
-    rear_look_active_ = false;
-    reverse_target_dist_ = choose_reverse_distance(now_s);
-    if (reverse_target_dist_ <= .05) {
-      if (forward_clearance_rejection_) {
-        last_reverse_hit_x_ = forward_clearance_rejection_->clearance.hit[0];
-        last_reverse_hit_y_ = forward_clearance_rejection_->clearance.hit[1];
-        has_last_reverse_hit_ = true;
-      }
-      state_ = "WAITING_FOR_REPLAN";
-      physical_reason_ = "reverse_not_beneficial";
-      request_replan();
-      return;
-    }
     reverse_active_ = true;
     reverse_replan_pending_ = false;
     reverse_start_x_ = x_;
@@ -1124,7 +1135,7 @@ class NavigationController : public rclcpp::Node {
     reason = stagnation_s >= kTune.stagnation_warn_s ? "stagnation_blocked_waiting_clearance" : safety_hold_reason_;
     const bool blockedish = is_obstruction_reason(physical_reason_) ||
                             is_obstruction_reason(last_blocked_reason_) ||
-                            (scene_snapshot_.valid() && !clear(x_, y_, yaw_, .01));
+                            (scene_snapshot_.valid() && !clear(x_, y_, yaw_, 0.));
     const bool same_failed_hit =
         has_last_reverse_hit_ && forward_clearance_rejection_ &&
         std::hypot(forward_clearance_rejection_->clearance.hit[0] - last_reverse_hit_x_,
@@ -1165,6 +1176,8 @@ class NavigationController : public rclcpp::Node {
       if (stagnation_s >= kAntiLockEscapeS && anti_lock_resets_ < 1) {
         ++anti_lock_resets_;
         recovery_policy_.reset();
+        has_last_reverse_hit_ = false;
+        waiting_for_corridor_clearance_ = false;
         state_ = "WAITING_FOR_REPLAN";
         reason = "anti_lock_recovery_reset";
         safety_hold_reason_.clear();
@@ -1197,7 +1210,7 @@ class NavigationController : public rclcpp::Node {
         double px = x_, py = y_;
         for (double t = 0; t <= horizon; t += kTune.arc_step_s) {
           const double backed_m = travelled + std::abs(vrev) * t;
-          if (!scene_snapshot_.clear_for_reverse(px, py, yaw_, backed_m, .01)) {
+          if (!scene_snapshot_.clear_for_reverse(px, py, yaw_, backed_m, 0.)) {
             safe = false;
             physical_reason_ = "reverse_rear_footprint_not_clear";
             break;
@@ -1440,13 +1453,17 @@ class NavigationController : public rclcpp::Node {
     const double heading = std::atan2(packet_->goal.y - y_, packet_->goal.x - x_);
     const double heading_err = wrap(heading - yaw_);
     const double cos_h = std::cos(heading_err);
-    double cap = std::min({vmax_, packet_->max_speed, admitted_speed_, final_approach_speed_});
+    double cap = std::min({vmax_, packet_->max_speed, final_approach_speed_});
+    if (admitted_speed_ > 0.) cap = std::min(cap, std::max(admitted_speed_, min_moving_speed_));
     double steer_err = heading_err;
     double v_target = 0.;
+    // Keep crisp progress (> 0.10 m/s outside 0.12 m, 0.06..0.10 m/s in the last 0.12 m)
+    // so the robot converges cleanly to <= 2.5 cm instead of creeping at 0.012 m/s.
+    const double fa_floor = (distance > 0.12) ? std::min(cap, min_moving_speed_) : std::min(cap, 0.06);
     if (cos_h >= 0.) {
-      v_target = cap * cos_h;
+      v_target = std::max(fa_floor, cap * cos_h);
     } else {
-      v_target = -std::min(cap, .08) * (-cos_h);
+      v_target = -std::max(std::min(cap, 0.06), std::min(cap, .10) * (-cos_h));
       steer_err = wrap(heading + M_PI - yaw_);
     }
     const double min_fa_v = packet_->chassis_geometry[6] + .002;
@@ -1465,16 +1482,16 @@ class NavigationController : public rclcpp::Node {
     w = v * fa_kappa;
     const std::array<double, 4> meas_q = {q_[0], q_[1], q_[2], q_[3]};
     smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
-    smooth_4ws_.filter_translating(v, w, dt, meas_q, min_fa_v, wmax_);
+    smooth_4ws_.filter_translating(v, w, dt, meas_q, fa_floor, wmax_);
     double limited_w = 0.;
     bool safe = std::abs(v) >= packet_->chassis_geometry[6] && model_limited(v, w, limited_w);
     if (safe) {
       w = limited_w;
-      smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, min_fa_v);
+      smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, fa_floor);
       double px = x_, py = y_, a = yaw_;
       const double horizon = .4 + std::abs(v) / std::min(accel_, packet_->max_accel);
       for (double t = 0; t <= horizon; t += kTune.arc_step_s) {
-        if (!clear(px, py, a, .01)) { safe = false; break; }
+        if (!clear(px, py, a, 0.)) { safe = false; break; }
         a += w * kTune.arc_step_s;
         px += v * std::cos(a) * kTune.arc_step_s;
         py += v * std::sin(a) * kTune.arc_step_s;
@@ -1529,8 +1546,13 @@ class NavigationController : public rclcpp::Node {
                             std::string& reason) {
     arrival_since_ = 0.;
     double remaining = curve_->length - progress_s_;
-    double cap = std::min({vmax_, packet_->max_speed, admitted_speed_});
-    if (speed_safety_scale_enabled_) cap = std::max(min_moving_speed_, cap * steering_scale_);
+    // Prevent a single sharp-corner kinematic retime from dragging the whole
+    // cruise trajectory down to 0.015 m/s; keep cruise cap >= min_moving_speed_
+    // (0.10 m/s) while FourWsSmoothFilter + ForwardSafetyEvaluator enforce real
+    // steering-rate and collision safety dynamically.
+    const double cruise_floor = std::min(vmax_, min_moving_speed_);
+    double cap = std::min(vmax_, std::max(std::min(packet_->max_speed, admitted_speed_), cruise_floor));
+    if (speed_safety_scale_enabled_) cap = std::max(cruise_floor, cap * steering_scale_);
     try {
       auto bridge = health_.at("bridge");
       if (bridge.contains("pose_prediction") && bridge["pose_prediction"].value("source_age_s", 0.) > 1.5)
@@ -1571,16 +1593,34 @@ class NavigationController : public rclcpp::Node {
     }
 
     const double min_start_v = packet_->chassis_geometry[6] + .002;
-    const double v_hi = std::max(v_ + accel_ * dt, min_start_v);
+    const double min_cruise_v = (distance > final_approach_radius_)
+                                    ? std::min(cap, min_moving_speed_)
+                                    : min_start_v;
+    const double v_hi = std::max(v_ + accel_ * dt, min_cruise_v);
     const double v_lo = std::max(0., v_ - accel_ * kTune.decel_ramp_factor * dt);
     v = std::clamp(command.v, std::min(command.v, v_lo), v_hi);
     if (v < v_lo && command.v < v_) v = std::max(command.v, v_lo);
+    if (distance > final_approach_radius_ && command.v >= min_start_v && v < min_cruise_v) {
+      v = min_cruise_v;
+    }
     w = (command.v > 0.015) ? v * (command.w / command.v) : 0.0;
     // Universal 4WS curvature LPF + curvature-rate clamp seeded from real physical
     // wheel angles (q_): guarantees smooth continuous steering across all routes.
     const std::array<double, 4> meas_q = {q_[0], q_[1], q_[2], q_[3]};
     smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
-    smooth_4ws_.filter_translating(v, w, dt, meas_q, min_start_v, wmax_);
+    smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
+    cbf_active_ = false;
+    if (cbf_enabled_ && scene_snapshot_.valid() && v > 1e-4) {
+      const auto cbf_res = cbf_filter_.filter(scene_snapshot_, x_, y_, yaw_, v, w, wmax_);
+      if (cbf_res.active) {
+        // Keep at least min_cruise_v so ForwardSafetyEvaluator always makes the
+        // hard collision verdict (producing first_rejection / has_blocked_hit if
+        // truly blocked, or gliding through if safe) without silent v=0 livelock.
+        v = std::max(cbf_res.v, std::min(v, min_cruise_v));
+        w = cbf_res.w;
+        cbf_active_ = true;
+      }
+    }
     w = std::clamp(w, w_ - kTune.w_slew_rate_radps2 * dt, w_ + kTune.w_slew_rate_radps2 * dt);
 
     std::optional<ForwardClearanceRejection> first_rejection;
@@ -1619,7 +1659,7 @@ class NavigationController : public rclcpp::Node {
       // Universal anti-scrub steering pre-alignment gate: tapers |v| while
       // preserving exact curvature (w/v) whenever any wheel lags target > 14..22 deg.
       const bool steering_prealigning =
-          smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, min_start_v);
+          smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, min_cruise_v);
       w = navigation::limit(w, wmax_);
       smooth_4ws_.sync_actual(v, w);
       if (steering_prealigning) low_speed_since_ = 0.;
@@ -1752,7 +1792,7 @@ class NavigationController : public rclcpp::Node {
         {"manual_override", manual_}, {"speed_mps", v}, {"cmd_linear_x", v}, {"cmd_linear_y", 0.},
         {"cmd_angular_z", w}, {"travelled_m", travel_}, {"distance_source", "stamped_odom_twist_integral"},
         {"control_last_ms", cost}, {"control_max_ms", max_cost_}, {"trajectory_id", revision_},
-        {"execution_time_s", execution_time_}, {"progress_s", progress_s_}, {"cbf_enabled", false},
+        {"execution_time_s", execution_time_}, {"progress_s", progress_s_}, {"cbf_enabled", cbf_enabled_},
         {"motion_mode", (state_ == "ALIGN" || state_ == "ROTATING") ? "pivot"
                                                                     : (state_ == "FINAL_APPROACH" ? "final_approach" : "translate")},
         {"speed_limit_sources", speed_limit_sources}, {"safety_state", safety_state},
@@ -1901,7 +1941,7 @@ class NavigationController : public rclcpp::Node {
           v = w = 0.;
           reason = "replan_timeout";
           request_replan();
-        } else if (state_ == "SAFETY_HOLD" && !waiting_for_corridor_clearance_) {
+        } else if (state_ == "SAFETY_HOLD") {
           handle_safety_hold(ready, stagnation_s, began, v, w, reason);
         } else if (state_ == "REVERSING" && scene_fresh_for_reverse) {
           // Keep reverse recovery running cleanly even while trajectory_monitor marks states[0] invalid
@@ -2009,9 +2049,11 @@ class NavigationController : public rclcpp::Node {
           const bool near_goal = !at_goal && distance <= final_approach_radius_;
           const double approach_heading = std::atan2(packet_->goal.y - y_, packet_->goal.x - x_);
           const double approach_err = wrap(approach_heading - yaw_);
+          const double close_cos_gate = (state_ == "FINAL_APPROACH") ? 0.25 : 0.45;
           const bool approach_pivot =
               near_goal && can_pivot &&
-              (distance > .20 ? std::abs(approach_err) > kTune.cruise_pivot_yaw_rad : std::abs(std::cos(approach_err)) < .5);
+              (distance > .20 ? std::abs(approach_err) > kTune.cruise_pivot_yaw_rad
+                              : std::abs(std::cos(approach_err)) < close_cos_gate);
           const double goal_yaw_gate = (state_ == "VERIFYING_ARRIVAL")
                                            ? (final_yaw_tolerance_ + kTune.arrival_yaw_hysteresis_rad)
                                            : final_yaw_tolerance_;
@@ -2151,6 +2193,9 @@ class NavigationController : public rclcpp::Node {
       if (along >= kTune.reverse_budget_reset_forward_m) {
         reverse_progress_anchor_.reset();
         reverse_attempts_ = recovery_policy_.recent_attempts(began);
+        anti_lock_resets_ = 0;
+        rear_look_attempts_ = 0;
+        has_last_reverse_hit_ = false;
       }
     }
     if (state_ != "MOVING") low_speed_since_ = 0.;
@@ -2169,6 +2214,7 @@ class NavigationController : public rclcpp::Node {
       speed_limit_sources += r;
     };
     if (speed_safety_scale_enabled_ && steering_scale_ < .999) add_limit("steering_scale");
+    if (cbf_active_) add_limit("cbf");
     if (safety_reductions > 0) add_limit("collision_reduction");
     if (admitted_speed_ > 0. && admitted_speed_ < vmax_ - .001) add_limit("admitted_speed");
     if (state_ == "FINAL_APPROACH") add_limit("final_approach");
@@ -2213,6 +2259,9 @@ class NavigationController : public rclcpp::Node {
   navigation::CorridorClearanceGate corridor_gate_;
   navigation::ObstructionRecoveryPolicy recovery_policy_;
   navigation::FourWsSmoothFilter smooth_4ws_;
+  navigation::PlanarCbfFilter cbf_filter_;
+  bool cbf_enabled_ = true;
+  bool cbf_active_ = false;
   std::shared_ptr<navigation::Curve> curve_;
   Packet::ConstSharedPtr packet_;
   Json health_, packet_rejection_ = Json::object();

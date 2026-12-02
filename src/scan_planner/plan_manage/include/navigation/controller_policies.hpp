@@ -151,8 +151,120 @@ class SceneSnapshot {
 
   bool valid() const { return valid_; }
   double footprint_radius() const { return rho_; }
+  double environment_margin() const { return env_margin_; }
   bool has_observed_free() const { return !obs_cells_.empty(); }
   size_t obstacle_count() const { return points_.size(); }
+
+  struct NearbyObstacle {
+    double bx = 0.0;        // obstacle x in robot body frame
+    double by = 0.0;        // obstacle y in robot body frame
+    double cx = 0.0;        // closest hull point x in robot body frame
+    double cy = 0.0;        // closest hull point y in robot body frame
+    double clearance = 0.0; // signed distance from hull edge (>0 outside, <=0 inside)
+    double nx = 0.0;        // unit outward normal in body frame (hull -> obstacle)
+    double ny = 0.0;
+  };
+
+  // Allocation-light O(local_cells) query returning at most 1 closest obstacle
+  // per 30-deg angular sector within influence_dist_m of the robot hull.
+  std::vector<NearbyObstacle> nearest_obstacles(double x, double y, double yaw,
+                                                double influence_dist_m) const {
+    std::vector<NearbyObstacle> out;
+    if (!valid_ || hull_.size() < 3 || grid_w_ <= 0 || grid_h_ <= 0) return out;
+    constexpr int kSectors = 12;
+    std::array<bool, kSectors> has_sec{};
+    std::array<NearbyObstacle, kSectors> best_sec{};
+    const double c = std::cos(yaw);
+    const double s = std::sin(yaw);
+    const double range = rho_ + env_margin_ + influence_dist_m;
+    const double range_sq = range * range;
+    const int gx0 = std::max(0, static_cast<int>(std::floor((x - range - grid_ox_) / kCellSize)));
+    const int gx1 = std::min(grid_w_ - 1, static_cast<int>(std::floor((x + range - grid_ox_) / kCellSize)));
+    const int gy0 = std::max(0, static_cast<int>(std::floor((y - range - grid_oy_) / kCellSize)));
+    const int gy1 = std::min(grid_h_ - 1, static_cast<int>(std::floor((y + range - grid_oy_) / kCellSize)));
+    const size_t n_edges = hull_.size();
+    for (int gy = gy0; gy <= gy1; ++gy) {
+      const size_t row_base = static_cast<size_t>(gy) * grid_w_;
+      for (int gx = gx0; gx <= gx1; ++gx) {
+        const size_t cell_idx = row_base + gx;
+        const uint32_t begin = cell_offsets_[cell_idx];
+        const uint32_t end = cell_offsets_[cell_idx + 1];
+        for (uint32_t k = begin; k < end; ++k) {
+          const auto& p = points_[k];
+          const double dx = p[0] - x;
+          const double dy = p[1] - y;
+          if (dx * dx + dy * dy > range_sq) continue;
+          const double bx = c * dx + s * dy;
+          const double by = -s * dx + c * dy;
+          // Signed distance from CCW convex polygon hull_ to (bx, by).
+          double max_signed = -1e18;
+          double min_dist_sq = 1e18;
+          double best_qx = 0.0, best_qy = 0.0;
+          double inside_nx = 1.0, inside_ny = 0.0;
+          for (size_t i = 0; i < n_edges; ++i) {
+            const auto& a = hull_[i];
+            const auto& b = hull_[(i + 1) % n_edges];
+            const double ex = b[0] - a[0];
+            const double ey = b[1] - a[1];
+            const double len_sq = ex * ex + ey * ey;
+            if (len_sq < 1e-12) continue;
+            const double inv_len = 1.0 / std::sqrt(len_sq);
+            // Outward normal for CCW polygon is (ey, -ex) / |e|.
+            const double enx = ey * inv_len;
+            const double eny = -ex * inv_len;
+            const double sd = (bx - a[0]) * enx + (by - a[1]) * eny;
+            if (sd > max_signed) {
+              max_signed = sd;
+              inside_nx = enx;
+              inside_ny = eny;
+            }
+            const double t = std::clamp(((bx - a[0]) * ex + (by - a[1]) * ey) / len_sq, 0.0, 1.0);
+            const double qx = a[0] + t * ex;
+            const double qy = a[1] + t * ey;
+            const double dsq = (bx - qx) * (bx - qx) + (by - qy) * (by - qy);
+            if (dsq < min_dist_sq) {
+              min_dist_sq = dsq;
+              best_qx = qx;
+              best_qy = qy;
+            }
+          }
+          NearbyObstacle obs;
+          obs.bx = bx;
+          obs.by = by;
+          obs.cx = best_qx;
+          obs.cy = best_qy;
+          if (max_signed <= 0.0) {
+            obs.clearance = max_signed;
+            obs.nx = inside_nx;
+            obs.ny = inside_ny;
+          } else {
+            const double dist = std::sqrt(min_dist_sq);
+            if (dist > env_margin_ + influence_dist_m) continue;
+            obs.clearance = dist;
+            if (dist > 1e-6) {
+              obs.nx = (bx - best_qx) / dist;
+              obs.ny = (by - best_qy) / dist;
+            } else {
+              obs.nx = inside_nx;
+              obs.ny = inside_ny;
+            }
+          }
+          double ang = std::atan2(by, bx);
+          if (ang < 0.0) ang += 2.0 * M_PI;
+          const int sec = std::clamp(static_cast<int>(ang / (2.0 * M_PI / kSectors)), 0, kSectors - 1);
+          if (!has_sec[sec] || obs.clearance < best_sec[sec].clearance) {
+            has_sec[sec] = true;
+            best_sec[sec] = obs;
+          }
+        }
+      }
+    }
+    out.reserve(kSectors);
+    for (int i = 0; i < kSectors; ++i) {
+      if (has_sec[i]) out.push_back(best_sec[i]);
+    }
+    return out;
+  }
 
   bool is_observed_free(double x, double y) const {
     if (obs_cells_.empty()) return false;
@@ -889,6 +1001,98 @@ class FourWsSmoothFilter {
  private:
   double kappa_ = 0.0;
   bool initialized_ = false;
+};
+
+struct PlanarCbfConfig {
+  double influence_dist_m = 0.45;   // Only obstacles within env_margin + 0.45 m engage CBF
+  double extra_safe_m = 0.0;        // Share exact env_margin SSOT with planner & ForwardSafetyEvaluator
+  double gamma = 1.6;               // Class-K decay rate: h_dot + gamma * h >= 0
+  double weight_v = 1.0;            // QP weight on (v - v_ref)^2
+  double weight_w = 0.65;           // QP weight on (w - w_ref)^2 (slightly prefers gentle steer)
+  int iterations = 12;              // Weighted alternating half-space projections
+};
+
+struct PlanarCbfResult {
+  double v = 0.0;
+  double w = 0.0;
+  bool active = false;
+  double min_clearance_m = 1e9;
+};
+
+// 50 Hz 2D rigid-body Control Barrier Function (CBF) safety filter for (v, w).
+// Smoothly decelerates and deflects steering away from nearby obstacles using
+// the exact polygon closest-point Jacobian, without external QP dependencies.
+class PlanarCbfFilter {
+ public:
+  PlanarCbfConfig cfg;
+
+  PlanarCbfResult filter(const SceneSnapshot& scene, double x, double y, double yaw,
+                         double v_ref, double w_ref, double wmax) const {
+    PlanarCbfResult res{v_ref, w_ref, false, 1e9};
+    if (!scene.valid() || v_ref <= 1e-4) return res;
+    const auto nearby = scene.nearest_obstacles(x, y, yaw, cfg.influence_dist_m);
+    if (nearby.empty()) return res;
+
+    const double d_safe = scene.environment_margin() + cfg.extra_safe_m;
+    struct Halfspace {
+      double av;
+      double aw;
+      double rhs;
+    };
+    std::vector<Halfspace> constraints;
+    constraints.reserve(nearby.size());
+    bool any_violated = false;
+    for (const auto& obs : nearby) {
+      res.min_clearance_m = std::min(res.min_clearance_m, obs.clearance);
+      // Closest hull point (cx, cy) has body velocity (v - w*cy, w*cx).
+      // Closing rate toward obstacle along outward normal (nx, ny):
+      //   -h_dot = nx * v + (cx * ny - cy * nx) * w <= gamma * (clearance - d_safe).
+      const double av = obs.nx;
+      const double aw = obs.cx * obs.ny - obs.cy * obs.nx;
+      // Ignore obstacles strictly behind that moving forward pulls away from unless
+      // rotational swing is closing in.
+      if (av <= 1e-4 && std::abs(aw) <= 1e-4) continue;
+      const double h = obs.clearance - d_safe;
+      const double rhs = cfg.gamma * h;
+      if (av * v_ref + aw * w_ref > rhs + 1e-6) {
+        any_violated = true;
+      }
+      constraints.push_back({av, aw, rhs});
+    }
+    if (!any_violated) return res;
+
+    // Weighted projection onto intersection of CBF halfspaces + box [0, v_ref] x [-wmax, wmax].
+    // In weighted metric W = diag(wv, ww), projection of (v, w) onto av*v + aw*w <= rhs is:
+    //   delta = (av*v + aw*w - rhs) / (av^2/wv + aw^2/ww)
+    //   v -= delta * av / wv,  w -= delta * aw / ww.
+    const double inv_wv = 1.0 / std::max(1e-6, cfg.weight_v);
+    const double inv_ww = 1.0 / std::max(1e-6, cfg.weight_w);
+    double v = v_ref;
+    double w = std::clamp(w_ref, -wmax, wmax);
+    for (int iter = 0; iter < cfg.iterations; ++iter) {
+      bool changed = false;
+      for (const auto& c : constraints) {
+        const double viol = c.av * v + c.aw * w - c.rhs;
+        if (viol > 1e-6) {
+          const double denom = c.av * c.av * inv_wv + c.aw * c.aw * inv_ww;
+          if (denom > 1e-9) {
+            const double step = viol / denom;
+            v -= step * c.av * inv_wv;
+            w -= step * c.aw * inv_ww;
+            changed = true;
+          }
+        }
+      }
+      // Never accelerate above v_ref or reverse via forward CBF; respect yaw-rate cap.
+      v = std::clamp(v, 0.0, v_ref);
+      w = std::clamp(w, -wmax, wmax);
+      if (!changed) break;
+    }
+    res.v = v;
+    res.w = w;
+    res.active = (std::abs(v - v_ref) > 1e-4 || std::abs(w - w_ref) > 1e-4);
+    return res;
+  }
 };
 
 }  // namespace navigation

@@ -1019,6 +1019,16 @@ bool SCANPlannerManager::validateLocalPathWithControllerModel() const
   std::vector<std::array<double, 2>> obstacles;
   for (const auto &p : grid_map_->getLiveObstaclePoints())
     obstacles.push_back({p.x(), p.y()});
+  if (grid_map_->hasGlobalGrid()) {
+    const auto &global_cloud = grid_map_->getGlobalOccupancyCloud();
+    const double pad = 0.5;
+    for (const auto &pt : global_cloud.points) {
+      if (pt.x >= lo.x() - pad && pt.x <= hi.x() + pad &&
+          pt.y >= lo.y() - pad && pt.y <= hi.y() + pad) {
+        obstacles.push_back({static_cast<double>(pt.x), static_cast<double>(pt.y)});
+      }
+    }
+  }
   navigation::SceneSnapshot scene;
   scene.build(hull, bounds, {local_data_.start_pos_.x(), local_data_.start_pos_.y()},
               100.0, grid_map_->getFootprintRadius(), obstacles, false, 0.10, {});

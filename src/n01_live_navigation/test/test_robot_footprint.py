@@ -23,6 +23,21 @@ def test_urdf_sweep_contains_random_steering_and_spin_at_tilted_leg_pose():
         points=np.concatenate([p for _,p in m.polygons(j)])
         assert polygon_hits(points,hull,0).all()
 
+def test_bounded_steering_hull_is_tighter_and_contains_all_bounded_poses():
+    from scipy.spatial import ConvexHull
+    m=RobotProjection(XML);j=dict(leg_pitch=.35,fl_ankle_yaw=.0,wheel_fl=.0)
+    full_hull=steering_hull(m,j,max_steer_rad=math.pi)
+    tight_hull=steering_hull(m,j,max_steer_rad=math.pi/4)
+    # Exact 3D wheel spin eliminates the old 3D-diagonal horizontal pancake (~0.32 m -> ~0.27 m),
+    # and bounded ±45 deg sweep has strictly smaller 2D area than full 360 deg sweep.
+    assert float(tight_hull[:,1].max()) < 0.28
+    assert ConvexHull(tight_hull).volume < ConvexHull(full_hull).volume
+    rng=np.random.default_rng(17)
+    for _ in range(90):
+        j.update(fl_ankle_yaw=float(rng.uniform(-math.pi/4,math.pi/4)),wheel_fl=float(rng.uniform(-8,8)))
+        points=np.concatenate([p for _,p in m.polygons(j)])
+        assert polygon_hits(points,tight_hull,0).all()
+
 def test_exact_two_cm_rounded_margin_and_no_double_inflation():
     assert polygon_hits([[0,.169]],BOX).all()
     assert not polygon_hits([[0,.171]],BOX).any()

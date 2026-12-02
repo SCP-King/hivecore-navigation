@@ -2872,7 +2872,7 @@ async def start_navigation_motion() -> None:
         STATE.motion_feedback = MotionFeedback()
         STATE.motion_feedback.last_rx = time.monotonic()
         STATE.motion_result = '执行已请求，等待执行器反馈'
-    cbf_enabled = False
+    cbf_enabled = True
     try: WORKER.set_navigation_pause(False)
     except RuntimeError: pass
     TASK_STATE.cancel=False;TASK_STATE.pause=False;TASK_STATE.feedback={}

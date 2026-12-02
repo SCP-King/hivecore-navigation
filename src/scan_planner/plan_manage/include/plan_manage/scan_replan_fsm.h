@@ -141,6 +141,10 @@ namespace scan_planner
     bool getLocalTarget();
     bool globalRouteBlocked();
     bool force_global_refresh_{false};
+    bool detour_active_{false};
+    Eigen::Vector2d detour_hit_xy_{Eigen::Vector2d::Zero()};
+    double detour_side_{1.0};
+    double detour_started_s_{0.0};
     std::string global_phase_,global_reason_,local_phase_,local_reason_;
     double planning_phase_since_{0.};
     int local_attempts_{0},global_replans_{0};

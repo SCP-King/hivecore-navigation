@@ -21,10 +21,12 @@
     # Stop a MOVING command that is only creeping while commanding a large
     # yaw rate; request a fresh trajectory instead of scrubbing the wheels.
     low_speed_scrub_guard_s: 1.0
-    min_moving_speed_mps: 0.05
+    min_moving_speed_mps: 0.10
     final_approach_radius_m: 0.50
-    final_approach_stop_m: 0.05
-    final_approach_speed_mps: 0.12
+    final_approach_stop_m: 0.025
+    final_approach_speed_mps: 0.14
+    arrival_enter_radius_m: 0.03
+    arrival_exit_radius_m: 0.055
     watchdog.feedback_timeout_s: 5.0
     watchdog.replan_timeout_s: 5.0
     watchdog.steering_timeout_s: 4.0
@@ -46,11 +48,11 @@
                                0.7853981633974483, -1.3089969389957472,
                                0.7853981633974483, -1.3089969389957472]
     # Shared XY margin applied once by planning, admission and execution.
-    environment_margin: 0.06
+    environment_margin: 0.03
     execution_preview_m: 1.0
     enabled: false
     dry_run: false
-    cbf_enabled: false
+    cbf_enabled: true
     require_final_yaw: false
     follow_goal_updates: false
     # Internal environment/recovery settings; not new contractual thresholds.
