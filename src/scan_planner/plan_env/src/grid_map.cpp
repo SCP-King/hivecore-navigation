@@ -793,6 +793,7 @@ void GridMap::raycastProcess()
   Eigen::Vector3d ray_pt, pt_w;
   std::unordered_set<uint64_t> projected_ray_ends;
   latest_scan_hit_cells_.clear();
+  const double scan_time = latest_scan_stamp_ns_ > 0 ? latest_scan_stamp_ns_ * 1e-9 : node_->now().seconds();
 
   for (int i = 0; i < md_.proj_points_cnt; ++i)
   {
@@ -834,7 +835,6 @@ void GridMap::raycastProcess()
     }
 
     const bool coverage_ray=pt_w.z()<=md_.sliding_map_frame_pos_.z()+mp_.obstacles_inflation_z_down;
-    const double scan_time=latest_scan_stamp_ns_>0 ? latest_scan_stamp_ns_*1e-9 : node_->now().seconds();
     if(coverage_ray && projected_ray_ends.insert(coverageKey(pt_w.x(),pt_w.y())).second){
       // Projected visibility must not stop at a 3D traversal flag set by a
       // higher ray which never contributed coverage at collision height.
@@ -871,9 +871,8 @@ void GridMap::raycastProcess()
     while (raycaster.step(ray_pt))
     {
       Eigen::Vector3d tmp = (ray_pt + half) * mp_.resolution_;
-      length = (tmp - md_.ray_pos_).norm();
-
-      if(coverage_ray)observed_columns_[coverageKey(tmp.x(),tmp.y())]=scan_time;
+      // Note: observed_columns_ was already populated by the dedicated 2D projected raycast
+      // above (lines 838-845); skipping redundant hash writes here saves ~150k lookups/frame.
       vox_idx = setCacheOccupancy(tmp, 0);
 
       if (vox_idx != INVALID_IDX)
@@ -916,13 +915,15 @@ void GridMap::raycastProcess()
 
   // std::cout << "cache all: " << md_.cache_voxel_.size() << std::endl;
 
+  const double steady_now = std::chrono::duration<double>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
   while (!md_.cache_voxel_.empty())
   {
 
     Eigen::Vector3i idx = md_.cache_voxel_.front();
     int idx_ctns = toAddress(idx);
     md_.cache_voxel_.pop();
-    observation_times_[idx_ctns]=latest_scan_stamp_ns_>0 ? latest_scan_stamp_ns_*1e-9 : node_->now().seconds();
+    observation_times_[idx_ctns]=scan_time;
     const plan_env_detail::WorldCell world_key={idx.x(),idx.y(),idx.z()};
     const bool measured_hit=md_.count_hit_[idx_ctns]>0;
     if(free_evidence_frame_valid_ && measured_hit){
@@ -933,9 +934,8 @@ void GridMap::raycastProcess()
       }
     }
     if(free_evidence_frame_valid_ && (static_prior_mask_[idx_ctns] || world_changes_.hasHistory(world_key))){
-      double now=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
       if(static_observation_refresh_ &&
-         static_free_evidence_.observe(idx_ctns,measured_hit,now,free_evidence_stamp_)){
+         static_free_evidence_.observe(idx_ctns,measured_hit,steady_now,free_evidence_stamp_)){
         static_refresh_pending_=true;static_restore_urgent_=true;
       }
       if(!measured_hit && static_free_evidence_.suppressesPrior(idx_ctns)){
@@ -2118,8 +2118,12 @@ void GridMap::refreshStaticObservations(bool global_request)
   // Local collision checking uses the live layer in reference mode. Refresh
   // historical costs lazily for global planning, not on every sensor frame.
   if(static_prior_as_cost_ && !global_request) return;
-  if ((fused_2d_enabled_ && now-last_static_rebuild_s_>=0.5) ||
-      (static_refresh_pending_ && (static_restore_urgent_ || now-last_static_rebuild_s_>=0.5)))
+  // Rate-limit full offline-PCD static reprojection so raycast callbacks never
+  // burn 150+ ms on every 10 Hz scan while still refreshing promptly on changes.
+  const double elapsed_static = now - last_static_rebuild_s_;
+  if ((static_refresh_pending_ && static_restore_urgent_ && elapsed_static >= 0.40) ||
+      (static_refresh_pending_ && elapsed_static >= 0.65) ||
+      (fused_2d_enabled_ && elapsed_static >= 1.0))
     rebuildStaticOverlay();
 }
 

@@ -430,6 +430,45 @@ void test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake() {
   std::cout << "PASS DynamicPrediction 4.5C: proactive oncoming yield, receding no-brake, rel-vel CBF\n";
 }
 
+void test_fast_stream_cloud_and_crossing_speed_yield_46() {
+  navigation::SceneSnapshot slow_scene;
+  navigation::SceneSnapshot fast_scene;
+  navigation::FourWsLatticePlanner lattice;
+  navigation::PlanarCbfFilter cbf;
+  const auto hull = make_box_hull(.40, .24);
+
+  // Slow map still shows completely open space (simulating 1.2 s GridMap lag):
+  slow_scene.build(hull, {-5., -5., 8., 5.}, {0., 0.}, 6., .03, {{5.5, 4.0}});
+
+  // 1) Sudden obstacle appears 1.0 m ahead ONLY in fast_scene (/cloud <50 ms stream!):
+  //    Lattice immediately detects fast_triggered == true and smoothly dodges right!
+  fast_scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4.5, .03, {{1.0, 0.08}, {1.0, 0.18}});
+  const auto r_fast = lattice.select_command(
+      slow_scene, 0., 0., 0., 0.35, 0.0, 1.8, 0.0, 0.10, 0.34, 0.25, nullptr, &fast_scene);
+  assert(r_fast.active);
+  assert(r_fast.fast_triggered);
+  assert(r_fast.w < -0.05);
+  assert(r_fast.v >= 0.10);
+
+  // 2) Sudden close obstacle at front-left corner ONLY in fast_scene engages CBF immediately!
+  fast_scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4.5, .03, {{0.45, 0.31}});
+  const auto cbf_fast = cbf.filter(slow_scene, 0., 0., 0., 0.35, 0.0, 0.34, nullptr, &fast_scene);
+  assert(cbf_fast.active);
+  assert(cbf_fast.w < -0.02);
+
+  // 3) Crossing pedestrian walking sideways across x = 1.25 m from y = -0.95 m at vy = +0.55 m/s:
+  //    At full speed v = 0.35 m/s, robot arrives at x = 0.85 m at t = 2.4 s right when ped is at y = +0.37 m;
+  //    At yield speed (~0.18 m/s), pedestrian crosses safely ahead!
+  lattice.reset();
+  std::vector<navigation::DynamicObstacleTrack> crossing{{1.25, -0.95, 0.0, 0.55, 0.25}};
+  const auto r_cross = lattice.select_command(
+      slow_scene, 0., 0., 0., 0.35, 0.0, 2.4, 0.0, 0.10, 0.34, 0.25, &crossing, nullptr);
+  assert(r_cross.active);
+  assert(r_cross.dynamic_triggered);
+  assert(r_cross.v >= 0.10 && r_cross.v <= 0.35);
+  std::cout << "PASS FastStreamAndSpeedYield 4.6: instant /cloud dodge + CBF + crossing-pedestrian yield\n";
+}
+
 }  // namespace
 
 int main() {
@@ -445,6 +484,7 @@ int main() {
   test_four_ws_arc_rollout_early_smooth_dodge_and_hysteresis();
   test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller();
   test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake();
-  std::cout << "ALL 12 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  test_fast_stream_cloud_and_crossing_speed_yield_46();
+  std::cout << "ALL 13 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }

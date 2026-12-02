@@ -10,6 +10,7 @@
 #include <nav_msgs/msg/path.hpp>
 #include <csignal>
 #include <sensor_msgs/msg/joint_state.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/u_int8.hpp>
@@ -279,6 +280,69 @@ class NavigationController : public rclcpp::Node {
             dynamic_tracks_rx_ = steady();
           } catch (...) {
           }
+        });
+    // Phase 4.6 Dual-Stream Fast Reactive Front-End (<50 ms latency, 0.35 s fast-decay TTL):
+    // Directly subscribes to de-skewed map-frame /cloud, crops to 3.2 m around the robot
+    // above the fitted ground plane with ego-body self-filtering, and builds a lightweight
+    // near-field SceneSnapshot (<0.2 ms) so sudden close obstacles never wait 1.2 s for GridMap.
+    fast_cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+        "/cloud", rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr m) {
+          if (!m || !have_pose_ || !packet_ || !scene_snapshot_.valid()) return;
+          const std::string& fid = m->header.frame_id;
+          if (fid != "map" && fid != "/map") return;
+          if (m->point_step < 12 || m->data.empty() || packet_->ground_plane.size() < 3) return;
+          int ox = -1, oy = -1, oz = -1;
+          for (const auto& f : m->fields) {
+            if (f.datatype != sensor_msgs::msg::PointField::FLOAT32) continue;
+            if (f.name == "x") ox = static_cast<int>(f.offset);
+            else if (f.name == "y") oy = static_cast<int>(f.offset);
+            else if (f.name == "z") oz = static_cast<int>(f.offset);
+          }
+          if (ox < 0 || oy < 0 || oz < 0) return;
+          const size_t step = m->point_step;
+          const size_t n_pts = m->data.size() / step;
+          const double gx = packet_->ground_plane[0];
+          const double gy = packet_->ground_plane[1];
+          const double gz = packet_->ground_plane[2];
+          const double c = std::cos(yaw_), s = std::sin(yaw_);
+          const auto& hull = scene_snapshot_.hull();
+          constexpr double kFastRangeSq = 3.2 * 3.2;
+          constexpr double kSelfMargin = 0.06;
+          constexpr double kCell = 0.05;
+          std::vector<std::array<double, 2>> pts;
+          pts.reserve(512);
+          std::unordered_set<uint64_t> seen;
+          seen.reserve(512);
+          const uint8_t* raw = m->data.data();
+          for (size_t i = 0; i < n_pts; ++i) {
+            float fx = 0.f, fy = 0.f, fz = 0.f;
+            const uint8_t* ptr = raw + i * step;
+            std::memcpy(&fx, ptr + ox, sizeof(float));
+            std::memcpy(&fy, ptr + oy, sizeof(float));
+            std::memcpy(&fz, ptr + oz, sizeof(float));
+            if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz)) continue;
+            const double dx = static_cast<double>(fx) - x_;
+            const double dy = static_cast<double>(fy) - y_;
+            if (dx * dx + dy * dy > kFastRangeSq) continue;
+            // Extra +3 cm ground cushion on raw cloud prevents floor ripple false alarms.
+            const double z_cut = gx * fx + gy * fy + gz + 0.03;
+            if (fz <= z_cut || fz > z_cut + 1.10) continue;
+            // Ego-body self-filter matching GridMap live_ego_filter_margin_ (0.06 m).
+            const double bx = c * dx + s * dy;
+            const double by = -s * dx + c * dy;
+            if (navigation::hits(bx, by, hull, kSelfMargin)) continue;
+            const int32_t ix = static_cast<int32_t>(std::floor(fx / kCell));
+            const int32_t iy = static_cast<int32_t>(std::floor(fy / kCell));
+            const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(ix)) << 32) |
+                                 static_cast<uint32_t>(iy);
+            if (!seen.insert(key).second) continue;
+            pts.push_back({static_cast<double>(fx), static_cast<double>(fy)});
+            if (pts.size() >= 800) break;
+          }
+          const std::array<double, 4> bounds{x_ - 5.0, y_ - 5.0, x_ + 5.0, y_ + 5.0};
+          fast_scene_.build(hull, bounds, {x_, y_}, 4.5,
+                            scene_snapshot_.environment_margin(), pts, false, 0.10, {});
+          fast_scene_rx_ = steady();
         });
     own_gid_ = cmd_->get_gid();
     auto sensor = rclcpp::SensorDataQoS();
@@ -1565,14 +1629,20 @@ class NavigationController : public rclcpp::Node {
   bool evaluate_forward_arc_safety(double& v, double& w, double distance, int& safety_reductions,
                                    std::optional<ForwardClearanceRejection>& first_rejection) {
     const double decel = std::min(accel_, packet_->max_accel);
+    const bool use_fast = fast_scene_.valid() && (steady() - fast_scene_rx_ <= 0.35);
     for (int reduction = 0; reduction < kTune.arc_max_reductions; reduction++) {
       double limited_w = 0.;
       if (model_limited(v, w, limited_w)) {
         const double trial_w = limited_w;
         ClearanceFailure failure;
         double check_v = 0.;
-        if (safety_evaluator_.check_motion(scene_snapshot_, curve_.get(), progress_s_,
-                                           x_, y_, yaw_, v, trial_w, decel, &failure, &check_v)) {
+        const bool slow_ok = safety_evaluator_.check_motion(
+            scene_snapshot_, curve_.get(), progress_s_, x_, y_, yaw_, v, trial_w, decel, &failure, &check_v);
+        const bool fast_ok =
+            !use_fast ||
+            safety_evaluator_.check_motion(
+                fast_scene_, nullptr, 0., x_, y_, yaw_, v, trial_w, decel, &failure, &check_v);
+        if (slow_ok && fast_ok) {
           w = trial_w;
           return true;
         }
@@ -1660,11 +1730,15 @@ class NavigationController : public rclcpp::Node {
     smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
     arc_rollout_active_ = false;
     dynamic_yield_active_ = false;
+    fast_cloud_active_ = false;
+    speed_yield_active_ = false;
     const std::vector<navigation::DynamicObstacleTrack>* dyn_ptr =
         (!dynamic_tracks_.empty() && (now_s - dynamic_tracks_rx_ <= 0.8)) ? &dynamic_tracks_ : nullptr;
+    const navigation::SceneSnapshot* fast_ptr =
+        (fast_scene_.valid() && (now_s - fast_scene_rx_ <= 0.35)) ? &fast_scene_ : nullptr;
     if (scene_snapshot_.valid() && distance > final_approach_radius_ && v > 1e-4) {
-      // Phase B+C: score two-stage 4WS S-curves directly toward the live global A*
-      // guide polyline (1.8..2.3 m ahead) with time-predicted moving obstacles.
+      // Phase B+C+4.6: score two-stage 4WS S-curves directly toward the live global A*
+      // guide polyline with instant /cloud fast-stream + time-predicted moving tracks + speed-yield.
       const double guide_look = dyn_ptr ? 2.30 : 1.80;
       auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + guide_look));
       double gx = rollout_goal.x, gy = rollout_goal.y;
@@ -1690,17 +1764,19 @@ class NavigationController : public rclcpp::Node {
       }
       const auto ro = lattice_planner_.select_command(
           scene_snapshot_, x_, y_, yaw_, v, w, gx, gy,
-          min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr);
+          min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr, fast_ptr);
       if (ro.active) {
         v = ro.v;
         w = ro.w;
         arc_rollout_active_ = true;
         dynamic_yield_active_ = ro.dynamic_triggered;
+        fast_cloud_active_ = ro.fast_triggered;
+        speed_yield_active_ = ro.speed_yielded;
       }
     }
     cbf_active_ = false;
     if (cbf_enabled_ && scene_snapshot_.valid() && v > 1e-4) {
-      const auto cbf_res = cbf_filter_.filter(scene_snapshot_, x_, y_, yaw_, v, w, wmax_, dyn_ptr);
+      const auto cbf_res = cbf_filter_.filter(scene_snapshot_, x_, y_, yaw_, v, w, wmax_, dyn_ptr, fast_ptr);
       if (cbf_res.active) {
         // Keep at least min_cruise_v so ForwardSafetyEvaluator always makes the
         // hard collision verdict (producing first_rejection / has_blocked_hit if
@@ -2304,7 +2380,9 @@ class NavigationController : public rclcpp::Node {
     };
     if (speed_safety_scale_enabled_ && steering_scale_ < .999) add_limit("steering_scale");
     if (arc_rollout_active_) add_limit("lattice_4ws");
+    if (fast_cloud_active_) add_limit("fast_cloud");
     if (dynamic_yield_active_) add_limit("dynamic_yield");
+    if (speed_yield_active_) add_limit("speed_yield");
     if (cbf_active_) add_limit("cbf");
     if (safety_reductions > 0) add_limit("collision_reduction");
     if (admitted_speed_ > 0. && admitted_speed_ < vmax_ - .001) add_limit("admitted_speed");
@@ -2348,6 +2426,9 @@ class NavigationController : public rclcpp::Node {
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr dynamic_tracks_sub_;
   std::vector<navigation::DynamicObstacleTrack> dynamic_tracks_;
   double dynamic_tracks_rx_ = -100.0;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr fast_cloud_sub_;
+  navigation::SceneSnapshot fast_scene_;
+  double fast_scene_rx_ = -100.0;
   rclcpp::TimerBase::SharedPtr timer_;
   navigation::SceneSnapshot scene_snapshot_;
   navigation::PivotHysteresisPolicy pivot_policy_;
@@ -2361,6 +2442,8 @@ class NavigationController : public rclcpp::Node {
   bool cbf_active_ = false;
   bool arc_rollout_active_ = false;
   bool dynamic_yield_active_ = false;
+  bool fast_cloud_active_ = false;
+  bool speed_yield_active_ = false;
   std::shared_ptr<navigation::Curve> curve_;
   Packet::ConstSharedPtr packet_;
   Json health_, packet_rejection_ = Json::object();
