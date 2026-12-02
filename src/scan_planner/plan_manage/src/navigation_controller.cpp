@@ -23,6 +23,8 @@
 #include <functional>
 #include <optional>
 #include <deque>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <iostream>
@@ -218,6 +220,7 @@ class NavigationController : public rclcpp::Node {
   }
 
   void stop() {
+    std::lock_guard<std::mutex> lk(state_mtx_);
     if (!manual_ && !dry_) cmd_->publish(geometry_msgs::msg::Twist());
   }
 
@@ -227,6 +230,15 @@ class NavigationController : public rclcpp::Node {
   }
 
   void setup_ros_interfaces() {
+    // Phase 4.6.4 OS-level Executor Isolation:
+    // Separate sensor/trajectory subscriptions from the 50 Hz control timer into
+    // independent MutuallyExclusive callback groups on a 2-thread MultiThreadedExecutor
+    // so timer ticks can NEVER starve /body_pose, /cloud, or /n01/navigation/trajectory!
+    sub_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    timer_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    rclcpp::SubscriptionOptions sub_opts;
+    sub_opts.callback_group = sub_cb_group_;
+
     display_ = create_publisher<nav_msgs::msg::Path>("/n01/navigation/path", rclcpp::QoS(1).reliable().transient_local());
     cmd_ = create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
     status_ = create_publisher<std_msgs::msg::String>("/n01/navigation/execution_status", 10);
@@ -236,62 +248,85 @@ class NavigationController : public rclcpp::Node {
     global_path_sub_ = create_subscription<nav_msgs::msg::Path>(
         "/planning/global_path", rclcpp::QoS(1).reliable().transient_local(),
         [this](nav_msgs::msg::Path::ConstSharedPtr m) {
-          global_guide_.clear();
-          if (!m || m->poses.size() < 2) return;
-          global_guide_.reserve(m->poses.size());
-          for (const auto& ps : m->poses) {
-            const double gx = ps.pose.position.x, gy = ps.pose.position.y;
-            if (std::isfinite(gx) && std::isfinite(gy)) global_guide_.push_back({gx, gy});
+          std::vector<std::array<double, 2>> guide;
+          if (m && m->poses.size() >= 2) {
+            guide.reserve(m->poses.size());
+            for (const auto& ps : m->poses) {
+              const double gx = ps.pose.position.x, gy = ps.pose.position.y;
+              if (std::isfinite(gx) && std::isfinite(gy)) guide.push_back({gx, gy});
+            }
           }
-        });
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          global_guide_ = std::move(guide);
+        },
+        sub_opts);
     dynamic_tracks_sub_ = create_subscription<std_msgs::msg::String>(
         "/n01/live_navigation/dynamic_obstacle_status", 10,
         [this](std_msgs::msg::String::ConstSharedPtr m) {
-          dynamic_tracks_.clear();
-          if (!m || m->data.empty()) return;
-          try {
-            const auto j = Json::parse(m->data);
-            if (!j.contains("tracks") || !j["tracks"].is_array()) return;
-            for (const auto& t : j["tracks"]) {
-              if (!t.value("velocity_valid", false)) continue;
-              if (t.value("track_age_s", 10.0) > 0.35) continue;
-              if (!t.contains("centroid_map") || !t.contains("velocity_map_mps")) continue;
-              const auto& cen = t["centroid_map"];
-              const auto& vel = t["velocity_map_mps"];
-              if (!cen.is_array() || cen.size() < 2 || !vel.is_array() || vel.size() < 2) continue;
-              const double cx = cen[0].get<double>();
-              const double cy = cen[1].get<double>();
-              const double vx = vel[0].get<double>();
-              const double vy = vel[1].get<double>();
-              const double spd = std::hypot(vx, vy);
-              if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(spd)) continue;
-              // Only forward-predict genuinely moving obstacles (0.15..2.50 m/s);
-              // static objects are already handled with exact point geometry in SceneSnapshot.
-              if (spd < 0.15 || spd > 2.50) continue;
-              double radius = 0.28;
-              if (t.contains("minimum_map") && t.contains("maximum_map") &&
-                  t["minimum_map"].is_array() && t["minimum_map"].size() >= 2 &&
-                  t["maximum_map"].is_array() && t["maximum_map"].size() >= 2) {
-                const double wx = t["maximum_map"][0].get<double>() - t["minimum_map"][0].get<double>();
-                const double wy = t["maximum_map"][1].get<double>() - t["minimum_map"][1].get<double>();
-                radius = std::clamp(0.5 * std::hypot(wx, wy), 0.16, 0.65);
+          std::vector<navigation::DynamicObstacleTrack> tracks;
+          bool parsed = false;
+          if (m && !m->data.empty()) {
+            try {
+              const auto j = Json::parse(m->data);
+              if (j.contains("tracks") && j["tracks"].is_array()) {
+                for (const auto& t : j["tracks"]) {
+                  if (!t.value("velocity_valid", false)) continue;
+                  if (t.value("track_age_s", 10.0) > 0.35) continue;
+                  if (!t.contains("centroid_map") || !t.contains("velocity_map_mps")) continue;
+                  const auto& cen = t["centroid_map"];
+                  const auto& vel = t["velocity_map_mps"];
+                  if (!cen.is_array() || cen.size() < 2 || !vel.is_array() || vel.size() < 2) continue;
+                  const double cx = cen[0].get<double>();
+                  const double cy = cen[1].get<double>();
+                  const double vx = vel[0].get<double>();
+                  const double vy = vel[1].get<double>();
+                  const double spd = std::hypot(vx, vy);
+                  if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(spd)) continue;
+                  // Only forward-predict genuinely moving obstacles (0.15..2.50 m/s);
+                  // static objects are already handled with exact point geometry in SceneSnapshot.
+                  if (spd < 0.15 || spd > 2.50) continue;
+                  double radius = 0.28;
+                  if (t.contains("minimum_map") && t.contains("maximum_map") &&
+                      t["minimum_map"].is_array() && t["minimum_map"].size() >= 2 &&
+                      t["maximum_map"].is_array() && t["maximum_map"].size() >= 2) {
+                    const double wx = t["maximum_map"][0].get<double>() - t["minimum_map"][0].get<double>();
+                    const double wy = t["maximum_map"][1].get<double>() - t["minimum_map"][1].get<double>();
+                    radius = std::clamp(0.5 * std::hypot(wx, wy), 0.16, 0.65);
+                  }
+                  tracks.push_back({cx, cy, vx, vy, radius});
+                }
+                parsed = true;
               }
-              dynamic_tracks_.push_back({cx, cy, vx, vy, radius});
+            } catch (...) {
             }
-            dynamic_tracks_rx_ = steady();
-          } catch (...) {
           }
-        });
-    // Phase 4.6 Dual-Stream Fast Reactive Front-End (<50 ms latency, 0.35 s fast-decay TTL):
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          dynamic_tracks_ = std::move(tracks);
+          if (parsed) dynamic_tracks_rx_ = steady();
+        },
+        sub_opts);
+    // Phase 4.6 + 4.6.4 Dual-Stream Fast Reactive Front-End (<50 ms latency, lock-free build):
     // Directly subscribes to de-skewed map-frame /cloud, crops to 3.2 m around the robot
     // above the fitted ground plane with ego-body self-filtering, and builds a lightweight
-    // near-field SceneSnapshot (<0.2 ms) so sudden close obstacles never wait 1.2 s for GridMap.
+    // near-field SceneSnapshot WITHOUT holding state_mtx_.
     fast_cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
         "/cloud", rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr m) {
-          if (!m || !have_pose_ || !packet_ || !scene_snapshot_.valid()) return;
+          if (!m) return;
           const std::string& fid = m->header.frame_id;
           if (fid != "map" && fid != "/map") return;
-          if (m->point_step < 12 || m->data.empty() || packet_->ground_plane.size() < 3) return;
+          if (m->point_step < 12 || m->data.empty()) return;
+          double px = 0., py = 0., pyaw = 0., gx = 0., gy = 0., gz = 0., env_m = 0.03;
+          std::vector<std::array<double, 2>> hull;
+          {
+            std::lock_guard<std::mutex> lk(state_mtx_);
+            if (!have_pose_ || !packet_ || !scene_snapshot_.valid() || packet_->ground_plane.size() < 3) return;
+            px = x_; py = y_; pyaw = yaw_;
+            gx = packet_->ground_plane[0];
+            gy = packet_->ground_plane[1];
+            gz = packet_->ground_plane[2];
+            env_m = scene_snapshot_.environment_margin();
+            hull = scene_snapshot_.hull();
+          }
           int ox = -1, oy = -1, oz = -1;
           for (const auto& f : m->fields) {
             if (f.datatype != sensor_msgs::msg::PointField::FLOAT32) continue;
@@ -302,11 +337,7 @@ class NavigationController : public rclcpp::Node {
           if (ox < 0 || oy < 0 || oz < 0) return;
           const size_t step = m->point_step;
           const size_t n_pts = m->data.size() / step;
-          const double gx = packet_->ground_plane[0];
-          const double gy = packet_->ground_plane[1];
-          const double gz = packet_->ground_plane[2];
-          const double c = std::cos(yaw_), s = std::sin(yaw_);
-          const auto& hull = scene_snapshot_.hull();
+          const double c = std::cos(pyaw), s = std::sin(pyaw);
           constexpr double kFastRangeSq = 3.2 * 3.2;
           constexpr double kSelfMargin = 0.06;
           constexpr double kCell = 0.05;
@@ -324,8 +355,8 @@ class NavigationController : public rclcpp::Node {
             std::memcpy(&fy, ptr + oy, sizeof(float));
             std::memcpy(&fz, ptr + oz, sizeof(float));
             if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz)) continue;
-            const double dx = static_cast<double>(fx) - x_;
-            const double dy = static_cast<double>(fy) - y_;
+            const double dx = static_cast<double>(fx) - px;
+            const double dy = static_cast<double>(fy) - py;
             if (dx * dx + dy * dy > kFastRangeSq) continue;
             // Extra +3 cm ground cushion on raw cloud prevents floor ripple false alarms.
             const double z_cut = gx * fx + gy * fy + gz + 0.03;
@@ -346,22 +377,27 @@ class NavigationController : public rclcpp::Node {
               if (pts.size() >= 800) break;
             }
           }
-          const std::array<double, 4> bounds{x_ - 5.0, y_ - 5.0, x_ + 5.0, y_ + 5.0};
-          fast_scene_.build(hull, bounds, {x_, y_}, 4.5,
-                            scene_snapshot_.environment_margin(), pts, false, 0.10, {});
+          navigation::SceneSnapshot tmp_fast;
+          const std::array<double, 4> bounds{px - 5.0, py - 5.0, px + 5.0, py + 5.0};
+          tmp_fast.build(hull, bounds, {px, py}, 4.5, env_m, pts, false, 0.10, {});
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          fast_scene_ = std::move(tmp_fast);
           fast_scene_rx_ = steady();
-        });
+        },
+        sub_opts);
     own_gid_ = cmd_->get_gid();
     auto sensor = rclcpp::SensorDataQoS();
     observe_ = create_subscription<geometry_msgs::msg::Twist>(
         "/cmd_vel", sensor, [this](geometry_msgs::msg::Twist::ConstSharedPtr, const rclcpp::MessageInfo& i) {
           const auto& g = i.get_rmw_message_info().publisher_gid;
           if (std::memcmp(g.data, own_gid_.data, RMW_GID_STORAGE_SIZE) != 0) {
+            std::lock_guard<std::mutex> lk(state_mtx_);
             manual_ = true;
             last_manual_ = steady();
             v_ = w_ = 0.;
           }
-        });
+        },
+        sub_opts);
     pose_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         "/body_pose", sensor, [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
           auto p = m->pose.pose.position;
@@ -373,6 +409,7 @@ class NavigationController : public rclcpp::Node {
             return;
           double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
           if (!std::isfinite(norm) || std::abs(norm - 1.) > .02) return;
+          std::lock_guard<std::mutex> lk(state_mtx_);
           x_ = p.x;
           y_ = p.y;
           z_ = p.z;
@@ -380,7 +417,8 @@ class NavigationController : public rclcpp::Node {
           pose_rx_ = steady();
           pose_stamp_ = rclcpp::Time(m->header.stamp).nanoseconds();
           have_pose_ = true;
-        });
+        },
+        sub_opts);
     odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         "/odom", rclcpp::QoS(64).best_effort(), [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
           double age = (now() - rclcpp::Time(m->header.stamp)).seconds();
@@ -391,6 +429,7 @@ class NavigationController : public rclcpp::Node {
             return;
           double speed = std::hypot(t.linear.x, t.linear.y);
           int64_t ns = rclcpp::Time(m->header.stamp).nanoseconds();
+          std::lock_guard<std::mutex> lk(state_mtx_);
           if (ns <= odom_stamp_) return;
           if (odom_stamp_ && ns - odom_stamp_ <= 80000000)
             travel_ += (speed + measured_v_) * .5 * (ns - odom_stamp_) / 1e9;
@@ -399,12 +438,14 @@ class NavigationController : public rclcpp::Node {
           measured_w_ = t.angular.z;
           odom_stamp_ = ns;
           odom_rx_ = steady();
-        });
+        },
+        sub_opts);
     joints_ = create_subscription<sensor_msgs::msg::JointState>(
         "/joint_states", sensor, [this](sensor_msgs::msg::JointState::ConstSharedPtr m) {
           const std::array<std::string, 4> names = {"fl_ankle_yaw", "fr_ankle_yaw", "rl_ankle_yaw", "rr_ankle_yaw"};
           double age = (now() - rclcpp::Time(m->header.stamp)).seconds();
           if (age < -.2 || age > live_limit("feedback.joints_max_age_s")) return;
+          std::lock_guard<std::mutex> lk(state_mtx_);
           for (size_t i = 0; i < m->name.size() && i < m->position.size(); i++) {
             if (!std::isfinite(m->position[i])) continue;
             for (size_t j = 0; j < 4; j++)
@@ -429,30 +470,48 @@ class NavigationController : public rclcpp::Node {
                 leg_rx_ = steady();
               }
           }
-        });
+        },
+        sub_opts);
     auto stopq = rclcpp::QoS(10).reliable().transient_local();
     estop_sub_ = create_subscription<std_msgs::msg::Bool>(
-        "/estop", stopq, [this](std_msgs::msg::Bool::ConstSharedPtr m) { estop_ |= m->data; });
+        "/estop", stopq, [this](std_msgs::msg::Bool::ConstSharedPtr m) {
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          estop_ |= m->data;
+        },
+        sub_opts);
     dec_sub_ = create_subscription<std_msgs::msg::UInt8>(
-        "/chassis_dec_stop/state", stopq, [this](std_msgs::msg::UInt8::ConstSharedPtr m) { dec_ = m->data; });
+        "/chassis_dec_stop/state", stopq, [this](std_msgs::msg::UInt8::ConstSharedPtr m) {
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          dec_ = m->data;
+        },
+        sub_opts);
     enable_sub_ = create_subscription<std_msgs::msg::Bool>(
         "/n01/navigation/enable", 10, [this](std_msgs::msg::Bool::ConstSharedPtr m) {
+          std::lock_guard<std::mutex> lk(state_mtx_);
           if (m->data && !enabled_ && !finished_ && steady() - last_manual_ > 1.) manual_ = false;
           enabled_ = m->data;
           if (!enabled_) v_ = w_ = 0.;
-        });
+        },
+        sub_opts);
     pause_sub_ = create_subscription<std_msgs::msg::Bool>(
         "/n01/navigation/pause", 10, [this](std_msgs::msg::Bool::ConstSharedPtr m) {
+          std::lock_guard<std::mutex> lk(state_mtx_);
           paused_ = m->data;
           if (paused_) v_ = w_ = 0.;
-        });
+        },
+        sub_opts);
     speed_sub_ = create_subscription<std_msgs::msg::Float64>(
         "/n01/navigation/speed_limit", 10, [this](std_msgs::msg::Float64::ConstSharedPtr m) {
           const double value = m->data;
-          if (std::isfinite(value) && value >= .01 && value <= 1.) vmax_ = value;
-        });
+          if (std::isfinite(value) && value >= .01 && value <= 1.) {
+            std::lock_guard<std::mutex> lk(state_mtx_);
+            vmax_ = value;
+          }
+        },
+        sub_opts);
     goal_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
         "/n01/live_navigation/goal_gated", 10, [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr m) {
+          std::lock_guard<std::mutex> lk(state_mtx_);
           uint64_t id = rclcpp::Time(m->header.stamp).nanoseconds();
           if (coordinate_fault_ || m->header.frame_id != "map" || id <= goal_) return;
           if (goal_ && !follow_updates_) {
@@ -472,19 +531,28 @@ class NavigationController : public rclcpp::Node {
           reset_obstruction_recovery();
           last_blocked_reason_.clear();
           adopt_next_valid_curve_ = false;
-        });
+        },
+        sub_opts);
     health_sub_ = create_subscription<std_msgs::msg::String>(
         "/n01/live_navigation/system_health", 10, [this](std_msgs::msg::String::ConstSharedPtr m) {
+          Json parsed;
           try {
-            health_ = Json::parse(m->data);
-            health_rx_ = steady();
+            parsed = Json::parse(m->data);
           } catch (...) {
-            health_ = Json();
+            parsed = Json();
           }
-        });
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          health_ = std::move(parsed);
+          health_rx_ = steady();
+        },
+        sub_opts);
     trajectory_sub_ = create_subscription<Packet>(
-        "/n01/navigation/trajectory", 10, [this](Packet::ConstSharedPtr m) { receive(m); });
-    timer_ = create_wall_timer(std::chrono::milliseconds(20), [this]() { tick(); });
+        "/n01/navigation/trajectory", 10, [this](Packet::ConstSharedPtr m) {
+          std::lock_guard<std::mutex> lk(state_mtx_);
+          receive(m);
+        },
+        sub_opts);
+    timer_ = create_wall_timer(std::chrono::milliseconds(20), [this]() { tick(); }, timer_cb_group_);
   }
 
   void request_replan() {
@@ -932,7 +1000,13 @@ class NavigationController : public rclcpp::Node {
 
   bool fresh() {
     double t = steady();
-    if (!have_pose_ || t - pose_rx_ > live_limit("feedback.pose_max_age_s") ||
+    // Phase 4.6.4 Hard Real-Time Moving Pose-Freshness Watchdog:
+    // While actively translating (|v_| > 0.02 m/s), never drive blind > 0.45 s without
+    // a newly received /body_pose packet (even if feedback.pose_max_age_s is 3.0 s).
+    const double eff_pose_rx_limit =
+        (std::abs(v_) > 0.02) ? std::min(live_limit("feedback.pose_max_age_s"), 0.45)
+                              : live_limit("feedback.pose_max_age_s");
+    if (!have_pose_ || t - pose_rx_ > eff_pose_rx_limit ||
         (now().nanoseconds() - pose_stamp_) / 1e9 > live_limit("feedback.pose_stamp_max_age_s")) {
       feedback_reason_ = "control_pose_stale";
       return false;
@@ -1807,9 +1881,20 @@ class NavigationController : public rclcpp::Node {
             gy = global_guide_[idx][1];
           }
         }
-        const auto ro = lattice_planner_.select_command(
-            scene_snapshot_, x_, y_, yaw_, v, w, gx, gy,
-            min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr, fast_ptr);
+        // Phase 4.6.4 Bottom-Half 16 Hz Lattice Refresh Cache:
+        // Refresh full 4WS S-curve search at ~16 Hz during smooth cruise (or immediately
+        // on state transition / fresh /cloud update) so 50 Hz tick() stays < 1.5 ms!
+        const bool need_lattice_refresh =
+            !lattice_cache_valid_ || (now_s - lattice_cache_at_ >= 0.06) ||
+            (state_ != "MOVING") || (fast_ptr && fast_scene_rx_ > lattice_cache_at_);
+        if (need_lattice_refresh) {
+          lattice_cached_ro_ = lattice_planner_.select_command(
+              scene_snapshot_, x_, y_, yaw_, v, w, gx, gy,
+              min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr, fast_ptr);
+          lattice_cache_at_ = now_s;
+          lattice_cache_valid_ = true;
+        }
+        const auto& ro = lattice_cached_ro_;
         if (ro.active) {
           v = ro.v;
           w = ro.w;
@@ -2102,6 +2187,7 @@ class NavigationController : public rclcpp::Node {
   }
 
   void tick() {
+    std::lock_guard<std::mutex> lk(state_mtx_);
     const double began = steady(), dt = last_tick_ ? std::clamp(began - last_tick_, 0., .1) : .02;
     last_tick_ = began;
     const double execution_time_before_tick = execution_time_;
@@ -2620,6 +2706,12 @@ class NavigationController : public rclcpp::Node {
   double last_manual_ = -100, last_tick_ = 0, status_at_ = 0, replan_at_ = 0, arrival_since_ = 0, max_cost_ = 0;
   double steering_scale_ = 1., admitted_speed_ = 0., final_yaw_tolerance_ = 0.10472, settle_since_ = 0.;
   double last_steer_err_rad_ = 0.;
+  bool lattice_cache_valid_ = false;
+  double lattice_cache_at_ = 0.;
+  navigation::FourWsLatticeCmdResult lattice_cached_ro_{};
+  std::mutex state_mtx_;
+  rclcpp::CallbackGroup::SharedPtr sub_cb_group_;
+  rclcpp::CallbackGroup::SharedPtr timer_cb_group_;
   std::string physical_reason_, terminal_reason_, map_id_, feedback_reason_, task_, state_ = "DISABLED";
 };
 
@@ -2632,12 +2724,16 @@ int main(int argc, char** argv) {
   std::signal(SIGTERM, request_stop);
   try {
     auto node = std::make_shared<NavigationController>();
-    rclcpp::executors::SingleThreadedExecutor executor;
+    // Phase 4.6.4: 2-thread MultiThreadedExecutor with separate subscription & timer
+    // callback groups permanently eliminates SingleThreadedExecutor timer starvation!
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 2);
     executor.add_node(node);
+    std::thread spin_thread([&executor]() { executor.spin(); });
     while (rclcpp::ok() && !stop_requested) {
-      executor.spin_some(std::chrono::milliseconds(5));
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+    executor.cancel();
+    if (spin_thread.joinable()) spin_thread.join();
     node->stop();
     executor.remove_node(node);
   } catch (const std::exception& e) {

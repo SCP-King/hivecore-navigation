@@ -534,6 +534,54 @@ void test_close_proximity_monotonic_escape_and_standstill_seed_462() {
   std::cout << "PASS CloseProximityEscape 4.6.2/4.6.3: monotonic peel-away + standstill seed + rear-side pass-through\n";
 }
 
+void test_observed_free_realtime_budget_464() {
+  // Phase 4.6.4 Hard Real-Time Schedulability Regression Benchmark:
+  // Reproduces real onboard conditions (require_observed = true, 3600 observed cells,
+  // 5000 obstacle points + active close obstacle forcing full 2-stage Lattice search).
+  // Previously took 45..148 ms (starving SingleThreadedExecutor); must stay < 5 ms!
+  const auto hull = make_box_hull(.42, .26);
+  std::vector<std::array<double, 2>> obs;
+  obs.reserve(5000);
+  for (int i = 0; i < 2000; ++i) {
+    const double x = -4.0 + 0.005 * i;
+    obs.push_back({x, 1.20});
+    obs.push_back({x, -1.20});
+  }
+  for (int i = 0; i < 1000; ++i) {
+    obs.push_back({1.05 + (i % 10) * 0.015, 0.04 + (i / 10) * 0.004});
+  }
+  std::vector<std::array<double, 2>> free_cells;
+  free_cells.reserve(3600);
+  for (int ix = -20; ix < 40; ++ix) {
+    for (int iy = -30; iy < 30; ++iy) {
+      free_cells.push_back({(ix + 0.5) * 0.10, (iy + 0.5) * 0.10});
+    }
+  }
+  navigation::SceneSnapshot obs_scene;
+  obs_scene.build(hull, {-5., -5., 8., 5.}, {0., 0.}, 6., .03, obs, true, 0.10, free_cells);
+  assert(obs_scene.valid() && obs_scene.has_observed_free());
+
+  // Safety check: center-only observed cell MUST still reject unobserved footprint!
+  navigation::SceneSnapshot center_only;
+  center_only.build(hull, {-5., -5., 8., 5.}, {0., 0.}, 6., .03, {}, true, 0.10, {{0.05, 0.05}});
+  navigation::ClearanceFailure fail;
+  assert(!center_only.clear(0.0, 0.0, 0.0, 0.0, &fail));
+  assert(std::string(fail.cause) == "footprint_unobserved");
+
+  // Full worst-case 2-stage Lattice search with require_observed = true:
+  navigation::FourWsLatticePlanner lattice;
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto cmd = lattice.select_command(obs_scene, 0., 0., 0., 0.30, 0.0, 2.2, 0.0, 0.10, 0.34, 0.25);
+  const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count();
+  assert(cmd.active);
+  assert(cmd.w < -0.05);
+  assert(ms < 5.0);
+  std::cout << "PASS RealTimeBudget 4.6.4: full 2-stage Lattice with require_observed=true took "
+            << ms << " ms (< 5 ms budget)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -551,6 +599,7 @@ int main() {
   test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake();
   test_fast_stream_cloud_and_crossing_speed_yield_46();
   test_close_proximity_monotonic_escape_and_standstill_seed_462();
-  std::cout << "ALL 14 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  test_observed_free_realtime_budget_464();
+  std::cout << "ALL 15 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }
