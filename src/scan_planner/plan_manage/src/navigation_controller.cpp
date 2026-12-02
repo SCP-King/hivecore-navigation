@@ -1609,6 +1609,19 @@ class NavigationController : public rclcpp::Node {
     const std::array<double, 4> meas_q = {q_[0], q_[1], q_[2], q_[3]};
     smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
     smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
+    arc_rollout_active_ = false;
+    if (scene_snapshot_.valid() && distance > final_approach_radius_ && v > 1e-4) {
+      const auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + 1.50));
+      const auto ro = arc_rollout_.select(
+          scene_snapshot_, x_, y_, yaw_, v, w,
+          rollout_goal.x, rollout_goal.y,
+          min_cruise_v, wmax_, std::min(accel_, packet_->max_accel));
+      if (ro.active) {
+        v = ro.v;
+        w = ro.w;
+        arc_rollout_active_ = true;
+      }
+    }
     cbf_active_ = false;
     if (cbf_enabled_ && scene_snapshot_.valid() && v > 1e-4) {
       const auto cbf_res = cbf_filter_.filter(scene_snapshot_, x_, y_, yaw_, v, w, wmax_);
@@ -2214,6 +2227,7 @@ class NavigationController : public rclcpp::Node {
       speed_limit_sources += r;
     };
     if (speed_safety_scale_enabled_ && steering_scale_ < .999) add_limit("steering_scale");
+    if (arc_rollout_active_) add_limit("arc_rollout");
     if (cbf_active_) add_limit("cbf");
     if (safety_reductions > 0) add_limit("collision_reduction");
     if (admitted_speed_ > 0. && admitted_speed_ < vmax_ - .001) add_limit("admitted_speed");
@@ -2259,9 +2273,11 @@ class NavigationController : public rclcpp::Node {
   navigation::CorridorClearanceGate corridor_gate_;
   navigation::ObstructionRecoveryPolicy recovery_policy_;
   navigation::FourWsSmoothFilter smooth_4ws_;
+  navigation::FourWsArcRollout arc_rollout_;
   navigation::PlanarCbfFilter cbf_filter_;
   bool cbf_enabled_ = true;
   bool cbf_active_ = false;
+  bool arc_rollout_active_ = false;
   std::shared_ptr<navigation::Curve> curve_;
   Packet::ConstSharedPtr packet_;
   Json health_, packet_rejection_ = Json::object();

@@ -1013,7 +1013,13 @@ void GridMap::visCallback()
   publishSlidingMapFrame();
   publishSlidingMapBBox();
   publishDepthCloud();
-  publishProjectedGrids();
+  // Throttle heavy 2D projected-grid rebuild to 1.0 s (saves ~60-120 ms/tick on planner thread).
+  static double last_proj_vis_s = -1e9;
+  const double now_vis_s = node_->now().seconds();
+  if (now_vis_s - last_proj_vis_s >= 1.0) {
+    last_proj_vis_s = now_vis_s;
+    publishProjectedGrids();
+  }
   if (static_cloud_enabled_ && static_source_valid_) {
     publishStaticOverlayStatus(true, posterior_write_frozen_ ? posterior_freeze_reason_ : "ready");
   }
@@ -1656,9 +1662,11 @@ void GridMap::publishProjectedGrids()
     return grid;
   };
   auto ref_grid = build(false);
-  if (reference_grid_pub_) reference_grid_pub_->publish(ref_grid);
+  if (reference_grid_pub_ && reference_grid_pub_->get_subscription_count() > 0)
+    reference_grid_pub_->publish(ref_grid);
   auto live_grid = build(true);
-  if (live_grid_pub_) live_grid_pub_->publish(live_grid);
+  if (live_grid_pub_ && live_grid_pub_->get_subscription_count() > 0)
+    live_grid_pub_->publish(live_grid);
 }
 
 void GridMap::ageStaticPriors(){
