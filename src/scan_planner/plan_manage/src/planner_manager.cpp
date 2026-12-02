@@ -1022,9 +1022,17 @@ bool SCANPlannerManager::validateLocalPathWithControllerModel() const
   if (grid_map_->hasGlobalGrid()) {
     const auto &global_cloud = grid_map_->getGlobalOccupancyCloud();
     const double pad = 0.5;
+    const bool fused = grid_map_->usesTransientFusion();
+    const bool has_pg = grid_map_->hasPlanningGrid();
     for (const auto &pt : global_cloud.points) {
       if (pt.x >= lo.x() - pad && pt.x <= hi.x() + pad &&
           pt.y >= lo.y() - pad && pt.y <= hi.y() + pad) {
+        // Match GridMap::publishMap() SSOT line-for-line: skip stale static cells
+        // already confirmed free by live rays so planner and controller agree 100%.
+        if (fused) {
+          if (has_pg && grid_map_->planningCellState(pt.x, pt.y) == 0) continue;
+          if (!has_pg && grid_map_->fusedCellState(pt.x, pt.y) == 0) continue;
+        }
         obstacles.push_back({static_cast<double>(pt.x), static_cast<double>(pt.y)});
       }
     }
@@ -1070,9 +1078,17 @@ bool SCANPlannerManager::planFourWsLatticeLocal(const Eigen::Vector3d &start_pt,
   if (grid_map_->hasGlobalGrid()) {
     const auto &global_cloud = grid_map_->getGlobalOccupancyCloud();
     const double pad = 0.5;
+    const bool fused = grid_map_->usesTransientFusion();
+    const bool has_pg = grid_map_->hasPlanningGrid();
     for (const auto &pt : global_cloud.points) {
       if (pt.x >= lo.x() - pad && pt.x <= hi.x() + pad &&
           pt.y >= lo.y() - pad && pt.y <= hi.y() + pad) {
+        // Match GridMap::publishMap() SSOT line-for-line: skip stale static cells
+        // already confirmed free by live rays so planner and controller agree 100%.
+        if (fused) {
+          if (has_pg && grid_map_->planningCellState(pt.x, pt.y) == 0) continue;
+          if (!has_pg && grid_map_->fusedCellState(pt.x, pt.y) == 0) continue;
+        }
         obstacles.push_back({static_cast<double>(pt.x), static_cast<double>(pt.y)});
       }
     }

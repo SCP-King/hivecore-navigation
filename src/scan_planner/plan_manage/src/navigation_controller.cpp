@@ -311,8 +311,10 @@ class NavigationController : public rclcpp::Node {
           constexpr double kCell = 0.05;
           std::vector<std::array<double, 2>> pts;
           pts.reserve(512);
-          std::unordered_set<uint64_t> seen;
-          seen.reserve(512);
+          // Require >= 2 returns per 5 cm cell to reject isolated single-point floor/noise
+          // flicker that would otherwise cause frame-to-frame steering twitching.
+          std::unordered_map<uint64_t, uint8_t> cell_counts;
+          cell_counts.reserve(512);
           const uint8_t* raw = m->data.data();
           for (size_t i = 0; i < n_pts; ++i) {
             float fx = 0.f, fy = 0.f, fz = 0.f;
@@ -335,9 +337,13 @@ class NavigationController : public rclcpp::Node {
             const int32_t iy = static_cast<int32_t>(std::floor(fy / kCell));
             const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(ix)) << 32) |
                                  static_cast<uint32_t>(iy);
-            if (!seen.insert(key).second) continue;
-            pts.push_back({static_cast<double>(fx), static_cast<double>(fy)});
-            if (pts.size() >= 800) break;
+            auto& cnt = cell_counts[key];
+            if (cnt >= 2) continue;
+            ++cnt;
+            if (cnt == 2) {
+              pts.push_back({static_cast<double>(fx), static_cast<double>(fy)});
+              if (pts.size() >= 800) break;
+            }
           }
           const std::array<double, 4> bounds{x_ - 5.0, y_ - 5.0, x_ + 5.0, y_ + 5.0};
           fast_scene_.build(hull, bounds, {x_, y_}, 4.5,
@@ -537,10 +543,11 @@ class NavigationController : public rclcpp::Node {
             fwd_ok = false; break;
           }
         }
-        // Prefer a short retreat with an open forward corridor; a blocked
-        // forward path is heavily penalized, so reversing is skipped if it
-        // does not buy a usable exit.
-        const double score = accum + (fwd_ok ? 0. : 2.0) + .02 * std::abs(cyaw - yaw_);
+        // Prefer a single clean ~0.32 m retreat that actually buys turning room
+        // for a 4WS S-curve bypass instead of 3 jerky 0.16 m mini-reverses.
+        const double ideal_dist = std::min(max_dist, 0.35);
+        const double dist_pen = std::abs(accum - ideal_dist) + (accum < 0.25 ? 0.30 : 0.0);
+        const double score = dist_pen + (fwd_ok ? 0. : 2.0) + .02 * std::abs(cyaw - yaw_);
         if (score < best_score) { best_score = score; best_dist = accum; }
       }
     }
@@ -1723,11 +1730,6 @@ class NavigationController : public rclcpp::Node {
       v = min_cruise_v;
     }
     w = (command.v > 0.015) ? v * (command.w / command.v) : 0.0;
-    // Universal 4WS curvature LPF + curvature-rate clamp seeded from real physical
-    // wheel angles (q_): guarantees smooth continuous steering across all routes.
-    const std::array<double, 4> meas_q = {q_[0], q_[1], q_[2], q_[3]};
-    smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
-    smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
     arc_rollout_active_ = false;
     dynamic_yield_active_ = false;
     fast_cloud_active_ = false;
@@ -1737,41 +1739,70 @@ class NavigationController : public rclcpp::Node {
     const navigation::SceneSnapshot* fast_ptr =
         (fast_scene_.valid() && (now_s - fast_scene_rx_ <= 0.35)) ? &fast_scene_ : nullptr;
     if (scene_snapshot_.valid() && distance > final_approach_radius_ && v > 1e-4) {
-      // Phase B+C+4.6: score two-stage 4WS S-curves directly toward the live global A*
-      // guide polyline with instant /cloud fast-stream + time-predicted moving tracks + speed-yield.
-      const double guide_look = dyn_ptr ? 2.30 : 1.80;
-      auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + guide_look));
-      double gx = rollout_goal.x, gy = rollout_goal.y;
-      if (global_guide_.size() >= 2) {
-        size_t best_i = 0;
-        double best_d2 = 1e18;
-        for (size_t i = 0; i < global_guide_.size(); ++i) {
-          const double d2 = (global_guide_[i][0] - x_) * (global_guide_[i][0] - x_) +
-                            (global_guide_[i][1] - y_) * (global_guide_[i][1] - y_);
-          if (d2 < best_d2) { best_d2 = d2; best_i = i; }
-        }
-        if (best_d2 <= 2.25) {  // within 1.5 m of global guide
-          double acc = 0.0;
-          size_t idx = best_i;
-          while (idx + 1 < global_guide_.size() && acc < guide_look) {
-            acc += std::hypot(global_guide_[idx + 1][0] - global_guide_[idx][0],
-                              global_guide_[idx + 1][1] - global_guide_[idx][1]);
-            ++idx;
+      // Planning/execution consistency (4.6.1): if the planned curve_ is already
+      // collision-free over the next 1.4 m (on both slow & fast scenes) and no live
+      // moving track threatens it, trust Pure-Pursuit + FourWsSmoothFilter to follow
+      // the planned curve cleanly without fighting it!
+      bool planned_curve_clear = (dyn_ptr == nullptr) && curve_ && (remaining >= 0.60);
+      if (planned_curve_clear) {
+        const double check_end = std::min(curve_->length, progress_s_ + 1.40);
+        for (double cs = progress_s_; cs <= check_end + 1e-6; cs += 0.12) {
+          const auto cp = curve_->at(cs);
+          if (!scene_snapshot_.clear(cp.x, cp.y, cp.yaw, 0.0) ||
+              (fast_ptr && !fast_ptr->clear(cp.x, cp.y, cp.yaw, 0.0))) {
+            planned_curve_clear = false;
+            break;
           }
-          gx = global_guide_[idx][0];
-          gy = global_guide_[idx][1];
         }
       }
-      const auto ro = lattice_planner_.select_command(
-          scene_snapshot_, x_, y_, yaw_, v, w, gx, gy,
-          min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr, fast_ptr);
-      if (ro.active) {
-        v = ro.v;
-        w = ro.w;
-        arc_rollout_active_ = true;
-        dynamic_yield_active_ = ro.dynamic_triggered;
-        fast_cloud_active_ = ro.fast_triggered;
-        speed_yield_active_ = ro.speed_yielded;
+      if (!planned_curve_clear) {
+        // Align lattice lookahead with the active planned curve_ first (only fall back
+        // to global_guide_ near the tail of curve_) so dodge direction matches the planner.
+        const double guide_look = dyn_ptr ? 2.30 : 1.60;
+        auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + guide_look));
+        double gx = rollout_goal.x, gy = rollout_goal.y;
+        if (remaining < 0.80 && global_guide_.size() >= 2) {
+          size_t best_i = 0;
+          double best_d2 = 1e18;
+          for (size_t i = 0; i < global_guide_.size(); ++i) {
+            const double d2 = (global_guide_[i][0] - x_) * (global_guide_[i][0] - x_) +
+                              (global_guide_[i][1] - y_) * (global_guide_[i][1] - y_);
+            if (d2 < best_d2) { best_d2 = d2; best_i = i; }
+          }
+          if (best_d2 <= 2.25) {
+            double acc = 0.0;
+            size_t idx = best_i;
+            while (idx + 1 < global_guide_.size() && acc < guide_look) {
+              acc += std::hypot(global_guide_[idx + 1][0] - global_guide_[idx][0],
+                                global_guide_[idx + 1][1] - global_guide_[idx][1]);
+              ++idx;
+            }
+            gx = global_guide_[idx][0];
+            gy = global_guide_[idx][1];
+          }
+        }
+        const auto ro = lattice_planner_.select_command(
+            scene_snapshot_, x_, y_, yaw_, v, w, gx, gy,
+            min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr, fast_ptr);
+        if (ro.active) {
+          v = ro.v;
+          w = ro.w;
+          arc_rollout_active_ = true;
+          dynamic_yield_active_ = ro.dynamic_triggered;
+          fast_cloud_active_ = ro.fast_triggered;
+          speed_yield_active_ = ro.speed_yielded;
+          if (lattice_active_since_ <= 0.0) {
+            lattice_active_since_ = now_s;
+          } else if (now_s - lattice_active_since_ >= 0.40) {
+            // Sync planner with controller's active bypass so GUI green curve stays aligned.
+            request_replan();
+            lattice_active_since_ = now_s;
+          }
+        } else {
+          lattice_active_since_ = 0.0;
+        }
+      } else {
+        lattice_active_since_ = 0.0;
       }
     }
     cbf_active_ = false;
@@ -1786,6 +1817,12 @@ class NavigationController : public rclcpp::Node {
         cbf_active_ = true;
       }
     }
+    // Phase 4.6.1: Run Universal 4WS curvature LPF + curvature-rate clamp AFTER
+    // Pure-Pursuit, Lattice, and CBF so discrete avoidance steps NEVER cause
+    // abrupt 4WS wheel swings or left-right sliding/wobble!
+    const std::array<double, 4> meas_q = {q_[0], q_[1], q_[2], q_[3]};
+    smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
+    smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
     w = std::clamp(w, w_ - kTune.w_slew_rate_radps2 * dt, w_ + kTune.w_slew_rate_radps2 * dt);
 
     std::optional<ForwardClearanceRejection> first_rejection;
@@ -2444,6 +2481,7 @@ class NavigationController : public rclcpp::Node {
   bool dynamic_yield_active_ = false;
   bool fast_cloud_active_ = false;
   bool speed_yield_active_ = false;
+  double lattice_active_since_ = 0.0;
   std::shared_ptr<navigation::Curve> curve_;
   Packet::ConstSharedPtr packet_;
   Json health_, packet_rejection_ = Json::object();
