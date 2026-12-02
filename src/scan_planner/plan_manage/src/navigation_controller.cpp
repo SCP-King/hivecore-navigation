@@ -644,7 +644,9 @@ class NavigationController : public rclcpp::Node {
   }
 
   bool forward_clearance_confirmed(double v, double w, double now_s) {
-    constexpr double settle_s = .25;
+    (void)v;
+    (void)w;
+    constexpr double settle_s = .20;
     const int64_t scene_stamp = rclcpp::Time(packet_->scene_stamp).nanoseconds();
     const int64_t scan_stamp = rclcpp::Time(packet_->rotation_stamp).nanoseconds();
     const double scan_age = (now() - rclcpp::Time(packet_->rotation_stamp)).seconds();
@@ -652,38 +654,24 @@ class NavigationController : public rclcpp::Node {
       reset_clearance_confirmation();
       return false;
     }
-    ClearanceCandidate proposed{packet_->goal.x, packet_->goal.y, yaw_, v > 0. ? 0 : (w > 0. ? 1 : -1)};
-    if (v > 1e-3 && arc_rollout_active_) {
-      const double step_yaw = yaw_ + 0.35 * (w / std::max(0.05, v));
-      proposed = {x_ + 0.35 * std::cos(0.5 * (yaw_ + step_yaw)),
-                  y_ + 0.35 * std::sin(0.5 * (yaw_ + step_yaw)),
-                  wrap(step_yaw),
-                  proposed.turn_direction};
-    } else if (curve_) {
-      const auto ahead = curve_->at(std::min(curve_->length, progress_s_ + .4));
-      proposed = {ahead.x, ahead.y, ahead.yaw, proposed.turn_direction};
-    }
-    if (!clearance_candidate_ ||
-        std::hypot(proposed.x - clearance_candidate_->x, proposed.y - clearance_candidate_->y) > .28 ||
-        std::abs(wrap(proposed.yaw - clearance_candidate_->yaw)) > .32 ||
-        proposed.turn_direction != clearance_candidate_->turn_direction) {
-      if (clearance_candidate_) reset_clearance_confirmation();
-      clearance_candidate_ = proposed;
-    }
-    if (scene_stamp > clear_scene_stamp_ && scan_stamp > clear_scan_stamp_) {
-      if (clear_scene_frames_ == 0) {
-        clear_since_s_ = now_s;
-        first_clear_scene_stamp_ = scene_stamp;
-        first_clear_scan_stamp_ = scan_stamp;
-      }
-      ++clear_scene_frames_;
+    // Phase 4.6.3: Do NOT reset confirmation on minor planner curve-yaw jitter while
+    // can_resume == true! Both scene_snapshot_ and <50 ms fast_scene_ already passed
+    // full braking-horizon verification; hold cleanly for 0.20 s of continuous clear
+    // ticks on fresh perception and resume immediately.
+    if (clear_scene_frames_ == 0) {
+      clear_since_s_ = now_s;
+      first_clear_scene_stamp_ = scene_stamp;
+      first_clear_scan_stamp_ = scan_stamp;
+      clear_scene_frames_ = 1;
       clear_scene_stamp_ = scene_stamp;
       clear_scan_stamp_ = scan_stamp;
+    } else if (scene_stamp > clear_scene_stamp_ || scan_stamp > clear_scan_stamp_) {
+      ++clear_scene_frames_;
+      clear_scene_stamp_ = std::max(clear_scene_stamp_, scene_stamp);
+      clear_scan_stamp_ = std::max(clear_scan_stamp_, scan_stamp);
     }
-    constexpr int64_t settle_ns = static_cast<int64_t>(settle_s * 1e9);
-    return clear_scene_frames_ >= 2 && now_s - clear_since_s_ >= settle_s &&
-           clear_scene_stamp_ - first_clear_scene_stamp_ >= settle_ns &&
-           clear_scan_stamp_ - first_clear_scan_stamp_ >= settle_ns;
+    const bool fast_fresh = fast_scene_.valid() && (now_s - fast_scene_rx_ <= 0.35);
+    return (now_s - clear_since_s_ >= settle_s) && (fast_fresh || clear_scene_frames_ >= 2);
   }
 
   bool validate_packet(const Packet& m, const std::function<void(const char*)>& rejected) {
@@ -2308,21 +2296,28 @@ class NavigationController : public rclcpp::Node {
           const bool near_goal = !at_goal && distance <= final_approach_radius_;
           const double approach_heading = std::atan2(packet_->goal.y - y_, packet_->goal.x - x_);
           const double approach_err = wrap(approach_heading - yaw_);
-          // Phase 4.6.2: Once inside the final 0.22 m (or already in FINAL_APPROACH),
-          // let handle_final_approach's bidirectional signed-cosine glide converge
-          // directly instead of bouncing 4..6 times between FINAL_APPROACH and ROTATING!
+          const bool currently_pivoting_state = (state_ == "ALIGN" || state_ == "ROTATING");
+          // Phase 4.6.3 Clean 2-Stage Docking (Center-to-Center -> In-Place Final Yaw):
+          // 1) Before reaching center (near_goal): if nose is off the goal center by > 20 deg
+          //    (outside 0.10 m) OR > 75 deg (inside 0.10 m, not yet in FINAL_APPROACH),
+          //    enter in-place pivot and SCHMITT-LATCH all the way down to <= 0.08 rad (~4.5 deg)!
+          //    Never abort ROTATING at 76 deg, which previously caused endless 0.22 m orbiting.
+          // 2) Once aimed within 4.5 deg, FINAL_APPROACH glides straight into arrival_enter_radius_
+          //    (<= 3 cm), then Stage 2 rotates in place once to goal_yaw.
+          constexpr double kDockAimTolRad = 0.08;
           const bool approach_pivot =
               near_goal && can_pivot &&
-              (distance > .22
-                   ? std::abs(approach_err) > kTune.cruise_pivot_yaw_rad
-                   : (state_ != "FINAL_APPROACH" && distance > .09 &&
-                      std::abs(std::cos(approach_err)) < 0.14));
+              ((currently_pivoting_state && distance > 0.06 && std::abs(approach_err) > kDockAimTolRad) ||
+               (distance > 0.10 ? std::abs(approach_err) > 0.35
+                                : (state_ != "FINAL_APPROACH" && std::abs(std::cos(approach_err)) < 0.25)));
           const double goal_yaw_gate = (state_ == "VERIFYING_ARRIVAL")
                                            ? (final_yaw_tolerance_ + kTune.arrival_yaw_hysteresis_rad)
                                            : final_yaw_tolerance_;
           const bool goal_yaw_align = at_goal && final_yaw_ && std::abs(wrap(packet_->goal_yaw - yaw_)) > goal_yaw_gate;
           const double desired = at_goal && final_yaw_ ? packet_->goal_yaw : (approach_pivot ? approach_heading : route_yaw);
-          const double align_tol = at_goal && final_yaw_ ? final_yaw_tolerance_ : kTune.mid_route_align_tol_rad;
+          const double align_tol = at_goal && final_yaw_
+                                       ? final_yaw_tolerance_
+                                       : (approach_pivot ? kDockAimTolRad : kTune.mid_route_align_tol_rad);
 
           const std::string blocked = physical_reason_.empty() ? last_blocked_reason_ : physical_reason_;
           const bool wants_reverse_escape = is_obstruction_reason(blocked);

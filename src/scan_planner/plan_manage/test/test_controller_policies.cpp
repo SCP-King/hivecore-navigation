@@ -522,7 +522,16 @@ void test_close_proximity_monotonic_escape_and_standstill_seed_462() {
   rec.close_intrusion_yield_wait_s = 1.2;
   assert(rec.evaluate(true, true, true, 10.0, true, true) == navigation::RecoveryDecision::kYieldWait);
   assert(rec.evaluate(true, true, true, 11.25, true, true) == navigation::RecoveryDecision::kStartReverse);
-  std::cout << "PASS CloseProximityEscape 4.6.2: monotonic outward peel-away + standstill seed + 1.2s head-on reverse\n";
+
+  // 3) Phase 4.6.3 Rear-half side margin pass-through ({-0.10, +0.28}, already behind robot
+  //    center and outside 0.26 physical hull): continuing straight past them MUST succeed,
+  //    while turning right (w = -0.25, swinging rear-left corner into them!) MUST be rejected!
+  scene.build(hull, {-5., -5., 8., 5.}, {0., 0.}, 6., .03, {{-0.10, 0.28}});
+  assert(!scene.clear(0.0, 0.0, 0.0, 0.0, &fail));
+  assert(std::string(fail.cause) == "obstacle_point_in_margin");
+  assert(evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., 0.22, 0.0, 0.25, &fail));
+  assert(!evaluator.check_motion(scene, nullptr, 0., 0., 0., 0., 0.22, -0.25, 0.25, &fail));
+  std::cout << "PASS CloseProximityEscape 4.6.2/4.6.3: monotonic peel-away + standstill seed + rear-side pass-through\n";
 }
 
 }  // namespace

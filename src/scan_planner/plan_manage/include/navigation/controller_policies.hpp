@@ -622,13 +622,15 @@ struct ForwardSafetyEvaluator {
     double curve_dx = 0.0, curve_dy = 0.0;
     bool curve_attached = false;
 
-    // Phase 4.6.2 Directional Monotonic Escape:
-    // When a nearby person/obstacle is already inside the 3 cm margin or grazing <= 4.5 cm
-    // of the outer 4WS corner envelope at t=0, allow ONLY escape arcs whose signed clearance
-    // strictly increases on EVERY step (dh/dt > 0) and achieves full scene.clear() == true
-    // within <= 0.28 m / <= 0.45 s. Parallel scraping or moving closer fails immediately!
+    // Phase 4.6.2 + 4.6.3 Directional Monotonic Escape & Rear-Side Pass-Through:
+    // 1) Front/corner close intrusion (c0 >= -0.045): allow ONLY escape arcs whose signed
+    //    clearance strictly increases on every step (dh/ds >= 0.035) and exits margin <= 0.34 m.
+    // 2) Rear-half side margin pass-through (hit strictly behind center body_x <= -0.05 and
+    //    outside physical hull c0 >= 0.0): allow continuing forward without turning into them
+    //    (cur_c >= prev_c - 0.0005 && cur_c >= 0.0) until rear bumper clears within <= 0.48 m!
     ClearanceFailure initial_fail;
     bool in_close_escape = false;
+    bool rear_side_passthrough = false;
     double prev_escape_c = 0.0;
     double start_c0_val = 0.0;
     if (!scene.clear(x, y, yaw, cfg.clearance_extra_m, &initial_fail)) {
@@ -638,6 +640,14 @@ struct ForwardSafetyEvaluator {
         in_close_escape = true;
         prev_escape_c = c0;
         start_c0_val = c0;
+        if (cause_str == "obstacle_point_in_margin" && c0 >= 0.0) {
+          const double hdx = initial_fail.hit[0] - x;
+          const double hdy = initial_fail.hit[1] - y;
+          const double hit_bx = std::cos(yaw) * hdx + std::sin(yaw) * hdy;
+          if (hit_bx <= -0.05) {
+            rear_side_passthrough = true;
+          }
+        }
       } else {
         if (out_failure) *out_failure = initial_fail;
         return false;
@@ -650,10 +660,14 @@ struct ForwardSafetyEvaluator {
     for (double t = 0.0; t <= horizon + 1e-9; t += cfg.step_s) {
       if (t > 1e-9) {
         if (!scene.clear(px, py, a, cfg.clearance_extra_m, out_failure)) {
-          if (in_close_escape && escaped_travel_m <= 0.34) {
+          const double max_esc_m = rear_side_passthrough ? 0.48 : 0.34;
+          if (in_close_escape && escaped_travel_m <= max_esc_m) {
             const double cur_c = scene.min_signed_clearance(px, py, a);
-            if (cur_c >= prev_escape_c + req_step_dc && cur_c >= -0.045) {
-              prev_escape_c = cur_c;
+            const bool step_ok = rear_side_passthrough
+                                     ? (cur_c >= prev_escape_c - 0.0005 && cur_c >= 0.0)
+                                     : (cur_c >= prev_escape_c + req_step_dc && cur_c >= -0.045);
+            if (step_ok) {
+              prev_escape_c = std::max(prev_escape_c, cur_c);
             } else {
               if (out_failure) *out_failure = initial_fail;
               return false;
@@ -702,7 +716,11 @@ struct ForwardSafetyEvaluator {
         if (target_s >= curve->length - 1e-4) break;
       }
     }
-    if (in_close_escape && (escaped_travel_m >= 0.24 || prev_escape_c < start_c0_val + 0.015)) {
+    const bool end_ok =
+        !in_close_escape ||
+        (rear_side_passthrough && escaped_travel_m < 0.45) ||
+        (!rear_side_passthrough && escaped_travel_m < 0.24 && prev_escape_c >= start_c0_val + 0.015);
+    if (!end_ok) {
       if (out_failure) *out_failure = initial_fail;
       return false;
     }

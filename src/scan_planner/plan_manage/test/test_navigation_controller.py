@@ -468,6 +468,8 @@ def test_close_person_replan_stream_does_not_lock_reverse_or_peel_away(tmp_path)
     process=subprocess.Popen(cmd_args+['--ros-args',
        '-p','task_id:=synthetic_462','-p','enabled:=false','-p','max_speed_mps:=0.3',
        '-p','max_yaw_rate_radps:=0.34','-p','max_accel_mps2:=0.3','-p','min_moving_speed_mps:=0.10',
+       '-p','follow_goal_updates:=true','-p','require_final_yaw:=true',
+       '-p','arrival_enter_radius_m:=0.03','-p','arrival_exit_radius_m:=0.055',
        '-p','recovery.reverse_enabled:=true','-p','recovery.reverse_speed_mps:=0.12'],
        stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
     last=time.monotonic();last_packet=0.;last_rev_bump=0.
@@ -558,6 +560,23 @@ def test_close_person_replan_stream_does_not_lock_reverse_or_peel_away(tmp_path)
             if current.get('state')=='REVERSING' and command[0]<-0.01:
                 reversed_ok=True;break
         assert reversed_ok,f'Replan churn locked out reverse recovery! pose={pose}, current={current}'
+
+        # 3) Phase 4.6.3 Two-stage docking from 0.24 m at 80 deg off-axis heading:
+        #    Must latch ROTATING to aim at goal center, glide into <= 0.03 m, and ARRIVE cleanly!
+        bump_revision=False
+        packet.obstacles=obstacles([])
+        step(.2)
+        pose[:]=[0.0, 0.0, 0.0]
+        set_goal(0.04, 0.24)  # ~80 deg to the left, distance = 0.243 m
+        packet.goal_yaw=1.57
+        deadline=time.monotonic()+18.0
+        arrived_ok=False
+        while time.monotonic()<deadline:
+            step(.04)
+            if current.get('state')=='ARRIVED':
+                arrived_ok=True;break
+        assert arrived_ok,f'Failed 2-stage docking from 0.24 m @ 80 deg! pose={pose}, current={current}'
+        assert math.hypot(pose[0]-0.04, pose[1]-0.24)<=0.06,f'Docking center error too large: {pose}'
     finally:
         os.killpg(process.pid,signal.SIGINT)
         try:process.wait(timeout=5)
