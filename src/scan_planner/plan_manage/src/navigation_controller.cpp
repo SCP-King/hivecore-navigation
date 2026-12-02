@@ -42,6 +42,7 @@ struct ControllerTuning {
   double arrival_enter_radius_m = 0.10;
   double arrival_exit_radius_m = 0.22;  // wide enough to absorb 4WS pivot-center shift during final yaw align
   double arrival_yaw_hysteresis_rad = 0.052;  // +3 deg inside VERIFYING_ARRIVAL
+  double final_dock_wmax_radps = 0.18;  // gentle docking yaw rate to avoid post-rotation SLAM lag
 
   // Curve retention & replan adoption
   double pivot_commit_hysteresis_s = 4.5;
@@ -1320,16 +1321,23 @@ class NavigationController : public rclcpp::Node {
 
   // ---- Modular state handlers (extracted from monolithic tick()) ----
 
-  void update_verifying_arrival(double began, double v_tol, double w_tol) {
+  void update_verifying_arrival(double began, double v_tol, double w_tol, std::string& reason) {
     state_ = "VERIFYING_ARRIVAL";
-    if (measured_v_ <= v_tol && std::abs(measured_w_) <= w_tol) {
+    const bool odom_stationary = (measured_v_ <= v_tol && std::abs(measured_w_) <= w_tol);
+    const auto settle = arrival_settle_policy_.update(
+        odom_stationary, x_, y_, yaw_, began, live_limit("arrival.confirm_s"));
+    if (odom_stationary) {
       if (!arrival_since_) {
         arrival_since_ = began;
         arrival_stamp_ = now().nanoseconds();
       }
-      if (began - arrival_since_ >= live_limit("arrival.confirm_s") && measured_arrival(arrival_stamp_)) {
+      if (settle.waiting_for_pose_convergence) {
+        reason = "waiting_for_pose_convergence";
+      }
+      if (settle.ready_to_arrive && measured_arrival(arrival_stamp_)) {
         state_ = "ARRIVED";
         finished_ = arrived_ = true;
+        arrival_settle_policy_.reset();
         geometry_msgs::msg::PointStamped gp;
         gp.header.stamp = now();
         gp.header.frame_id = "map";
@@ -1580,7 +1588,7 @@ class NavigationController : public rclcpp::Node {
 
   void handle_in_place_pivot(double target_yaw, std::optional<double> explicit_w,
                              bool allow_reverse_on_blocked, double state_elapsed, double dt, double now_s,
-                             double& w, std::string& reason) {
+                             double& w, std::string& reason, bool fine_dock_pivot = false) {
     const bool was_rotating = (state_ == "ROTATING");
     state_ = "ALIGN";
     const double brake_v_lim = was_rotating ? .06 : .03;
@@ -1589,9 +1597,11 @@ class NavigationController : public rclcpp::Node {
       return;
     }
     if (sweep(target_yaw)) {
+      const double eff_wmax =
+          (fine_dock_pivot || arrival_zone_) ? std::min(wmax_, kTune.final_dock_wmax_radps) : wmax_;
       double requested = 0.;
       if (explicit_w.has_value()) {
-        requested = navigation::limit(*explicit_w, wmax_);
+        requested = navigation::limit(*explicit_w, eff_wmax);
       } else {
         double err = wrap(target_yaw - yaw_);
         if (pivot_dir_ != 0 && std::abs(err) > 2.4) {
@@ -1599,7 +1609,7 @@ class NavigationController : public rclcpp::Node {
         } else if (std::abs(err) > 1e-3) {
           pivot_dir_ = (err >= 0. ? 1 : -1);
         }
-        requested = navigation::limit(1.2 * err, wmax_);
+        requested = navigation::limit(1.2 * err, eff_wmax);
       }
       // Smooth slew-rate ramp for in-place pivot: eliminates 0 -> +-0.22 rad/s
       // single-tick jumps (11 rad/s^2) while clearing the 0.01 rad/s native floor.
@@ -2237,7 +2247,7 @@ class NavigationController : public rclcpp::Node {
         reason = "";
         pivot_dir_ = 0;
         final_approach_active_ = false;
-        update_verifying_arrival(began, .02, .03);
+        update_verifying_arrival(began, .02, .03, reason);
       } else {
         if (have_pose_ && (progress_anchor_s_ <= 0. ||
                            std::hypot(x_ - progress_anchor_x_, y_ - progress_anchor_y_) >= kTune.stagnation_xy_reset_m)) {
@@ -2462,11 +2472,12 @@ class NavigationController : public rclcpp::Node {
                 projected_fwd, packet_->chassis_geometry[6]);
             if (should_pivot_now) {
               handle_in_place_pivot(desired, std::nullopt, /*allow_reverse_on_blocked=*/true,
-                                    state_elapsed, dt, began, w, reason);
+                                    state_elapsed, dt, began, w, reason,
+                                    /*fine_dock_pivot=*/(at_goal && final_yaw_) || approach_pivot);
             } else if (near_goal) {
               handle_final_approach(distance, dt, began, v, w, reason);
             } else if (at_goal) {
-              update_verifying_arrival(began, .01, .02);
+              update_verifying_arrival(began, .01, .02, reason);
             } else if (!curve_ || hold_) {
               state_ = "WAITING_FOR_REPLAN";
               reason = "station position changed; SCAN trajectory required";
@@ -2478,6 +2489,7 @@ class NavigationController : public rclcpp::Node {
             if (state_ != "FINAL_APPROACH") final_approach_active_ = false;
             if (state_ != "MOVING" && state_ != "FINAL_APPROACH") smooth_4ws_.invalidate();
             if (state_ != "ALIGN" && state_ != "ROTATING") pivot_dir_ = 0;
+            if (state_ != "VERIFYING_ARRIVAL") arrival_settle_policy_.reset();
             if ((state_ == "ALIGN" || state_ == "ROTATING") && std::abs(wrap(desired - yaw_)) <= align_tol) {
               state_ = "SETTLING";
               settle_since_ = 0.;
@@ -2709,6 +2721,7 @@ class NavigationController : public rclcpp::Node {
   bool lattice_cache_valid_ = false;
   double lattice_cache_at_ = 0.;
   navigation::FourWsLatticeCmdResult lattice_cached_ro_{};
+  navigation::ArrivalSettlePolicy arrival_settle_policy_;
   std::mutex state_mtx_;
   rclcpp::CallbackGroup::SharedPtr sub_cb_group_;
   rclcpp::CallbackGroup::SharedPtr timer_cb_group_;

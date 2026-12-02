@@ -2015,4 +2015,91 @@ class FourWsLatticePlanner {
   int clear_nominal_streak_ = 0;
 };
 
+// ---------------------------------------------------------------------------
+// 7. Arrival Pose-Convergence Gate (Phase 4.6.5): ArrivalSettlePolicy
+//    Prevents declaring ARRIVED while SLAM backend is still pulling back
+//    post-rotation pose lag (e.g., +1 cm/s drift after a 150 deg final pivot).
+//    - Requires wheel odom stationary AND /body_pose quiet within
+//      (max_drift_xy_m, max_drift_yaw_rad) for >= max(confirm_s, min_pose_stable_s).
+//    - Caps total wait at max_wait_s so sensor noise can never deadlock arrival.
+// ---------------------------------------------------------------------------
+struct ArrivalSettleResult {
+  bool ready_to_arrive = false;
+  bool waiting_for_pose_convergence = false;
+  double stable_elapsed_s = 0.0;
+  double total_elapsed_s = 0.0;
+  double drift_xy_m = 0.0;
+};
+
+class ArrivalSettlePolicy {
+ public:
+  double min_pose_stable_s = 1.2;
+  double max_wait_s = 5.0;
+  double max_drift_xy_m = 0.008;
+  double max_drift_yaw_rad = 0.015;
+
+  void reset() {
+    active_ = false;
+    first_enter_s_ = 0.0;
+    stable_since_s_ = 0.0;
+    anchor_x_ = 0.0;
+    anchor_y_ = 0.0;
+    anchor_yaw_ = 0.0;
+  }
+
+  ArrivalSettleResult update(bool odom_stationary, double x, double y, double yaw,
+                             double now_s, double confirm_s) {
+    ArrivalSettleResult out;
+    if (!odom_stationary) {
+      reset();
+      return out;
+    }
+    if (!active_) {
+      active_ = true;
+      first_enter_s_ = now_s;
+      stable_since_s_ = now_s;
+      anchor_x_ = x;
+      anchor_y_ = y;
+      anchor_yaw_ = yaw;
+      return out;
+    }
+    const double dxy = std::hypot(x - anchor_x_, y - anchor_y_);
+    const double dyaw =
+        std::abs(std::atan2(std::sin(yaw - anchor_yaw_), std::cos(yaw - anchor_yaw_)));
+    out.drift_xy_m = dxy;
+    out.total_elapsed_s = std::max(0.0, now_s - first_enter_s_);
+
+    if (dxy > max_drift_xy_m || dyaw > max_drift_yaw_rad) {
+      anchor_x_ = x;
+      anchor_y_ = y;
+      anchor_yaw_ = yaw;
+      stable_since_s_ = now_s;
+      out.waiting_for_pose_convergence = true;
+      out.stable_elapsed_s = 0.0;
+      if (out.total_elapsed_s >= max_wait_s) {
+        out.ready_to_arrive = true;
+        out.waiting_for_pose_convergence = false;
+      }
+      return out;
+    }
+
+    out.stable_elapsed_s = std::max(0.0, now_s - stable_since_s_);
+    const double req_s = std::max(confirm_s, min_pose_stable_s);
+    if (out.stable_elapsed_s >= req_s || out.total_elapsed_s >= max_wait_s) {
+      out.ready_to_arrive = true;
+    } else if (out.stable_elapsed_s >= confirm_s) {
+      out.waiting_for_pose_convergence = true;
+    }
+    return out;
+  }
+
+ private:
+  bool active_ = false;
+  double first_enter_s_ = 0.0;
+  double stable_since_s_ = 0.0;
+  double anchor_x_ = 0.0;
+  double anchor_y_ = 0.0;
+  double anchor_yaw_ = 0.0;
+};
+
 }  // namespace navigation

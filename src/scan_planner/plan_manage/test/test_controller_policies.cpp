@@ -582,6 +582,51 @@ void test_observed_free_realtime_budget_464() {
             << ms << " ms (< 5 ms budget)\n";
 }
 
+void test_arrival_pose_convergence_gate_465() {
+  navigation::ArrivalSettlePolicy p;
+  p.min_pose_stable_s = 1.2;
+  p.max_wait_s = 5.0;
+  p.max_drift_xy_m = 0.008;
+  p.max_drift_yaw_rad = 0.015;
+
+  // 1) Quiet stationary pose: waits >= 1.2 s even when confirm_s = 0.3 s, then arrives.
+  auto r = p.update(true, -0.65, 0.56, 0.27, 10.0, 0.3);
+  assert(!r.ready_to_arrive);
+  r = p.update(true, -0.651, 0.561, 0.271, 10.5, 0.3);
+  assert(!r.ready_to_arrive && r.waiting_for_pose_convergence);
+  r = p.update(true, -0.652, 0.561, 0.271, 11.25, 0.3);
+  assert(r.ready_to_arrive);
+
+  // 2) Post-rotation SLAM pull-back (+1 cm/s in +X, exact 21:48:41 real-robot scenario):
+  //    Must NOT declare ARRIVED at t=0.4s or t=2.0s while pose is still drifting!
+  p.reset();
+  double t = 20.0;
+  double x = -0.612;
+  for (int i = 0; i < 25; ++i) {
+    x += 0.001;  // +1 cm/s at 10 Hz
+    t += 0.1;
+    r = p.update(true, x, 0.593, 0.27, t, 0.3);
+    assert(!r.ready_to_arrive);
+  }
+  // Once SLAM finishes pulling back and stays quiet for 1.2 s, it allows ARRIVED.
+  for (int i = 0; i < 13; ++i) {
+    t += 0.1;
+    r = p.update(true, x, 0.593, 0.27, t, 0.3);
+  }
+  assert(r.ready_to_arrive);
+
+  // 3) Anti-deadlock ceiling: continuous sensor jitter cannot stall forever (> max_wait_s).
+  p.reset();
+  t = 40.0;
+  x = 0.0;
+  for (int i = 0; i < 52; ++i) {
+    x += 0.01;
+    t += 0.1;
+    r = p.update(true, x, 0.0, 0.0, t, 0.3);
+  }
+  assert(r.ready_to_arrive);
+}
+
 }  // namespace
 
 int main() {
@@ -600,6 +645,7 @@ int main() {
   test_fast_stream_cloud_and_crossing_speed_yield_46();
   test_close_proximity_monotonic_escape_and_standstill_seed_462();
   test_observed_free_realtime_budget_464();
-  std::cout << "ALL 15 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  test_arrival_pose_convergence_gate_465();
+  std::cout << "ALL 16 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }
