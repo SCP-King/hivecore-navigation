@@ -360,6 +360,39 @@ void test_four_ws_arc_rollout_early_smooth_dodge_and_hysteresis() {
   std::cout << "PASS FourWsArcRollout: early 1.5m smooth dodge, hysteresis, sealed-wall fallback\n";
 }
 
+void test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller() {
+  navigation::SceneSnapshot scene;
+  navigation::FourWsLatticePlanner lattice;
+  const auto hull = make_box_hull(.40, .24);
+
+  // 1) Planner path API: obstacle directly on straight line at x=1.0, y=+0.06 ->
+  //    generates a collision-free two-stage 4WS S-curve (dodge right then curve back left!)
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{1.0, 0.06}, {1.0, 0.16}});
+  const auto path = lattice.plan_path(scene, 0.0, 0.0, 0.0, 2.2, 0.0, 0);
+  assert(path.ok);
+  assert(path.points.size() >= 10);
+  assert(path.k1 < -0.10);  // Stage 1 dodges right around obstacle on +y
+  assert(path.k2 > path.k1 + 0.15);  // Stage 2 bends back left toward (2.2, 0.0) (true S-curve!)
+  for (const auto& pt : path.points) {
+    assert(scene.clear(pt[0], pt[1], pt[2], 0.0));
+  }
+
+  // 2) Controller 50 Hz command API: same obstacle -> selects smooth two-stage S-curve!
+  const auto cmd = lattice.select_command(scene, 0., 0., 0., 0.30, 0.0, 2.0, 0.0, 0.10, 0.34, 0.25);
+  assert(cmd.active);
+  assert(cmd.v >= 0.10 && cmd.v <= 0.30);
+  assert(cmd.w < -0.05);
+  assert(cmd.selected_clear_m >= 1.50);
+
+  // 3) Open space fast path -> untouched.
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{4.0, 3.0}});
+  lattice.reset();
+  const auto open_cmd = lattice.select_command(scene, 0., 0., 0., 0.30, 0.0, 2.0, 0.0, 0.10, 0.34, 0.25);
+  assert(!open_cmd.active);
+  assert(std::abs(open_cmd.v - 0.30) < 1e-9 && std::abs(open_cmd.w) < 1e-9);
+  std::cout << "PASS FourWsLatticePlanner: unified 2-stage S-curve for both planner & 50Hz controller\n";
+}
+
 }  // namespace
 
 int main() {
@@ -373,6 +406,7 @@ int main() {
   test_four_ws_smooth_filter_all_routes();
   test_planar_cbf_filter_deflects_smoothly_and_never_accelerates();
   test_four_ws_arc_rollout_early_smooth_dodge_and_hysteresis();
-  std::cout << "ALL 10 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller();
+  std::cout << "ALL 11 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }

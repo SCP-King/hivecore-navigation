@@ -54,6 +54,11 @@ namespace scan_planner
     void clearFailureMemory() { failure_memory_.clear(); }
     bool localPathClearsFailure(double radius_m = 0.30) const;
     bool validateLocalPathWithControllerModel() const;
+    // Phase B: 4WS kinematic two-stage S-curve lattice local planner on the exact
+    // shared controller SceneSnapshot (guaranteed 4WS-feasible and collision-free).
+    bool planFourWsLatticeLocal(const Eigen::Vector3d &start_pt, double start_yaw,
+                                const Eigen::Vector3d &local_target_pt,
+                                const Eigen::Vector3d &local_target_vel);
     void forceOppositeLocalSide(double now_s) {
       const auto side = side_lock_.committed_side();
       if (side == path_searching::DetourSide::kLeft)

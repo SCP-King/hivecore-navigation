@@ -141,6 +141,7 @@ flowchart LR
 | `recovery.reverse_timeout_s` | `10.0` | `config/navigation.yaml:35` | `navigation_controller.cpp:170` 校验 `[0.5, 30.0]` | 需 > `reverse_distance_m / reverse_speed_mps` |
 | `recovery.reverse_max_attempts` | `4` | `config/navigation.yaml:36` | `navigation_controller.cpp:171` 校验 `[1, 5]` | 前进超过 `1.5 m` 后自动重置配额与 `anti_lock_resets_` |
 | `detour_active_` 退出条件 | `departed ≥ 0.90m` 且前方 `1.50m` 清空，或超时 `8.0s` | `scan_replan_fsm.cpp:1615-1645` | 绕行期间屏蔽 `alignGlobalPrefixToLocal` 和 `checkAndRepairDirtyGlobal` | 退出后设 `force_global_refresh_ = true` 从当前 `odom` 重锚定全局路径 |
+| `FourWsLatticeConfig`（4.5B 统一两段 S 弯晶格） | `stage1=0.90m`、`stage2=0.90m`、`max_curvature=1.35`（`R≥0.74m`） | `controller_policies.hpp`、`planner_manager.cpp`、`navigation_controller.cpp` | **规划层与 50 Hz 控制层共用同一套 `FourWsLatticePlanner` + `SceneSnapshot`**；`max_curvature` 必须满足底盘 4WS 转向率限制，否则 `trajectory_monitor` 会降速 | 改 `max_curvature` 时同步核对 `live_scan.launch.py:462`（`min_turn_radius=0.65`） |
 
 ---
 

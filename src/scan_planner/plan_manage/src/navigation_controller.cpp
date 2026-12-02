@@ -231,6 +231,17 @@ class NavigationController : public rclcpp::Node {
     progress_ = create_publisher<Progress>("/n01/navigation/progress", 10);
     reached_ = create_publisher<geometry_msgs::msg::PointStamped>("/n01/navigation/goal_reached", 10);
     replan_ = create_publisher<std_msgs::msg::Bool>("/n01/navigation/replan", 10);
+    global_path_sub_ = create_subscription<nav_msgs::msg::Path>(
+        "/planning/global_path", rclcpp::QoS(1).reliable().transient_local(),
+        [this](nav_msgs::msg::Path::ConstSharedPtr m) {
+          global_guide_.clear();
+          if (!m || m->poses.size() < 2) return;
+          global_guide_.reserve(m->poses.size());
+          for (const auto& ps : m->poses) {
+            const double gx = ps.pose.position.x, gy = ps.pose.position.y;
+            if (std::isfinite(gx) && std::isfinite(gy)) global_guide_.push_back({gx, gy});
+          }
+        });
     own_gid_ = cmd_->get_gid();
     auto sensor = rclcpp::SensorDataQoS();
     observe_ = create_subscription<geometry_msgs::msg::Twist>(
@@ -1611,10 +1622,32 @@ class NavigationController : public rclcpp::Node {
     smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
     arc_rollout_active_ = false;
     if (scene_snapshot_.valid() && distance > final_approach_radius_ && v > 1e-4) {
-      const auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + 1.50));
-      const auto ro = arc_rollout_.select(
-          scene_snapshot_, x_, y_, yaw_, v, w,
-          rollout_goal.x, rollout_goal.y,
+      // Phase B: score two-stage 4WS S-curves directly toward the live global A*
+      // guide polyline (1.8 m ahead), falling back to the local curve lookahead.
+      auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + 1.80));
+      double gx = rollout_goal.x, gy = rollout_goal.y;
+      if (global_guide_.size() >= 2) {
+        size_t best_i = 0;
+        double best_d2 = 1e18;
+        for (size_t i = 0; i < global_guide_.size(); ++i) {
+          const double d2 = (global_guide_[i][0] - x_) * (global_guide_[i][0] - x_) +
+                            (global_guide_[i][1] - y_) * (global_guide_[i][1] - y_);
+          if (d2 < best_d2) { best_d2 = d2; best_i = i; }
+        }
+        if (best_d2 <= 2.25) {  // within 1.5 m of global guide
+          double acc = 0.0;
+          size_t idx = best_i;
+          while (idx + 1 < global_guide_.size() && acc < 1.80) {
+            acc += std::hypot(global_guide_[idx + 1][0] - global_guide_[idx][0],
+                              global_guide_[idx + 1][1] - global_guide_[idx][1]);
+            ++idx;
+          }
+          gx = global_guide_[idx][0];
+          gy = global_guide_[idx][1];
+        }
+      }
+      const auto ro = lattice_planner_.select_command(
+          scene_snapshot_, x_, y_, yaw_, v, w, gx, gy,
           min_cruise_v, wmax_, std::min(accel_, packet_->max_accel));
       if (ro.active) {
         v = ro.v;
@@ -2227,7 +2260,7 @@ class NavigationController : public rclcpp::Node {
       speed_limit_sources += r;
     };
     if (speed_safety_scale_enabled_ && steering_scale_ < .999) add_limit("steering_scale");
-    if (arc_rollout_active_) add_limit("arc_rollout");
+    if (arc_rollout_active_) add_limit("lattice_4ws");
     if (cbf_active_) add_limit("cbf");
     if (safety_reductions > 0) add_limit("collision_reduction");
     if (admitted_speed_ > 0. && admitted_speed_ < vmax_ - .001) add_limit("admitted_speed");
@@ -2266,6 +2299,8 @@ class NavigationController : public rclcpp::Node {
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr health_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
   rclcpp::Subscription<Packet>::SharedPtr trajectory_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr global_path_sub_;
+  std::vector<std::array<double, 2>> global_guide_;
   rclcpp::TimerBase::SharedPtr timer_;
   navigation::SceneSnapshot scene_snapshot_;
   navigation::PivotHysteresisPolicy pivot_policy_;
@@ -2273,7 +2308,7 @@ class NavigationController : public rclcpp::Node {
   navigation::CorridorClearanceGate corridor_gate_;
   navigation::ObstructionRecoveryPolicy recovery_policy_;
   navigation::FourWsSmoothFilter smooth_4ws_;
-  navigation::FourWsArcRollout arc_rollout_;
+  navigation::FourWsLatticePlanner lattice_planner_;
   navigation::PlanarCbfFilter cbf_filter_;
   bool cbf_enabled_ = true;
   bool cbf_active_ = false;

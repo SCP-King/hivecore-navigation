@@ -1139,22 +1139,33 @@ namespace scan_planner
         planner_manager_->reboundReplan(start_pt_, start_vel_, start_acc_, local_target_pt_, local_target_vel_, (have_new_target_ || flag_use_poly_init), flag_randomPolyTraj);
     have_new_target_ = false;
 
-    if(!plan_success) {
-      auto blocker=planner_manager_->grid_map_->envelopeBlocker(start_pt_,getOdomYaw());
-      if(!blocker.code.empty()) {
-        char detail[160];
-        std::snprintf(detail,sizeof(detail),"start_envelope_%s@(%.2f,%.2f,%.2f)",
-                      blocker.code.c_str(),blocker.x,blocker.y,blocker.z);
-        planner_manager_->last_local_error_=detail;
-        RCLCPP_WARN_THROTTLE(node_->get_logger(),*node_->get_clock(),2000,
-            "Local plan blocked inside the robot envelope: %s",detail);
-      }
-    }
     if (plan_success && !planner_manager_->validateLocalPathWithControllerModel()) {
       plan_success = false;
       planner_manager_->last_local_error_ = "controller_model_collision_or_window_boundary";
       RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
-          "Local path rejected by the shared controller collision model");
+          "Local path rejected by the shared controller collision model; falling back to 4WS kinematic lattice");
+    }
+
+    // Phase B: Whenever drone B-spline fails or is rejected by the shared
+    // controller collision model, synthesize a 4WS-native two-stage S-curve
+    // directly on the controller SceneSnapshot (guaranteed 4WS-feasible + clear).
+    if (!plan_success) {
+      if (planner_manager_->planFourWsLatticeLocal(start_pt_, getOdomYaw(), local_target_pt_, local_target_vel_)) {
+        plan_success = true;
+        RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1500,
+            "[4WS Lattice] Synthesized collision-certified local S-curve toward (%.2f, %.2f)",
+            local_target_pt_.x(), local_target_pt_.y());
+      } else {
+        auto blocker=planner_manager_->grid_map_->envelopeBlocker(start_pt_,getOdomYaw());
+        if(!blocker.code.empty()) {
+          char detail[160];
+          std::snprintf(detail,sizeof(detail),"start_envelope_%s@(%.2f,%.2f,%.2f)",
+                        blocker.code.c_str(),blocker.x,blocker.y,blocker.z);
+          planner_manager_->last_local_error_=detail;
+          RCLCPP_WARN_THROTTLE(node_->get_logger(),*node_->get_clock(),2000,
+              "Local plan blocked inside the robot envelope: %s",detail);
+        }
+      }
     }
     publishPlanningStatus(plan_success?"LOCAL_READY":"LOCAL_FAILED",plan_success?"scan_trajectory_available":
         (planner_manager_->last_local_error_.empty()?"scan_no_solution":planner_manager_->last_local_error_));

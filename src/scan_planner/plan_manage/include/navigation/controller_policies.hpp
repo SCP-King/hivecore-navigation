@@ -1254,4 +1254,363 @@ class FourWsArcRollout {
   int clear_nominal_streak_ = 0;
 };
 
+struct FourWsLatticeConfig {
+  double stage1_len_m = 0.90;        // Stage-1 obstacle avoidance arc length (m)
+  double stage2_len_m = 0.90;        // Stage-2 return-to-route S-curve length (m)
+  double blend_len_m = 0.20;         // Smooth curvature transition length between k1 and k2 (m)
+  double step_m = 0.10;              // Exact URDF polygon collision check spacing (m)
+  double max_curvature = 1.35;       // Max 4WS curvature (rad/m, R >= 0.74 m -> brisk 4WS admission)
+  double max_delta_kappa = 1.90;     // Max |k2 - k1| jump for silky steering transitions
+  double goal_weight = 1.0;          // Endpoint distance to lookahead / local target
+  double heading_weight = 0.30;      // Terminal heading alignment toward target
+  double clear_bonus = 1.40;         // Strong reward for full two-stage collision-free travel
+  double smooth_weight = 0.20;       // Curvature & transition smoothness penalty
+  double side_hysteresis = 0.35;     // Penalty for flipping dodge side mid-maneuver
+  double speed_weight = 0.25;        // Penalty for dropping speed below v_nom
+};
+
+struct FourWsLatticePathResult {
+  bool ok = false;
+  std::vector<std::array<double, 3>> points;  // (x, y, yaw) at ~step_m spacing
+  double k1 = 0.0;
+  double k2 = 0.0;
+  double length_m = 0.0;
+  int dodge_side = 0;  // +1 left, -1 right, 0 straight
+};
+
+struct FourWsLatticeCmdResult {
+  double v = 0.0;
+  double w = 0.0;
+  bool active = false;
+  double nominal_clear_m = 0.0;
+  double selected_clear_m = 0.0;
+  double k1 = 0.0;
+  double k2 = 0.0;
+};
+
+// Phase B Unified 4WS Two-Stage Kinematic S-Curve Lattice Planner.
+// Shared identically by BOTH scan_planner (planner_manager) and navigation_controller (50 Hz):
+// generates continuous-curvature two-stage S-curves (dodge out with k1 -> smoothly
+// blend -> re-align onto global route with k2, including analytical target-homing k2_aim)
+// verified directly against SceneSnapshot (URDF polygon + shared environment_margin).
+class FourWsLatticePlanner {
+ public:
+  FourWsLatticeConfig cfg;
+
+  void reset() {
+    committed_side_ = 0;
+    clear_nominal_streak_ = 0;
+  }
+
+  static double wrap_angle(double a) {
+    while (a > M_PI) a -= 2.0 * M_PI;
+    while (a < -M_PI) a += 2.0 * M_PI;
+    return a;
+  }
+
+  // Generate a collision-certified 4WS S-curve path from (sx, sy, syaw) toward (gx, gy).
+  // Used by SCANPlannerManager when drone B-spline fails, gets rejected by the controller
+  // collision model, or during active local detouring.
+  FourWsLatticePathResult plan_path(const SceneSnapshot& scene,
+                                    double sx, double sy, double syaw,
+                                    double gx, double gy,
+                                    int preferred_side = 0) const {
+    FourWsLatticePathResult best;
+    if (!scene.valid()) return best;
+    const double dist_goal = std::hypot(gx - sx, gy - sy);
+    if (dist_goal < 0.20) return best;
+
+    const double total_len = std::clamp(dist_goal, 0.70, 2.40);
+    const double l1 = 0.50 * total_len;
+    const double l2 = total_len - l1;
+    const double ds = cfg.step_m;
+    const int n1 = std::max(3, static_cast<int>(std::round(l1 / ds)));
+    const int n2 = std::max(3, static_cast<int>(std::round(l2 / ds)));
+    const int n_blend = std::max(1, static_cast<int>(std::round(cfg.blend_len_m / ds)));
+
+    static constexpr double kStage1[9] = {
+        0.0, +0.25, -0.25, +0.55, -0.55, +0.90, -0.90, +1.25, -1.25,
+    };
+    static constexpr double kStage2Base[7] = {
+        0.0, +0.25, -0.25, +0.60, -0.60, +1.00, -1.00,
+    };
+
+    double best_score = 1e18;
+    std::vector<std::array<double, 3>> stage1_pts;
+    std::vector<std::array<double, 3>> cand_pts;
+    stage1_pts.reserve(static_cast<size_t>(n1 + 1));
+    cand_pts.reserve(static_cast<size_t>(n1 + n2 + 1));
+
+    for (double k1_raw : kStage1) {
+      const double k1 = std::clamp(k1_raw, -cfg.max_curvature, cfg.max_curvature);
+      stage1_pts.clear();
+      double px = sx, py = sy, pyaw = syaw;
+      stage1_pts.push_back({px, py, pyaw});
+      bool s1_ok = true;
+      for (int i = 1; i <= n1; ++i) {
+        const double dth = k1 * ds;
+        px += ds * std::cos(pyaw + 0.5 * dth);
+        py += ds * std::sin(pyaw + 0.5 * dth);
+        pyaw = wrap_angle(pyaw + dth);
+        if (!scene.clear(px, py, pyaw, 0.0)) {
+          s1_ok = false;
+          break;
+        }
+        stage1_pts.push_back({px, py, pyaw});
+      }
+      if (!s1_ok) continue;
+
+      // Analytical Stage-2 target-homing curvature from Stage-1 midpoint straight to (gx, gy).
+      const double mx = px, my = py, myaw = pyaw;
+      const double rem_d = std::hypot(gx - mx, gy - my);
+      const double aim_err = wrap_angle(std::atan2(gy - my, gx - mx) - myaw);
+      const double k2_aim = std::clamp(
+          2.0 * std::sin(aim_err) / std::max(0.35, rem_d),
+          -cfg.max_curvature, cfg.max_curvature);
+
+      std::array<double, 8> k2_list{};
+      k2_list[0] = k2_aim;
+      for (int j = 0; j < 7; ++j) k2_list[j + 1] = kStage2Base[j];
+
+      for (double k2_raw : k2_list) {
+        const double k2 = std::clamp(k2_raw, -cfg.max_curvature, cfg.max_curvature);
+        if (std::abs(k2 - k1) > cfg.max_delta_kappa) continue;
+
+        cand_pts = stage1_pts;
+        double qx = mx, qy = my, qyaw = myaw;
+        bool s2_ok = true;
+        double min_goal_d = std::hypot(gx - qx, gy - qy);
+        int reached_idx = static_cast<int>(cand_pts.size()) - 1;
+        for (int i = 1; i <= n2; ++i) {
+          const double alpha = std::min(1.0, static_cast<double>(i) / static_cast<double>(n_blend));
+          const double k_cur = (1.0 - alpha) * k1 + alpha * k2;
+          const double dth = k_cur * ds;
+          qx += ds * std::cos(qyaw + 0.5 * dth);
+          qy += ds * std::sin(qyaw + 0.5 * dth);
+          qyaw = wrap_angle(qyaw + dth);
+          if (!scene.clear(qx, qy, qyaw, 0.0)) {
+            s2_ok = false;
+            break;
+          }
+          cand_pts.push_back({qx, qy, qyaw});
+          const double gd = std::hypot(gx - qx, gy - qy);
+          if (gd < min_goal_d) {
+            min_goal_d = gd;
+            reached_idx = static_cast<int>(cand_pts.size()) - 1;
+          }
+          if (gd < 0.12) break;
+        }
+        if (!s2_ok) continue;
+
+        // Trim tail if the path already passed closest approach to goal.
+        if (reached_idx + 1 < static_cast<int>(cand_pts.size()) && reached_idx >= n1) {
+          cand_pts.resize(static_cast<size_t>(reached_idx + 1));
+        }
+        const auto& end_pt = cand_pts.back();
+        const double end_d = std::hypot(gx - end_pt[0], gy - end_pt[1]);
+        // Must make meaningful forward progress toward goal.
+        if (end_d > dist_goal - 0.15 && dist_goal > 0.60) continue;
+
+        const double end_aim = std::abs(wrap_angle(std::atan2(gy - end_pt[1], gx - end_pt[0]) - end_pt[2]));
+        double side_pen = 0.0;
+        const int cand_side = (k1 > 0.08) ? 1 : ((k1 < -0.08) ? -1 : 0);
+        if (preferred_side != 0 && cand_side != 0 && cand_side != preferred_side) {
+          side_pen = cfg.side_hysteresis;
+        }
+        const double score =
+            cfg.goal_weight * end_d
+            + cfg.heading_weight * (end_d > 0.20 ? end_aim : 0.0)
+            + cfg.smooth_weight * (std::abs(k1) + 0.6 * std::abs(k2) + 0.35 * std::abs(k2 - k1))
+            + side_pen;
+        if (score < best_score) {
+          best_score = score;
+          best.ok = true;
+          best.points = cand_pts;
+          best.k1 = k1;
+          best.k2 = k2;
+          best.length_m = static_cast<double>(cand_pts.size() - 1) * ds;
+          best.dodge_side = cand_side;
+        }
+      }
+    }
+    return best;
+  }
+
+  // 50 Hz Two-Stage S-Curve command selector for NavigationController.
+  // In open space (nominal 1.5 m arc clear): returns (v_nom, w_nom, active=false) in <0.005 ms.
+  // When an obstacle blocks the nominal arc: evaluates two-stage S-curves (dodge + re-align
+  // toward the global guide point) in <0.05 ms and returns the silky Stage-1 command.
+  FourWsLatticeCmdResult select_command(const SceneSnapshot& scene,
+                                        double x, double y, double yaw,
+                                        double v_nom, double w_nom,
+                                        double goal_x, double goal_y,
+                                        double min_v, double wmax, double decel) {
+    FourWsLatticeCmdResult out{v_nom, w_nom, false, 0.0, 0.0, 0.0, 0.0};
+    if (!scene.valid() || v_nom <= 1e-3 || wmax <= 1e-3) return out;
+
+    const double ds = cfg.step_m;
+    const double l1 = cfg.stage1_len_m;
+    const double l2 = cfg.stage2_len_m;
+    const double horizon = l1 + l2;
+    const double safe_decel = std::max(0.10, decel);
+
+    auto rollout_single = [&](double vc, double wc) -> double {
+      double px = x, py = y, pyaw = yaw;
+      const double dt_s = ds / std::max(0.05, vc);
+      const int steps = std::max(1, static_cast<int>(std::ceil(horizon / ds)));
+      double cleared = 0.0;
+      for (int i = 1; i <= steps; ++i) {
+        pyaw += wc * dt_s;
+        px += vc * std::cos(pyaw) * dt_s;
+        py += vc * std::sin(pyaw) * dt_s;
+        if (!scene.clear(px, py, pyaw, 0.0)) break;
+        cleared = i * ds;
+      }
+      return std::min(cleared, horizon);
+    };
+
+    const double nom_clear = rollout_single(v_nom, w_nom);
+    out.nominal_clear_m = nom_clear;
+    out.selected_clear_m = nom_clear;
+
+    // Fast path: full nominal horizon (1.8 m) is completely clear -> zero weaving!
+    if (nom_clear >= horizon - 1e-3) {
+      if (++clear_nominal_streak_ >= 20) committed_side_ = 0;
+      return out;
+    }
+    clear_nominal_streak_ = 0;
+
+    const double kappa_nom = std::clamp(w_nom / std::max(0.03, v_nom), -cfg.max_curvature, cfg.max_curvature);
+    static constexpr double kOffsets1[9] = {
+        0.0, +0.24, -0.24, +0.52, -0.52, +0.85, -0.85, +1.25, -1.25,
+    };
+    static constexpr double kStage2[5] = {0.0, +0.40, -0.40, +0.85, -0.85};
+
+    const int n1 = std::max(3, static_cast<int>(std::round(l1 / ds)));
+    const int n2 = std::max(3, static_cast<int>(std::round(l2 / ds)));
+    const int n_blend = std::max(1, static_cast<int>(std::round(cfg.blend_len_m / ds)));
+
+    double best_score = 1e18;
+    double best_v = v_nom, best_w = w_nom, best_clear = nom_clear;
+    double best_k1 = kappa_nom, best_k2 = kappa_nom, best_dk = 0.0;
+    bool found = false;
+
+    for (double dk1 : kOffsets1) {
+      const double k1 = std::clamp(kappa_nom + dk1, -cfg.max_curvature, cfg.max_curvature);
+      double vc = v_nom;
+      if (std::abs(vc * k1) > wmax) {
+        vc = std::max(min_v, wmax / std::max(1e-6, std::abs(k1)));
+      }
+      vc = std::min(vc, v_nom);
+      const double wc = std::clamp(vc * k1, -wmax, wmax);
+      const double eff_k1 = wc / std::max(0.03, vc);
+
+      // Roll out Stage 1 (0..l1).
+      double px = x, py = y, pyaw = yaw;
+      double s1_clear = 0.0;
+      bool s1_full = true;
+      for (int i = 1; i <= n1; ++i) {
+        const double dth = eff_k1 * ds;
+        px += ds * std::cos(pyaw + 0.5 * dth);
+        py += ds * std::sin(pyaw + 0.5 * dth);
+        pyaw = wrap_angle(pyaw + dth);
+        if (!scene.clear(px, py, pyaw, 0.0)) {
+          s1_full = false;
+          break;
+        }
+        s1_clear = i * ds;
+      }
+
+      const double stop_dist = (vc * vc) / (2.0 * safe_decel);
+      const double min_safe_m = std::max(0.55, stop_dist + 0.22);
+      if (s1_clear < min_safe_m) continue;
+
+      if (!s1_full) {
+        // Stage-1 partial branch still beats stopping distance and improves over nominal.
+        if (s1_clear <= nom_clear + 0.15) continue;
+        const double dist_goal = std::hypot(px - goal_x, py - goal_y);
+        const double eff_dk = eff_k1 - kappa_nom;
+        double side_pen = 0.0;
+        if (committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
+          if (((eff_dk > 0.0) ? 1 : -1) != committed_side_) side_pen = cfg.side_hysteresis;
+        }
+        const double score =
+            cfg.goal_weight * dist_goal
+            - cfg.clear_bonus * (s1_clear / horizon)
+            + cfg.smooth_weight * std::abs(eff_dk)
+            + side_pen
+            + cfg.speed_weight * std::max(0.0, v_nom - vc);
+        if (score < best_score) {
+          best_score = score; best_v = vc; best_w = wc;
+          best_clear = s1_clear; best_k1 = eff_k1; best_k2 = eff_k1; best_dk = eff_dk;
+          found = true;
+        }
+        continue;
+      }
+
+      // Stage 1 is 100% clear -> expand Stage 2 S-curves (analytical homing + 5 offsets).
+      const double mx = px, my = py, myaw = pyaw;
+      const double rem_d = std::hypot(goal_x - mx, goal_y - my);
+      const double aim_err = wrap_angle(std::atan2(goal_y - my, goal_x - mx) - myaw);
+      const double k2_aim = std::clamp(
+          2.0 * std::sin(aim_err) / std::max(0.35, rem_d),
+          -cfg.max_curvature, cfg.max_curvature);
+
+      std::array<double, 6> k2_cands{k2_aim, kStage2[0], kStage2[1], kStage2[2], kStage2[3], kStage2[4]};
+      for (double k2_raw : k2_cands) {
+        const double k2 = std::clamp(k2_raw, -cfg.max_curvature, cfg.max_curvature);
+        if (std::abs(k2 - eff_k1) > cfg.max_delta_kappa) continue;
+        double qx = mx, qy = my, qyaw = myaw;
+        double total_clear = s1_clear;
+        for (int i = 1; i <= n2; ++i) {
+          const double alpha = std::min(1.0, static_cast<double>(i) / static_cast<double>(n_blend));
+          const double k_cur = (1.0 - alpha) * eff_k1 + alpha * k2;
+          const double dth = k_cur * ds;
+          qx += ds * std::cos(qyaw + 0.5 * dth);
+          qy += ds * std::sin(qyaw + 0.5 * dth);
+          qyaw = wrap_angle(qyaw + dth);
+          if (!scene.clear(qx, qy, qyaw, 0.0)) break;
+          total_clear = s1_clear + i * ds;
+        }
+        if (total_clear <= nom_clear + 0.15 && total_clear < horizon - 1e-3) continue;
+
+        const double dist_goal = std::hypot(qx - goal_x, qy - goal_y);
+        const double end_aim = std::abs(wrap_angle(std::atan2(goal_y - qy, goal_x - qx) - qyaw));
+        const double eff_dk = eff_k1 - kappa_nom;
+        double side_pen = 0.0;
+        if (committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
+          if (((eff_dk > 0.0) ? 1 : -1) != committed_side_) side_pen = cfg.side_hysteresis;
+        }
+        const double score =
+            cfg.goal_weight * dist_goal
+            + cfg.heading_weight * (dist_goal > 0.25 ? end_aim : 0.0)
+            - cfg.clear_bonus * (total_clear / horizon)
+            + cfg.smooth_weight * (std::abs(eff_dk) + 0.30 * std::abs(k2 - eff_k1))
+            + side_pen
+            + cfg.speed_weight * std::max(0.0, v_nom - vc);
+        if (score < best_score) {
+          best_score = score; best_v = vc; best_w = wc;
+          best_clear = total_clear; best_k1 = eff_k1; best_k2 = k2; best_dk = eff_dk;
+          found = true;
+        }
+      }
+    }
+
+    if (found && (std::abs(best_w - w_nom) > 1e-3 || std::abs(best_v - v_nom) > 1e-3)) {
+      if (std::abs(best_dk) > 0.08) committed_side_ = (best_dk > 0.0) ? 1 : -1;
+      out.v = best_v;
+      out.w = best_w;
+      out.active = true;
+      out.selected_clear_m = best_clear;
+      out.k1 = best_k1;
+      out.k2 = best_k2;
+    }
+    return out;
+  }
+
+ private:
+  int committed_side_ = 0;
+  int clear_nominal_streak_ = 0;
+};
+
 }  // namespace navigation

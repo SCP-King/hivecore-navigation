@@ -1049,6 +1049,90 @@ bool SCANPlannerManager::validateLocalPathWithControllerModel() const
   return true;
 }
 
+bool SCANPlannerManager::planFourWsLatticeLocal(const Eigen::Vector3d &start_pt, double start_yaw,
+                                                const Eigen::Vector3d &local_target_pt,
+                                                const Eigen::Vector3d &local_target_vel)
+{
+  if (!grid_map_) return false;
+  std::vector<std::array<double, 2>> hull;
+  const Eigen::Rotation2Dd to_body(-grid_map_->getBodyYaw());
+  for (const auto &v : grid_map_->getFootprintPolygon()) {
+    const auto body = to_body * v;
+    hull.push_back({body.x(), body.y()});
+  }
+  if (hull.size() < 3) return false;
+  const auto lo = grid_map_->getLocalMinimum();
+  const auto hi = grid_map_->getLocalMaximum();
+  std::array<double, 4> bounds{lo.x(), lo.y(), hi.x(), hi.y()};
+  std::vector<std::array<double, 2>> obstacles;
+  for (const auto &p : grid_map_->getLiveObstaclePoints())
+    obstacles.push_back({p.x(), p.y()});
+  if (grid_map_->hasGlobalGrid()) {
+    const auto &global_cloud = grid_map_->getGlobalOccupancyCloud();
+    const double pad = 0.5;
+    for (const auto &pt : global_cloud.points) {
+      if (pt.x >= lo.x() - pad && pt.x <= hi.x() + pad &&
+          pt.y >= lo.y() - pad && pt.y <= hi.y() + pad) {
+        obstacles.push_back({static_cast<double>(pt.x), static_cast<double>(pt.y)});
+      }
+    }
+  }
+  navigation::SceneSnapshot scene;
+  scene.build(hull, bounds, {start_pt.x(), start_pt.y()},
+              100.0, grid_map_->getFootprintRadius(), obstacles, false, 0.10, {});
+
+  navigation::FourWsLatticePlanner lattice;
+  const auto res = lattice.plan_path(
+      scene, start_pt.x(), start_pt.y(), start_yaw,
+      local_target_pt.x(), local_target_pt.y(),
+      side_lock_.committed_side_int());
+  if (!res.ok || res.points.size() < 4) return false;
+
+  std::vector<Eigen::Vector3d> pts;
+  pts.reserve(res.points.size());
+  const double z0 = start_pt.z(), z1 = local_target_pt.z();
+  const size_t n = res.points.size();
+  for (size_t i = 0; i < n; ++i) {
+    const double u = static_cast<double>(i) / static_cast<double>(n - 1);
+    pts.emplace_back(res.points[i][0], res.points[i][1], z0 + u * (z1 - z0));
+  }
+  const double nominal_v = std::clamp(pp_.max_vel_ * 0.85, 0.15, 0.40);
+  const double seg_len = std::max(0.05, res.length_m / static_cast<double>(n - 1));
+  const double ts = std::max(0.10, seg_len / nominal_v);
+
+  std::vector<Eigen::Vector3d> derivatives;
+  derivatives.push_back(Eigen::Vector3d(std::cos(start_yaw), std::sin(start_yaw), 0.0) * nominal_v);
+  const double end_yaw = res.points.back()[2];
+  const Eigen::Vector3d end_vel =
+      (local_target_vel.head<2>().norm() > 0.05)
+          ? Eigen::Vector3d(std::cos(end_yaw) * nominal_v, std::sin(end_yaw) * nominal_v, 0.0)
+          : Eigen::Vector3d(0.0, 0.0, 0.0);
+  derivatives.push_back(end_vel);
+  derivatives.push_back(Eigen::Vector3d::Zero());
+  derivatives.push_back(Eigen::Vector3d::Zero());
+
+  Eigen::MatrixXd ctrl_pts;
+  UniformBspline::parameterizeToBspline(ts, pts, derivatives, ctrl_pts);
+  UniformBspline pos(ctrl_pts, 3, ts);
+  pos.setPhysicalLimits(pp_.max_vel_, pp_.max_acc_, pp_.feasibility_tolerance_);
+  updateTrajInfo(pos, node_->now());
+  if (!validateLocalPathWithControllerModel()) return false;
+
+  std::vector<std::array<double, 2>> sampled_xy;
+  sampled_xy.reserve(7);
+  const double dur = pos.getTimeSum();
+  for (int k = 0; k <= 6; ++k) {
+    const Eigen::Vector3d pt = pos.evaluateDeBoorT(dur * (static_cast<double>(k) / 6.0));
+    sampled_xy.push_back({pt.x(), pt.y()});
+  }
+  side_lock_.observe_committed_path(
+      start_pt.x(), start_pt.y(), local_target_pt.x(), local_target_pt.y(),
+      sampled_xy, node_->now().seconds());
+  continuous_failures_count_ = 0;
+  last_local_error_.clear();
+  return true;
+}
+
 void SCANPlannerManager::addFailureMemory(const Eigen::Vector3d &position, double yaw, double now_s)
 {
   if (!position.allFinite() || !std::isfinite(now_s)) return;
