@@ -518,7 +518,7 @@ class NavigationController : public rclcpp::Node {
           if (coordinate_fault_ || m->header.frame_id != "map" || id <= goal_) return;
           if (goal_ && !follow_updates_) {
             finished_ = true;
-            state_ = "GOAL_CHANGED";
+            transition_to("GOAL_CHANGED", steady());
             terminal_reason_ = "accepted_goal_changed";
             return;
           }
@@ -774,7 +774,7 @@ class NavigationController : public rclcpp::Node {
     if (goal_ && m.goal_id < goal_) return false;
     if (goal_ && m.goal_id != goal_ && !follow_updates_) {
       finished_ = true;
-      state_ = "GOAL_CHANGED";
+      transition_to("GOAL_CHANGED", steady());
       terminal_reason_ = "accepted_goal_changed";
       return false;
     }
@@ -854,7 +854,7 @@ class NavigationController : public rclcpp::Node {
     if (!map_id_.empty() && m->map_id != map_id_) {
       coordinate_fault_ = true;
       finished_ = true;
-      state_ = "FAILED";
+      transition_to("FAILED", steady());
       terminal_reason_ = "map_or_coordinate_model_changed";
       return;
     }
@@ -1269,6 +1269,53 @@ class NavigationController : public rclcpp::Node {
     }
     out_w = 0.;
     return false;
+  }
+
+  // Centralized state transition hook (Phase 4.6.11): guarantees every state exit
+  // automatically cleans up its scoped local latches/timers so scattered branches
+  // can never leave stale flags behind.
+  void on_state_exit(const std::string& prev, const std::string& next) {
+    if (prev == "FINAL_APPROACH" && next != "FINAL_APPROACH") {
+      final_approach_active_ = false;
+      final_approach_bad_since_ = 0.;
+    }
+    if ((prev == "MOVING" || prev == "FINAL_APPROACH") &&
+        (next != "MOVING" && next != "FINAL_APPROACH")) {
+      smooth_4ws_.invalidate();
+    }
+    if (prev == "MOVING" && next != "MOVING") {
+      low_speed_since_ = 0.;
+    }
+    if ((prev == "ALIGN" || prev == "ROTATING") &&
+        (next != "ALIGN" && next != "ROTATING")) {
+      pivot_dir_ = 0;
+    }
+    if (prev == "VERIFYING_ARRIVAL" && next != "VERIFYING_ARRIVAL") {
+      arrival_since_ = 0.;
+      arrival_settle_policy_.reset();
+    }
+    if (prev == "SETTLING" && next != "SETTLING") {
+      settle_since_ = 0.;
+      settle_enter_s_ = 0.;
+    }
+    if (prev == "SAFETY_HOLD" && next != "SAFETY_HOLD") {
+      safety_release_since_ = 0.;
+    }
+    if (prev == "REVERSING" && next != "REVERSING") {
+      reverse_active_ = false;
+    }
+    if (prev == "REAR_LOOK_SCAN" && next != "REAR_LOOK_SCAN") {
+      rear_look_active_ = false;
+    }
+  }
+
+  void transition_to(const std::string& next_state, double now_s) {
+    if (next_state != last_state_) {
+      on_state_exit(last_state_, next_state);
+      last_state_ = next_state;
+      state_since_ = now_s;
+    }
+    state_ = next_state;
   }
 
   bool is_same_failed_hit(double now_s, double radius_m) const {
@@ -2521,10 +2568,6 @@ class NavigationController : public rclcpp::Node {
               handle_cruise_moving(p, distance, route_yaw, align_tol, terminal, can_pivot, dt, began,
                                    v, w, v_before_scale, safety_reductions, reason);
             }
-            if (state_ != "FINAL_APPROACH") final_approach_active_ = false;
-            if (state_ != "MOVING" && state_ != "FINAL_APPROACH") smooth_4ws_.invalidate();
-            if (state_ != "ALIGN" && state_ != "ROTATING") pivot_dir_ = 0;
-            if (state_ != "VERIFYING_ARRIVAL") arrival_settle_policy_.reset();
             if ((state_ == "ALIGN" || state_ == "ROTATING") && std::abs(wrap(desired - yaw_)) <= align_tol) {
               state_ = "SETTLING";
               settle_since_ = 0.;
@@ -2597,16 +2640,12 @@ class NavigationController : public rclcpp::Node {
         has_last_reverse_hit_ = false;
       }
     }
-    if (state_ != "MOVING") low_speed_since_ = 0.;
     w = navigation::limit(w, wmax_);
     v_ = v;
     w_ = w;
     if (state_ == "WAITING_FOR_REPLAN" && reason != "reverse_not_safe") last_blocked_reason_ = reason;
     record_history(began);
-    if (state_ != last_state_) {
-      last_state_ = state_;
-      state_since_ = began;
-    }
+    transition_to(state_, began);
 
     auto add_limit = [&](const char* r) {
       if (!speed_limit_sources.empty()) speed_limit_sources += ",";
