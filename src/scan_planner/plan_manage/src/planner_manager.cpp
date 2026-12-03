@@ -74,7 +74,8 @@ namespace scan_planner
       std::function<bool(const Eigen::Vector3d&)>* free_check=nullptr,
       bool allow_start_clear=false, double start_clear_radius=0.40,
       bool allow_goal_clear=false, double goal_clear_radius=0.40,
-      nav_msgs::msg::OccupancyGrid* preview=nullptr, bool has_reference=false)
+      nav_msgs::msg::OccupancyGrid* preview=nullptr, bool has_reference=false,
+      const std::function<bool(double, double)>& is_outside_known = nullptr)
   {
     if(error)error->clear();
     const auto fail=[&](const char* reason){if(error)*error=reason;return std::vector<Eigen::Vector3d>{};};
@@ -177,13 +178,31 @@ namespace scan_planner
     };
     auto inflated=inflate_layer(occupied);
     const auto reference_inflated=inflate_layer(reference);
+    // Phase 4.6.16: Block unknown / out-of-map cells (planningCellState < 0) without
+    // double-inflating them into known-free narrow doorways, so global A* and shortcutting
+    // never leak through wall gaps or the 1.0 m outer search border into outside-map space.
+    std::vector<uint8_t> unknown_blocked(inflated.size(), 0);
+    if (is_outside_known) {
+      for (int iy = 0; iy < height; ++iy) {
+        const double wy = min_y + (iy + 0.5) * resolution;
+        for (int ix = 0; ix < width; ++ix) {
+          const double wx = min_x + (ix + 0.5) * resolution;
+          if (is_outside_known(wx, wy)) {
+            unknown_blocked[static_cast<size_t>(iy) * width + ix] = 1;
+          }
+        }
+      }
+    }
+    const auto is_blocked = [&](int id) -> bool {
+      return inflated[static_cast<size_t>(id)] || unknown_blocked[static_cast<size_t>(id)];
+    };
 
     // Prefer the middle of a free corridor instead of hugging the inflated
-    // obstacle boundary. BFS distance is measured in grid cells from the
-    // inflated obstacle set; the extra edge cost decays with clearance.
+    // obstacle or map boundary. BFS distance is measured in grid cells from the
+    // blocked set; the extra edge cost decays with clearance.
     std::vector<int> clearance(static_cast<size_t>(width)*height, -1);
     std::deque<int> clearance_queue;
-    for(int i=0;i<width*height;++i) if(inflated[static_cast<size_t>(i)]) {
+    for(int i=0;i<width*height;++i) if(is_blocked(i)) {
       clearance[static_cast<size_t>(i)]=0;clearance_queue.push_back(i);
     }
     while(!clearance_queue.empty()) {
@@ -211,7 +230,9 @@ namespace scan_planner
     const int start_id = index(start.x(), start.y());
     const int goal_id = index(end.x(), end.y());
     if (start_id < 0 || goal_id < 0) return fail("start_or_goal_outside_map_bounds");
-    if (inflated[start_id] && allow_start_clear) {
+    if ((inflated[start_id] || unknown_blocked[start_id]) && allow_start_clear) {
+      const bool clear_inf = inflated[start_id];
+      const bool clear_unk = unknown_blocked[start_id];
       const int r = std::max(1, static_cast<int>(std::ceil(start_clear_radius / resolution)));
       const int sx = start_id % width, sy = start_id / width;
       for (int dy = -r; dy <= r; ++dy) {
@@ -219,11 +240,12 @@ namespace scan_planner
           if (dx*dx + dy*dy > r*r) continue;
           const int x = sx + dx, y = sy + dy;
           if (x < 0 || x >= width || y < 0 || y >= height) continue;
-          inflated[static_cast<size_t>(y) * width + x] = 0;
+          if (clear_inf) inflated[static_cast<size_t>(y) * width + x] = 0;
+          if (clear_unk) unknown_blocked[static_cast<size_t>(y) * width + x] = 0;
         }
       }
       RCLCPP_WARN(rclcpp::get_logger("path_searching"),
-                  "Global A* cleared stale start inflation within %.2f m; local start envelope is free",
+                  "Global A* cleared stale start inflation/unknown within %.2f m; local start envelope is free",
                   start_clear_radius);
     }
     if (inflated[goal_id] && allow_goal_clear) {
@@ -241,7 +263,7 @@ namespace scan_planner
                   "Global A* cleared stale goal inflation within %.2f m; local goal envelope is free",
                   goal_clear_radius);
     }
-    if(free_check)*free_check=[index,inflated](const Eigen::Vector3d& p){int id=index(p.x(),p.y());return id>=0 && !inflated[id];};
+    if(free_check)*free_check=[index,inflated,unknown_blocked](const Eigen::Vector3d& p){int id=index(p.x(),p.y());return id>=0 && !inflated[id] && !unknown_blocked[id];};
     if (preview) {
       preview->header.frame_id = "map";
       preview->info.width = width;
@@ -254,7 +276,7 @@ namespace scan_planner
       for (size_t i = 0; i < inflated.size(); ++i)
         if (inflated[i]) preview->data[i] = 100;
       std::vector<int> queue;
-      if (!inflated[start_id]) {
+      if (!is_blocked(start_id)) {
         queue.push_back(start_id);
         preview->data[start_id] = 0;
       }
@@ -266,25 +288,25 @@ namespace scan_planner
           const int nx=x+d[0], ny=y+d[1];
           if (nx<0||ny<0||nx>=width||ny>=height) continue;
           const int next=ny*width+nx;
-          if (preview->data[next] != -1) continue;
+          if (preview->data[next] != -1 || unknown_blocked[next]) continue;
           // Same diagonal corner rule as the real A*: do not cut a corner
           // between two blocked cells. Otherwise preview connectivity would
           // disagree with the planner.
           if (d[0] != 0 && d[1] != 0 &&
-              (inflated[y*width+nx] || inflated[ny*width+x])) continue;
+              (is_blocked(y*width+nx) || is_blocked(ny*width+x))) continue;
           preview->data[next] = 0;
           queue.push_back(next);
         }
       }
       return {};
     }
-    if (inflated[start_id] || inflated[goal_id])
+    if (is_blocked(start_id) || is_blocked(goal_id))
     {
       RCLCPP_ERROR(rclcpp::get_logger("path_searching"),
-                   "Global PCD A* start/goal occupied after 2D inflation: start_occ=%d goal_occ=%d z=[%.2f,%.2f]",
-                   static_cast<int>(inflated[start_id]), static_cast<int>(inflated[goal_id]),
+                   "Global PCD A* start/goal blocked after 2D inflation/boundary check: start=%d goal=%d z=[%.2f,%.2f]",
+                   static_cast<int>(is_blocked(start_id)), static_cast<int>(is_blocked(goal_id)),
                    min_z, max_z);
-      return fail(inflated[start_id]?"start_occupied":"goal_occupied");
+      return fail(is_blocked(start_id)?"start_occupied":"goal_occupied");
     }
     const int gx = goal_id % width, gy = goal_id / width;
     const auto heuristic = [gx, gy, width](int id) {
@@ -315,9 +337,9 @@ namespace scan_planner
         const int nx = cx + d[0], ny = cy + d[1];
         if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
         const int nid = ny * width + nx;
-        if (inflated[nid] || closed[nid]) continue;
+        if (is_blocked(nid) || closed[nid]) continue;
         if (d[0] != 0 && d[1] != 0 &&
-            (inflated[cy * width + nx] || inflated[ny * width + cx]))
+            (is_blocked(cy * width + nx) || is_blocked(ny * width + cx)))
           continue;
         const double step = (d[0] != 0 && d[1] != 0) ? std::sqrt(2.0) : 1.0;
         const double tentative = g_score[current] + clearance_cost(nid,step);
@@ -361,7 +383,7 @@ namespace scan_planner
     {
       const auto cell_free = [&](double x, double y) {
         const int id = index(x, y);
-        return id >= 0 && !inflated[id];
+        return id >= 0 && !is_blocked(id);
       };
       const auto segment_free = [&](const Eigen::Vector3d &a, const Eigen::Vector3d &b) {
         const double d = (b - a).head<2>().norm();
@@ -946,6 +968,13 @@ namespace scan_planner
     const bool global_grid_ready = grid_map_->hasGlobalGrid();
     nav_msgs::msg::OccupancyGrid grid;
     const auto search_start = StageTiming::Clock::now();
+    std::function<bool(double, double)> is_outside_known;
+    if (planning_ready &&
+        (preview || grid_map_->planningCellState(end_pos.x(), end_pos.y()) == 0)) {
+      is_outside_known = [this](double wx, double wy) {
+        return grid_map_->planningCellState(wx, wy) < 0;
+      };
+    }
     auto path = globalAStar2D(
           planning_ready ? grid_map_->getPlanningOccupancyCloud()
                          : ((global_grid_ready && !grid_map_->usesTransientFusion())
@@ -965,7 +994,7 @@ namespace scan_planner
           start_pos, end_pos, grid_map_->getFootprintCenters(), grid_map_->getGroundCutoffPlane(),
           grid_map_->usesStaticReferenceCost(),grid_map_->getLocalMinimum(),grid_map_->getLocalMaximum(),grid_map_->getFootprintPolygon(),(grid_map_->usesRealtimeReference()||grid_map_->extendsReferenceToGoal()),preview ? nullptr : &last_global_error_,grid_map_->getUnconfirmedPoints(),free_check,
           true,0.35,false,0.40,preview ? &grid : nullptr,
-          planning_ready || grid_map_->hasStaticSource());
+          planning_ready || grid_map_->hasStaticSource(), is_outside_known);
     static thread_local StageTiming astar;
     if (!preview) astar.record(node_->get_logger(), "astar", StageTiming::elapsed(search_start));
     if (preview && !grid.data.empty()) {
