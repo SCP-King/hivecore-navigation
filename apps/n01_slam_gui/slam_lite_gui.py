@@ -3689,6 +3689,12 @@ async def run_auto_relocalization(auto_enter_tracking: bool = True) -> bool:
 
     _AUTO_RELOC_STATE["running"] = True
     try:
+        def _safe_notify(msg: str, **kw) -> None:
+            try:
+                notify_user(msg, **kw)
+            except RuntimeError:
+                pass
+
         def _feedback(msg: str, color: str = COL_WARN) -> None:
             if UI.get("ip_result"):
                 UI["ip_result"].set_text(msg)
@@ -3763,7 +3769,7 @@ async def run_auto_relocalization(auto_enter_tracking: bool = True) -> bool:
                     "为防误定位已停止自动切入，请在地图上手动点选初始位姿保底。"
                 )
                 _feedback(msg, COL_ERR)
-                notify_user(msg, type="warning")
+                _safe_notify(msg, type="warning")
                 return False
             for idx, cand in enumerate(res.candidates, 1):
                 _feedback(
@@ -3778,17 +3784,17 @@ async def run_auto_relocalization(auto_enter_tracking: bool = True) -> bool:
                     return True
         elif base_layer is None:
             _feedback("第2级缺少地图占据栅格（未找到对应 .pgm/.json），请手动点选初始位姿保底。", COL_ERR)
-            notify_user("自动重定位缺少地图栅格，请手动点选初始位姿", type="warning")
+            _safe_notify("自动重定位缺少地图栅格，请手动点选初始位姿", type="warning")
             return False
         elif len(scan_xy) < 16:
             _feedback("第2级未采集到足够实时激光点云，请确认激光雷达在线或手动点选初始位姿。", COL_ERR)
-            notify_user("未收到足够激光点云，请手动点选初始位姿", type="warning")
+            _safe_notify("未收到足够激光点云，请手动点选初始位姿", type="warning")
             return False
 
         # Tier 3: Manual fallback
         msg = "自动重定位未收敛，请在地图上手动点选初始位姿保底。"
         _feedback(msg, COL_ERR)
-        notify_user(msg, type="warning")
+        _safe_notify(msg, type="warning")
         return False
     except Exception as exc:  # noqa: BLE001
         err_msg = f"自动重定位异常：{type(exc).__name__}: {exc}"
@@ -3797,7 +3803,10 @@ async def run_auto_relocalization(auto_enter_tracking: bool = True) -> bool:
         if UI.get("loc_track_result"):
             _set(UI["loc_track_result"], err_msg, COL_ERR)
         push_log("err", err_msg)
-        notify_user(err_msg, type="negative")
+        try:
+            notify_user(err_msg, type="negative")
+        except RuntimeError:
+            pass
         return False
     finally:
         _AUTO_RELOC_STATE["running"] = False
@@ -5705,7 +5714,7 @@ async def apply_map_path() -> None:
         UI["svc_result"].set_text(text[-1000:] + "\n正在调用 load_map …")
         await srv_click("load_map")
         if UI.get("auto_reloc_on") and UI["auto_reloc_on"].value:
-            asyncio.create_task(_delayed_auto_relocalization(1.5))
+            ui.timer(1.5, _on_auto_reloc_click, once=True)
     except Exception as exc:  # noqa: BLE001
         UI["svc_result"].set_text(f"设置 map_path 异常：{type(exc).__name__}: {exc}")
 
