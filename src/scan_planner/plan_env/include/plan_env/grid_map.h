@@ -238,8 +238,8 @@ public:
     return value>=mp_.clamp_min_log_ && value>collisionLogThreshold();
   }
   bool observationFresh(int addr) const {
-    auto it=observation_times_.find(addr);
-    return it!=observation_times_.end() && observation_now_s_>=it->second-.1 && observation_now_s_-it->second<=observation_ttl_s_;
+    const double t = observation_times_.get(addr);
+    return t >= 0.0 && observation_now_s_ >= t - .1 && observation_now_s_ - t <= observation_ttl_s_;
   }
   bool observedFree(const Eigen::Vector3d& p,
                     const Eigen::Vector3d* envelope_center=nullptr) {
@@ -355,8 +355,8 @@ public:
   std::vector<Eigen::Vector3d> getLiveObstaclePoints() {
     std::vector<Eigen::Vector3d> points;points.reserve(observation_times_.size()/4);
     // Global and local use accumulated measured occupancy, not only one scan.
-    for(const auto& e:observation_times_)if(collisionRisk(md_.occupancy_buffer_[e.first])){
-      Eigen::Vector3i id;hashIdToGlobalIndex(e.first,id);Eigen::Vector3d p;indexToPos(id,p);
+    for(const int addr:observation_times_.active)if(collisionRisk(md_.occupancy_buffer_[addr])){
+      Eigen::Vector3i id;hashIdToGlobalIndex(addr,id);Eigen::Vector3d p;indexToPos(id,p);
       if(!isInMap(p))continue;
       if(p.z()<=getObstacleGroundCutoff(p.x(),p.y()) ||
          p.z()>getObstacleHeightMax(p.x(),p.y()))continue;
@@ -370,9 +370,10 @@ public:
       Eigen::Vector3d p;indexToPos(Eigen::Vector3i(id[0],id[1],id[2]),p);
       if(isInMap(p))points.push_back(p);
     }
-    for(const auto& e:observation_times_){double v=md_.occupancy_buffer_[e.first];
-      if(v>std::min(-.01,mp_.prob_miss_log_) && !collisionRisk(v)){
-        Eigen::Vector3i id;hashIdToGlobalIndex(e.first,id);Eigen::Vector3d p;indexToPos(id,p);points.push_back(p);
+    const double occ_thr = std::min(-.01,mp_.prob_miss_log_);
+    for(const int addr:observation_times_.active){double v=md_.occupancy_buffer_[addr];
+      if(v>occ_thr && !collisionRisk(v)){
+        Eigen::Vector3i id;hashIdToGlobalIndex(addr,id);Eigen::Vector3d p;indexToPos(id,p);points.push_back(p);
       }
     }
     if(predictionFresh())points.insert(points.end(),predicted_points_.begin(),predicted_points_.end());
@@ -557,12 +558,56 @@ private:
     double age=(node_->now().nanoseconds()-prediction_stamp_ns_)*1e-9;
     return prediction_stamp_ns_>0 && age>=-.1 && age<=2.0;
   }
+  struct FlatObservationTimes {
+    std::vector<double> stamp;
+    std::vector<int> pos_in_active;
+    std::vector<int> active;
+    void resize(size_t n) {
+      stamp.assign(n, -1.0);
+      pos_in_active.assign(n, -1);
+      active.clear();
+    }
+    void clear() {
+      for (int addr : active) {
+        if (addr >= 0 && static_cast<size_t>(addr) < stamp.size()) {
+          stamp[addr] = -1.0;
+          pos_in_active[addr] = -1;
+        }
+      }
+      active.clear();
+    }
+    inline void set(int addr, double t) {
+      if (addr < 0 || static_cast<size_t>(addr) >= stamp.size()) return;
+      if (pos_in_active[addr] < 0) {
+        pos_in_active[addr] = static_cast<int>(active.size());
+        active.push_back(addr);
+      }
+      stamp[addr] = t;
+    }
+    inline void erase(int addr) {
+      if (addr < 0 || static_cast<size_t>(addr) >= pos_in_active.size()) return;
+      const int pos = pos_in_active[addr];
+      if (pos < 0) return;
+      const int last_addr = active.back();
+      active[pos] = last_addr;
+      pos_in_active[last_addr] = pos;
+      active.pop_back();
+      pos_in_active[addr] = -1;
+      stamp[addr] = -1.0;
+    }
+    inline double get(int addr) const {
+      if (addr < 0 || static_cast<size_t>(addr) >= stamp.size()) return -1.0;
+      return stamp[addr];
+    }
+    size_t size() const { return active.size(); }
+  };
   bool require_observed_space_{false};
   double observation_ttl_s_{3.};
   int64_t latest_scan_stamp_ns_{0};
-  std::unordered_map<int,double> observation_times_;
+  FlatObservationTimes observation_times_;
   std::unordered_map<uint64_t,double> observed_columns_;
   double observation_now_s_{0.};
+  double last_expire_s_{-1.};
   void expireObservations();
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr observed_free_pub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr ground_reference_sub_;

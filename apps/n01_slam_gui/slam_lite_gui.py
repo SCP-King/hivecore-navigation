@@ -193,6 +193,13 @@ from gui_map_render import (
     save_posterior_map,
     summarize_posterior_changes,
 )
+from auto_relocalization import (
+    LastPoseStore,
+    collect_tier1_candidates,
+    extract_wall_slice_2d,
+    global_scan_search_2d,
+    loc_converged,
+)
 
 
 def _has_rosk_prefix() -> bool:
@@ -819,6 +826,13 @@ class RosWorker:
 
     def _on_input_cloud(self, msg: PointCloud2) -> None:
         STATE.recv("input_cloud")
+        if getattr(STATE, "auto_reloc_capture_scan", False):
+            xyz = pc2_to_xyz(msg)
+            if xyz is not None and len(xyz) > 0:
+                with STATE.lock:
+                    STATE.auto_reloc_scan_xyz = xyz
+                    STATE.auto_reloc_scan_frame = str(msg.header.frame_id or "")
+                    STATE.auto_reloc_capture_scan = False
 
     def _on_live_map_cloud(self, msg: PointCloud2) -> None:
         if msg.header.frame_id.lstrip('/')!='map':return
@@ -3491,10 +3505,40 @@ def quick_align_to_prior() -> None:
 
 
 _AUTO_ALIGN_STATE = {"drift_since": 0.0, "last_sent": 0.0}
+_LAST_POSE_STORE = LastPoseStore(
+    Path(os.environ.get("N01_RUNTIME_ROOT", str(REPO_ROOT.parent / "n01_runtime"))) / "last_known_pose.json"
+)
+_AUTO_RELOC_STATE = {"running": False, "last_saved_s": 0.0}
+
+
+def _persist_last_reliable_pose() -> None:
+    """Periodically save the last reliable tracking pose for Tier-1 auto-relocalization."""
+    now = time.monotonic()
+    if now - _AUTO_RELOC_STATE["last_saved_s"] < 5.0:
+        return
+    if _slam_uses_live_map():
+        return
+    with STATE.lock:
+        loc = dict(STATE.loc)
+        pose = getattr(STATE, "control_pose", None) or STATE.pose
+    if pose is None or str(loc.get("session", "")).lower() != "tracking":
+        return
+    if not loc_converged(loc, FITNESS_THRESHOLD):
+        return
+    map_path = ""
+    if UI.get("map_path") and UI["map_path"].value:
+        map_path = str(UI["map_path"].value).strip()
+    elif UI.get("nav_pcd") and UI["nav_pcd"].value:
+        map_path = str(UI["nav_pcd"].value).strip()
+    if not map_path:
+        return
+    if _LAST_POSE_STORE.save(map_path, float(pose[0]), float(pose[1]), float(pose[2])):
+        _AUTO_RELOC_STATE["last_saved_s"] = now
 
 
 def _maybe_auto_align_to_prior() -> None:
     """Safely auto-publish fast scan-to-prior alignment when stationary and strongly drifted."""
+    _persist_last_reliable_pose()
     if not UI.available or not STATE.ros_ready or _slam_uses_live_map():
         _AUTO_ALIGN_STATE["drift_since"] = 0.0
         return
@@ -3591,6 +3635,160 @@ def begin_relocalization() -> None:
                   type="info")
         return
     WORKER.call_service("activate_localization", "开始重定位", _status_cb)
+
+
+async def _wait_for_reloc_converged(timeout_s: float) -> bool:
+    deadline = time.monotonic() + max(0.3, float(timeout_s))
+    while time.monotonic() < deadline:
+        with STATE.lock:
+            loc = dict(STATE.loc)
+        if loc_converged(loc, FITNESS_THRESHOLD):
+            return True
+        await asyncio.sleep(0.15)
+    return False
+
+
+async def _capture_body_scan_2d(timeout_s: float = 1.5) -> np.ndarray:
+    """Capture one fresh sensor-frame lidar scan on demand (zero steady-state overhead)."""
+    with STATE.lock:
+        STATE.auto_reloc_scan_xyz = None
+        STATE.auto_reloc_scan_frame = ""
+        STATE.auto_reloc_capture_scan = True
+    deadline = time.monotonic() + timeout_s
+    xyz = None
+    frame = ""
+    while time.monotonic() < deadline:
+        with STATE.lock:
+            if STATE.auto_reloc_scan_xyz is not None:
+                xyz = STATE.auto_reloc_scan_xyz
+                frame = STATE.auto_reloc_scan_frame
+                break
+        await asyncio.sleep(0.08)
+    with STATE.lock:
+        STATE.auto_reloc_capture_scan = False
+    if xyz is None or len(xyz) == 0:
+        return np.zeros((0, 2), dtype=np.float32)
+    pts = np.asarray(xyz, dtype=np.float32).copy()
+    # /livox/lidar/geo_filtered is in lidar_link (0.295 m forward of base_link).
+    if "lidar" in frame.lower() or "livox" in frame.lower() or not frame:
+        pts[:, 0] += 0.295
+    return extract_wall_slice_2d(pts, z_min=-0.45, z_max=1.35)
+
+
+async def run_auto_relocalization(auto_enter_tracking: bool = True) -> bool:
+    """Three-tier auto relocalization: Tier1(history+stations) -> Tier2(2D global search) -> Tier3(manual fallback)."""
+    if _AUTO_RELOC_STATE["running"]:
+        notify_user("自动重定位正在运行中…", type="info")
+        return False
+    if PROCS.desk_mode == "mapping" and PROCS.running("desk"):
+        notify_user("实时建图模式无需旧地图重定位", type="info")
+        return False
+    if not STATE.ros_ready:
+        notify_user("ROS 未连接，无法自动重定位", type="negative")
+        return False
+
+    _AUTO_RELOC_STATE["running"] = True
+    try:
+        def _feedback(msg: str, color: str = COL_WARN) -> None:
+            if UI.get("ip_result"):
+                UI["ip_result"].set_text(msg)
+            if UI.get("loc_track_result"):
+                _set(UI["loc_track_result"], msg, color)
+            push_log("info", msg)
+
+        def _send_cand(cand) -> None:
+            frame = UI["ip_frame"].value if UI.get("ip_frame") else "map"
+            if UI.get("ip_x"):
+                UI["ip_x"].value = round(cand.x, 3)
+            if UI.get("ip_y"):
+                UI["ip_y"].value = round(cand.y, 3)
+            if UI.get("ip_yaw"):
+                UI["ip_yaw"].value = round(math.degrees(cand.yaw), 1)
+            WORKER.request_initialpose(cand.x, cand.y, cand.yaw, frame)
+
+        with STATE.lock:
+            loc0 = dict(STATE.loc)
+        if loc_converged(loc0, FITNESS_THRESHOLD):
+            _feedback("定位已收敛，自动进入跟踪…", COL_OK)
+            if auto_enter_tracking:
+                request_enter_tracking()
+            return True
+
+        map_path = str((UI["map_path"].value if UI.get("map_path") else "") or "").strip()
+        stations = []
+        try:
+            for s in (TEACH_STORE.load_stations() if hasattr(TEACH_STORE, "load_stations") else []):
+                if isinstance(s, dict):
+                    stations.append(s)
+                else:
+                    stations.append(
+                        {"name": getattr(s, "name", "station"), "x": s.x, "y": s.y, "yaw": getattr(s, "yaw", 0.0)}
+                    )
+        except Exception:
+            stations = []
+
+        # Tier 1: last known pose + saved stations
+        tier1 = collect_tier1_candidates(map_path, store=_LAST_POSE_STORE, saved_stations=stations)
+        for idx, cand in enumerate(tier1, 1):
+            _feedback(f"自动重定位 [第1级 {idx}/{len(tier1)} · {cand.source}] 试探 ({cand.x:.2f}, {cand.y:.2f}, {math.degrees(cand.yaw):.0f}°)…")
+            _send_cand(cand)
+            if await _wait_for_reloc_converged(1.8):
+                _feedback(f"第1级自动重定位成功（{cand.source}），正在进入跟踪…", COL_OK)
+                if auto_enter_tracking:
+                    request_enter_tracking()
+                return True
+
+        # Tier 2: 2D global scan-to-map coarse-to-fine search
+        _feedback("第1级未命中，启动第2级全图激光轮廓自动找点…")
+        base_layer = _GRID_BASE_PTS.get("base_grid")
+        if base_layer is None and map_path and os.path.isfile(map_path):
+            try:
+                base_layer = await asyncio.to_thread(load_occupancy_base_for_pcd, map_path)
+            except Exception:
+                base_layer = None
+        if base_layer is None:
+            with STATE.lock:
+                base_layer = getattr(STATE, "global_grid", None) or getattr(STATE, "ref_grid", None)
+
+        scan_xy = await _capture_body_scan_2d(1.5)
+        if base_layer is not None and len(scan_xy) >= 16:
+            grid_data, ox, oy, ores = base_layer[:4]
+            res = await asyncio.to_thread(
+                global_scan_search_2d, grid_data, float(ox), float(oy), float(ores), scan_xy
+            )
+            if res.ambiguous:
+                msg = (
+                    f"第2级检测到环境高度对称（重合率 {res.best_inlier*100:.0f}% vs {res.second_distinct_inlier*100:.0f}%），"
+                    "为防误定位已停止自动切入，请在地图上手动点选初始位姿保底。"
+                )
+                _feedback(msg, COL_ERR)
+                notify_user(msg, type="warning")
+                return False
+            for idx, cand in enumerate(res.candidates, 1):
+                _feedback(
+                    f"自动重定位 [第2级 {idx}/{len(res.candidates)} · 重合 {cand.inlier_ratio*100:.0f}% · {res.elapsed_ms:.0f}ms] "
+                    f"验证 ({cand.x:.2f}, {cand.y:.2f}, {math.degrees(cand.yaw):.0f}°)…"
+                )
+                _send_cand(cand)
+                if await _wait_for_reloc_converged(2.0):
+                    _feedback("第2级全图自动重定位成功，正在进入跟踪…", COL_OK)
+                    if auto_enter_tracking:
+                        request_enter_tracking()
+                    return True
+
+        # Tier 3: Manual fallback
+        msg = "自动重定位未收敛，请在地图上手动点选初始位姿保底。"
+        _feedback(msg, COL_ERR)
+        notify_user(msg, type="warning")
+        return False
+    finally:
+        _AUTO_RELOC_STATE["running"] = False
+
+
+async def _delayed_auto_relocalization(delay_s: float = 1.2) -> None:
+    await asyncio.sleep(max(0.2, float(delay_s)))
+    if UI.available and STATE.ros_ready and not _AUTO_RELOC_STATE["running"]:
+        await run_auto_relocalization(auto_enter_tracking=True)
 
 
 def rsp_unavailable_message(snapshot):
@@ -5484,6 +5682,8 @@ async def apply_map_path() -> None:
             return
         UI["svc_result"].set_text(text[-1000:] + "\n正在调用 load_map …")
         await srv_click("load_map")
+        if UI.get("auto_reloc_on") and UI["auto_reloc_on"].value:
+            asyncio.create_task(_delayed_auto_relocalization(1.5))
     except Exception as exc:  # noqa: BLE001
         UI["svc_result"].set_text(f"设置 map_path 异常：{type(exc).__name__}: {exc}")
 
@@ -7033,6 +7233,9 @@ def build_console_page() -> None:
                                     UI['loc_map_action'] = ui.button("② 选择/加载地图", on_click=apply_map_path)\
                                         .props("outline dense")
                                     ui.button("③ 开始重定位", on_click=begin_relocalization).props("outline dense")
+                                    ui.button("自动找点重定位", on_click=lambda: asyncio.create_task(run_auto_relocalization(True)))\
+                                        .props("outline dense color=secondary")
+                                    UI["auto_reloc_on"] = ui.checkbox("加载后自动找点", value=True).props("dense")
                                     ui.button("⑤ 进入跟踪", on_click=request_enter_tracking).props("color=positive dense")
                                 with ui.row().classes("w-full gap-2 items-center flex-wrap"):
                                     UI["ip_x"] = ui.number("初始 x[m]", value=0.0, format="%.2f").props("outlined dense").classes("w-24")

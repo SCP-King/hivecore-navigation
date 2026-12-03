@@ -15,6 +15,7 @@ struct WorldCellHash {
 // This is a contradiction to a map prior, NOT fresh free-space certification.
 class WorldChanges {
  public:
+  bool empty()const{return changes_.empty();}
   bool hasHistory(const WorldCell& key)const{return changes_.find(key)!=changes_.end();}
   bool suppressed(const WorldCell& key)const {
     auto it=changes_.find(key);return it!=changes_.end()&&it->second.state==State::Free;

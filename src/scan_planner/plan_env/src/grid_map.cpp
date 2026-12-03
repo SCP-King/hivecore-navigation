@@ -226,6 +226,8 @@ void GridMap::initMap(rclcpp::Node *node)
   md_.count_hit_ = vector<std::uint32_t>(buffer_size, 0);
   md_.flag_rayend_ = vector<std::uint32_t>(buffer_size, std::numeric_limits<std::uint32_t>::max());
   md_.flag_traverse_ = vector<std::uint32_t>(buffer_size, std::numeric_limits<std::uint32_t>::max());
+  observation_times_.resize(static_cast<size_t>(buffer_size));
+  last_expire_s_ = -1.0;
 
   md_.raycast_num_ = 0;
 
@@ -436,7 +438,7 @@ void GridMap::rebuildInflationOffsets()
 
 void GridMap::resetAllMapData()
 {
-  observation_times_.clear();observed_columns_.clear();latest_scan_stamp_ns_=processed_scan_stamp_ns_=0;
+  observation_times_.clear();observed_columns_.clear();latest_scan_stamp_ns_=processed_scan_stamp_ns_=0;last_expire_s_=-1.0;
   prior_observation_since_.clear();static_window_prior_cells_.clear();last_prior_scan_stamp_ns_=0;
   world_changes_.clear(); // Whole-map/coordinate discontinuities revoke historical evidence.
   predicted_points_.clear();prediction_stamp_ns_=0;
@@ -792,27 +794,37 @@ void GridMap::raycastProcess()
   double max_z = mp_.map_min_boundary_(2);
 
   RayCaster raycaster;
-  Eigen::Vector3d half = Eigen::Vector3d(0.5, 0.5, 0.5);
   Eigen::Vector3d ray_pt, pt_w;
-  std::unordered_set<uint64_t> projected_ray_ends;
   latest_scan_hit_cells_.clear();
   const double scan_time = latest_scan_stamp_ns_ > 0 ? latest_scan_stamp_ns_ * 1e-9 : node_->now().seconds();
 
-  // Many rays share columns near the sensor. Write their identical stamp once.
+  // Many rays share columns near the sensor. Bit 1 = column stamped, Bit 2 = ray-end deduplicated.
   const int radius = static_cast<int>(std::ceil(std::min(32., mp_.max_ray_length_) / .1)) + 2;
   const int side = 2 * radius + 1;
   const int64_t left = static_cast<int64_t>(std::floor(md_.ray_pos_.x() / .1)) - radius;
   const int64_t bottom = static_cast<int64_t>(std::floor(md_.ray_pos_.y() / .1)) - radius;
-  std::vector<uint8_t> visited(static_cast<size_t>(side) * side);
+  std::vector<uint8_t> visited(static_cast<size_t>(side) * side, 0);
+  std::unordered_set<uint64_t> overflow_ray_ends;
   const auto mark_column = [&](uint64_t key) {
     const int64_t x = static_cast<int32_t>(key >> 32) - left;
     const int64_t y = static_cast<int32_t>(key) - bottom;
     if (x >= 0 && x < side && y >= 0 && y < side) {
-      auto& seen = visited[static_cast<size_t>(y) * side + x];
-      if (seen) return;
-      seen = 1;
+      auto& flags = visited[static_cast<size_t>(y) * side + x];
+      if (flags & 1u) return;
+      flags |= 1u;
     }
     observed_columns_[key] = scan_time;
+  };
+  const auto claim_ray_end = [&](uint64_t key) -> bool {
+    const int64_t x = static_cast<int32_t>(key >> 32) - left;
+    const int64_t y = static_cast<int32_t>(key) - bottom;
+    if (x >= 0 && x < side && y >= 0 && y < side) {
+      auto& flags = visited[static_cast<size_t>(y) * side + x];
+      if (flags & 2u) return false;
+      flags |= 2u;
+      return true;
+    }
+    return overflow_ray_ends.insert(key).second;
   };
 
   for (int i = 0; i < md_.proj_points_cnt; ++i)
@@ -855,13 +867,14 @@ void GridMap::raycastProcess()
     }
 
     const bool coverage_ray=pt_w.z()<=md_.sliding_map_frame_pos_.z()+mp_.obstacles_inflation_z_down;
-    if(coverage_ray && projected_ray_ends.insert(coverageKey(pt_w.x(),pt_w.y())).second){
+    const uint64_t end_col_key = coverage_ray ? coverageKey(pt_w.x(), pt_w.y()) : 0ULL;
+    if(coverage_ray && claim_ray_end(end_col_key)){
       // Projected visibility must not stop at a 3D traversal flag set by a
       // higher ray which never contributed coverage at collision height.
       RayCaster projected;Eigen::Vector3d cell;
       projected.setInput(Eigen::Vector3d(pt_w.x()/.1,pt_w.y()/.1,0.),
                          Eigen::Vector3d(md_.ray_pos_.x()/.1,md_.ray_pos_.y()/.1,0.));
-      mark_column(coverageKey(pt_w.x(),pt_w.y()));
+      mark_column(end_col_key);
       while (projected.step(cell)) {
         const uint64_t key = (uint64_t(uint32_t(int64_t(cell.x()))) << 32) |
                              uint32_t(int64_t(cell.y()));
@@ -890,25 +903,26 @@ void GridMap::raycastProcess()
       }
     }
 
-    raycaster.setInput(pt_w / mp_.resolution_, md_.ray_pos_ / mp_.resolution_);
+    raycaster.setInput(pt_w * mp_.resolution_inv_, md_.ray_pos_ * mp_.resolution_inv_);
 
     while (raycaster.step(ray_pt))
     {
-      Eigen::Vector3d tmp = (ray_pt + half) * mp_.resolution_;
-      // Note: observed_columns_ was already populated by the dedicated 2D projected raycast
-      // above (lines 838-845); skipping redundant hash writes here saves ~150k lookups/frame.
-      vox_idx = setCacheOccupancy(tmp, 0);
-
-      if (vox_idx != INVALID_IDX)
+      const Eigen::Vector3i id(static_cast<int>(ray_pt(0)),
+                               static_cast<int>(ray_pt(1)),
+                               static_cast<int>(ray_pt(2)));
+      if (!isInMap(id)) continue;
+      vox_idx = toAddress(id);
+      if (md_.count_hit_and_miss_[vox_idx] < std::numeric_limits<std::uint32_t>::max())
+        md_.count_hit_and_miss_[vox_idx] += 1;
+      if (md_.count_hit_and_miss_[vox_idx] == 1)
+        md_.cache_voxel_.push(id);
+      if (md_.flag_traverse_[vox_idx] == md_.raycast_num_)
       {
-        if (md_.flag_traverse_[vox_idx] == md_.raycast_num_)
-        {
-          break;
-        }
-        else
-        {
-          md_.flag_traverse_[vox_idx] = md_.raycast_num_;
-        }
+        break;
+      }
+      else
+      {
+        md_.flag_traverse_[vox_idx] = md_.raycast_num_;
       }
     }
   }
@@ -941,23 +955,24 @@ void GridMap::raycastProcess()
 
   const double steady_now = std::chrono::duration<double>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
+  const bool has_world_changes = !world_changes_.empty();
   while (!md_.cache_voxel_.empty())
   {
 
     Eigen::Vector3i idx = md_.cache_voxel_.front();
     int idx_ctns = toAddress(idx);
     md_.cache_voxel_.pop();
-    observation_times_[idx_ctns]=scan_time;
+    observation_times_.set(idx_ctns, scan_time);
     const plan_env_detail::WorldCell world_key={idx.x(),idx.y(),idx.z()};
     const bool measured_hit=md_.count_hit_[idx_ctns]>0;
     if(free_evidence_frame_valid_ && measured_hit){
-      bool altered=world_changes_.suppressed(world_key)||world_changes_.uncertain(world_key);
+      bool altered=has_world_changes && (world_changes_.suppressed(world_key)||world_changes_.uncertain(world_key));
       world_changes_.observe(world_key,true,free_evidence_stamp_);
       if(altered && static_observation_refresh_){
         static_refresh_pending_=true;static_restore_urgent_=true;route_map_changed_=true;
       }
     }
-    if(free_evidence_frame_valid_ && (static_prior_mask_[idx_ctns] || world_changes_.hasHistory(world_key))){
+    if(free_evidence_frame_valid_ && (static_prior_mask_[idx_ctns] || (has_world_changes && world_changes_.hasHistory(world_key)))){
       if(static_observation_refresh_ &&
          static_free_evidence_.observe(idx_ctns,measured_hit,steady_now,free_evidence_stamp_)){
         static_refresh_pending_=true;static_restore_urgent_=true;
@@ -982,7 +997,8 @@ void GridMap::raycastProcess()
     }
     else if (log_odds_update <= 0 && md_.occupancy_buffer_[idx_ctns] <= mp_.clamp_min_log_)
     {
-      applyOccupancyUpdate(idx, mp_.clamp_min_log_);
+      if (md_.occupancy_buffer_[idx_ctns] < mp_.clamp_min_log_ - 1e-6)
+        applyOccupancyUpdate(idx, mp_.clamp_min_log_);
       continue;
     }
 
@@ -1721,6 +1737,11 @@ void GridMap::ageStaticPriors(){
 
 void GridMap::expireObservations() {
   const double now=node_->now().seconds();observation_now_s_=now;
+  const double min_expire_period = std::min(0.20, 0.25 * std::max(0.02, observation_ttl_s_));
+  if (last_expire_s_ > 0.0 && now >= last_expire_s_ && (now - last_expire_s_) < min_expire_period) {
+    return;
+  }
+  last_expire_s_ = now;
   const Eigen::Vector3d body=md_.sliding_map_frame_pos_;
   const bool have_body=body.allFinite();
   constexpr double kEgoCoreSq = 0.35 * 0.35;
@@ -1728,21 +1749,25 @@ void GridMap::expireObservations() {
   constexpr double kNearBodyMaxHoldS = 5.0;
   constexpr double kEgoCoreExpireS = 0.8;
   constexpr double kRayClearedExpireS = 1.2;
+  const double fast_skip_s = std::min(kEgoCoreExpireS, observation_ttl_s_);
+  const double occ_thresh = std::min(-.01, mp_.prob_miss_log_);
+  const bool latest_scan_fresh =
+      (latest_scan_stamp_ns_ > 0) && ((now - latest_scan_stamp_ns_ * 1e-9) <= std::min(0.6, observation_ttl_s_));
   bool any_expired=false;
-  for(auto it=observation_times_.begin();it!=observation_times_.end();) {
-    const double age_s = now - it->second;
-    if (age_s >= 0. && age_s < std::min(kEgoCoreExpireS, observation_ttl_s_)) {
-      ++it;
+  for(size_t i = 0; i < observation_times_.active.size();) {
+    const int addr = observation_times_.active[i];
+    const double obs_t = observation_times_.stamp[addr];
+    const double age_s = now - obs_t;
+    if (age_s >= 0. && age_s < fast_skip_s) {
+      ++i;
       continue;
     }
-    const bool is_occupied = md_.occupancy_buffer_[it->first]>std::min(-.01,mp_.prob_miss_log_);
+    const bool is_occupied = md_.occupancy_buffer_[addr] > occ_thresh;
     bool should_expire = (age_s < 0.0) || (age_s > observation_ttl_s_);
     if(is_occupied && age_s >= 0.0){
-      Eigen::Vector3i id;hashIdToGlobalIndex(it->first,id);
+      Eigen::Vector3i id;hashIdToGlobalIndex(addr,id);
       Eigen::Vector3d vox_pos;indexToPos(id,vox_pos);
       const uint64_t col_key = coverageKey(vox_pos.x(), vox_pos.y());
-      const bool latest_scan_fresh =
-          (latest_scan_stamp_ns_ > 0) && ((now - latest_scan_stamp_ns_ * 1e-9) <= std::min(0.6, observation_ttl_s_));
       const bool live_hit_now = latest_scan_fresh && (latest_scan_hit_cells_.count(col_key) > 0);
       const bool ray_covered = hasObservedCoverage(vox_pos);
       double r2 = 1e9;
@@ -1752,35 +1777,28 @@ void GridMap::expireObservations() {
         r2 = dx*dx + dy*dy;
       }
       if(live_hit_now && age_s <= observation_ttl_s_){
-        // Actively seen in a fresh scan -> never expire prematurely.
         should_expire = false;
       } else if(r2 <= kEgoCoreSq){
-        // Inside the robot's own physical footprint with zero live hits: expire fast
-        // (0.8 s) so a vanished passerby NEVER traps the robot inside itself.
         should_expire = (age_s >= kEgoCoreExpireS);
       } else if(ray_covered && age_s >= kRayClearedExpireS){
-        // 2-D rays are actively sweeping across this (x,y) column to walls behind it
-        // with zero live obstacle returns here -> clear vanished person/chair fast!
         should_expire = true;
       } else if(r2 <= kNearBodyBlindZoneSq && latest_scan_fresh){
-        // Unobserved near-body blind wedge (e.g. rear blind cone) during active scanning:
-        // bounded 5 s safety hold rather than an infinite deadlock!
         should_expire = (age_s >= kNearBodyMaxHoldS);
       }
     }
     if(should_expire) {
-      Eigen::Vector3i id;hashIdToGlobalIndex(it->first,id);
-      // Age is a quality downgrade, never fabricated free evidence. Keep a
-      // world-keyed soft risk, rather than an everlasting hard collision cell.
+      Eigen::Vector3i id;hashIdToGlobalIndex(addr,id);
       if(is_occupied){
         if(world_changes_.ageHit({id.x(),id.y(),id.z()})){
           static_refresh_pending_=true;static_restore_urgent_=true;route_map_changed_=true;
         }
       }
       applyOccupancyUpdate(id,mp_.clamp_min_log_-mp_.unknown_flag_);
-      it=observation_times_.erase(it);
+      observation_times_.erase(addr);
       any_expired=true;
-    }else ++it;
+    } else {
+      ++i;
+    }
   }
   for(auto it=observed_columns_.begin();it!=observed_columns_.end();)
     if(now<it->second || now-it->second>observation_ttl_s_){it=observed_columns_.erase(it);any_expired=true;}else ++it;
@@ -2435,7 +2453,7 @@ void GridMap::publishMap()
   pcl::PointCloud<pcl::PointXYZ> cloud;
 
   std::unordered_set<int> addresses;
-  for(const auto& observed:observation_times_)if(collisionRisk(md_.occupancy_buffer_[observed.first]))addresses.insert(observed.first);
+  for(const int addr:observation_times_.active)if(collisionRisk(md_.occupancy_buffer_[addr]))addresses.insert(addr);
   if(static_cloud_enabled_ && !static_prior_as_cost_)for(const auto& p:static_source_decoded_) {
     Eigen::Vector3d point(p.x,p.y,p.z);if(!isInMap(point))continue;
     // SSOT: When fused 2-D planning surface is active, do not export stale static PCD
