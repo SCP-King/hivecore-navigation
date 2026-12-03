@@ -2065,25 +2065,57 @@ class NavigationController : public rclcpp::Node {
 
     std::optional<ForwardClearanceRejection> first_rejection;
     bool safe = evaluate_forward_arc_safety(v, w, distance, safety_reductions, first_rejection);
-    // Phase 4.6.14: If FourWsSmoothFilter / w_slew_rate flattened a valid Lattice/CBF
-    // rolling-escape arc into a safety rejection, fall back to the un-squashed escape
-    // command if it passes ForwardSafetyEvaluator (apply_prealign_taper handles wheel lag).
+    // Phase 4.6.14 + 4.6.21: If FourWsSmoothFilter / w_slew_rate flattened a valid Lattice/CBF
+    // escape arc into a safety rejection, try a wheel-friendly half-step curvature (<= 0.85 m^-1
+    // from measured wheels -> < 14 deg, avoiding 17 deg chassis mode-switch whip) first, then
+    // fall back to full un-squashed escape curvature if needed.
     if (!safe && (arc_rollout_active_ || cbf_active_) && v_pre_smooth >= packet_->chassis_geometry[6]) {
-      double v_esc = v_pre_smooth;
-      double w_esc = w_pre_smooth;
-      int esc_reductions = safety_reductions;
-      std::optional<ForwardClearanceRejection> esc_rejection;
-      if (evaluate_forward_arc_safety(v_esc, w_esc, distance, esc_reductions, esc_rejection) &&
-          v_esc >= packet_->chassis_geometry[6]) {
-        v = v_esc;
-        w = w_esc;
-        safety_reductions = esc_reductions;
-        first_rejection.reset();
-        smooth_4ws_.sync_actual(v, w);
-        safe = true;
+      const double meas_k =
+          navigation::FourWsSmoothFilter::measured_wheel_kappa(meas_q, smooth_4ws_.cfg.wheel_base_x_m);
+      const double raw_k = std::clamp(w_pre_smooth / v_pre_smooth,
+                                      -smooth_4ws_.cfg.max_curvature, smooth_4ws_.cfg.max_curvature);
+      const double gentle_k = std::clamp(raw_k, meas_k - 0.85, meas_k + 0.85);
+      for (const double try_w : {v_pre_smooth * gentle_k, w_pre_smooth}) {
+        double v_esc = v_pre_smooth;
+        double w_esc = try_w;
+        int esc_reductions = safety_reductions;
+        std::optional<ForwardClearanceRejection> esc_rejection;
+        if (evaluate_forward_arc_safety(v_esc, w_esc, distance, esc_reductions, esc_rejection) &&
+            v_esc >= packet_->chassis_geometry[6]) {
+          v = v_esc;
+          w = w_esc;
+          safety_reductions = esc_reductions;
+          first_rejection.reset();
+          smooth_4ws_.sync_actual(v, w);
+          safe = true;
+          break;
+        }
       }
     }
     if (!safe || v < packet_->chassis_geometry[6]) {
+      // Phase 4.6.21 Soft-Margin Gentle Decel vs Real-Collision Hard Stop:
+      // If the physical hull still has >= 4 cm real clearance (not imminent collision)
+      // and robot is rolling > 0.06 m/s, ramp speed down smoothly at 0.60 m/s^2 while
+      // preserving curvature instead of slamming v=w=0 in one 20 ms tick and locking corridor_gate_.
+      double cur_c0 = scene_snapshot_.valid() ? scene_snapshot_.min_signed_clearance(x_, y_, yaw_) : 0.0;
+      if (fast_ptr && fast_ptr->valid()) {
+        cur_c0 = std::min(cur_c0, fast_ptr->min_signed_clearance(x_, y_, yaw_));
+      }
+      if (!safe && cur_c0 >= 0.04 && v_ > 0.06) {
+        const double decel_v = std::max(0.0, v_ - 0.60 * std::max(0.01, dt));
+        if (decel_v >= packet_->chassis_geometry[6]) {
+          const double cur_k = (v_ > 0.02) ? std::clamp(w_ / v_, -smooth_4ws_.cfg.max_curvature,
+                                                        smooth_4ws_.cfg.max_curvature)
+                                           : 0.0;
+          v = decel_v;
+          w = v * cur_k;
+          smooth_4ws_.sync_actual(v, w);
+          last_speed_cap_s_ = now_s;
+          state_ = "MOVING";
+          reason = "soft_margin_gentle_decel";
+          return;
+        }
+      }
       if (first_rejection) {
         physical_reason_ = "corrected_command_collision_unknown_or_outside_scene";
         forward_clearance_rejection_ = first_rejection;

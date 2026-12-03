@@ -19,8 +19,8 @@ struct FourWsSmoothConfig {
   double kappa_lpf_tau_s = 0.22;          // smooth curvature time constant
   double max_dkappa_dt = 0.80;            // max curvature rate (m^-1/s -> ~13 deg/s wheel steer)
   double zero_deadzone_kappa = 0.04;      // < 0.7 deg wheel angle snaps cleanly to 0
-  double prealign_taper_rad = 0.24;       // ~14 deg: start tapering forward speed
-  double prealign_crawl_rad = 0.38;       // ~22 deg: hold crawl speed until wheels align
+  double prealign_taper_rad = 0.18;       // ~10 deg: start tapering forward speed before chassis 17 deg mode-switch
+  double prealign_crawl_rad = 0.27;       // ~15.5 deg (< 17 deg mode_switch_psi_rad): hold crawl until wheels align
 };
 
 class FourWsSmoothFilter {

@@ -118,12 +118,14 @@ struct ForwardSafetyEvaluator {
           const double hit_bx = std::cos(yaw) * hdx + std::sin(yaw) * hdy;
           const double hit_by = -std::sin(yaw) * hdx + std::cos(yaw) * hdy;
           const bool steering_away = (check_w * hit_by < -0.005);
+          // Phase 4.6.21: Match real 0.58 m half-length (0.62 m) and 0.22 m/s side pass-through
+          // while preserving strict bx=0 straight-brush rejection (test_shared_margin_applied_once).
           const bool front_side_graze =
-              (hit_bx > -0.05 && hit_bx <= 0.48 && std::abs(hit_by) >= 0.25 &&
-               check_v <= 0.18 && steering_away);
+              (hit_bx > -0.05 && hit_bx <= 0.62 && std::abs(hit_by) >= 0.25 &&
+               check_v <= 0.22 && steering_away);
           if (hit_bx <= -0.05 || front_side_graze) {
             side_margin_passthrough = true;
-            side_max_esc_m = front_side_graze ? 0.68 : 0.48;
+            side_max_esc_m = front_side_graze ? 0.72 : 0.52;
           }
         }
       } else {
