@@ -165,22 +165,43 @@ class DynamicObstacleTracker(Node):
                 self.next_track_id += 1
                 velocity = [0.0, 0.0, 0.0]
                 velocity_valid = False
+                hits = 1
+                origin_centroid = centroid.copy()
             else:
                 old = self.tracks[best_id]
+                hits = int(old.get("hits", 1)) + 1
+                origin_centroid = old.get("origin_centroid", old["centroid"])
                 previous_stamp_s = old.get("last_stamp_s")
                 if stamp_s is not None and previous_stamp_s is not None:
-                    measured, velocity_valid = estimate_velocity(
+                    measured, raw_valid = estimate_velocity(
                         (old["centroid"], previous_stamp_s),
                         (centroid, stamp_s),
                         max_speed=3.0,
                     )
-                    velocity = list(measured)
+                    if raw_valid:
+                        old_v = old.get("velocity", [0.0, 0.0, 0.0])
+                        alpha = 0.35 if hits > 2 else 0.6
+                        velocity = [
+                            (1.0 - alpha) * float(old_v[0]) + alpha * float(measured[0]),
+                            (1.0 - alpha) * float(old_v[1]) + alpha * float(measured[1]),
+                            (1.0 - alpha) * float(old_v[2]) + alpha * float(measured[2]),
+                        ]
+                        disp_xy = float(np.linalg.norm(centroid[:2] - origin_centroid[:2]))
+                        # Phase 4.6.19: Require >= 3 consecutive observations and >= 0.18 m real
+                        # displacement so static furniture/wall centroid jitter never emits false
+                        # dynamic velocity or triggers phantom controller slowdowns.
+                        velocity_valid = (hits >= 3 and disp_xy >= 0.18)
+                    else:
+                        velocity = [0.0, 0.0, 0.0]
+                        velocity_valid = False
                 else:
                     velocity = [0.0, 0.0, 0.0]
                     velocity_valid = False
             assigned.add(best_id)
             active[best_id] = {
                 "centroid": centroid,
+                "origin_centroid": origin_centroid,
+                "hits": hits,
                 "minimum": np.min(cluster, axis=0),
                 "maximum": np.max(cluster, axis=0),
                 "velocity": velocity,

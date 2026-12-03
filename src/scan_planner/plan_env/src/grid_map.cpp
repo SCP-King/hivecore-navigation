@@ -1751,9 +1751,11 @@ void GridMap::expireObservations() {
   const bool have_body=body.allFinite();
   constexpr double kEgoCoreSq = 0.35 * 0.35;
   constexpr double kNearBodyBlindZoneSq = 0.72 * 0.72;
-  constexpr double kNearBodyMaxHoldS = 5.0;
-  constexpr double kEgoCoreExpireS = 0.8;
-  constexpr double kRayClearedExpireS = 1.2;
+  // Phase 4.6.19: Fast ghost clearing (near-body hold 5.0->1.2s, ray-cleared 1.2->0.6s,
+  // ego-core 0.8->0.5s) so walked-away pedestrians vanish cleanly instead of stalling the robot.
+  constexpr double kNearBodyMaxHoldS = 1.2;
+  constexpr double kEgoCoreExpireS = 0.5;
+  constexpr double kRayClearedExpireS = 0.6;
   const double fast_skip_s = std::min(kEgoCoreExpireS, observation_ttl_s_);
   const double occ_thresh = std::min(-.01, mp_.prob_miss_log_);
   const bool latest_scan_fresh =

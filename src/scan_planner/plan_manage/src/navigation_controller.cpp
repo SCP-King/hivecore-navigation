@@ -284,9 +284,10 @@ class NavigationController : public rclcpp::Node {
                   const double vy = vel[1].get<double>();
                   const double spd = std::hypot(vx, vy);
                   if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(spd)) continue;
-                  // Only forward-predict genuinely moving obstacles (0.15..2.50 m/s);
-                  // static objects are already handled with exact point geometry in SceneSnapshot.
-                  if (spd < 0.15 || spd > 2.50) continue;
+                  // Phase 4.6.19: Only forward-predict genuinely moving obstacles (0.30..2.50 m/s,
+                  // >= 6 points); static furniture centroid jitter (< 0.25 m/s) is handled by SceneSnapshot.
+                  if (t.value("points", 10) < 6) continue;
+                  if (spd < 0.30 || spd > 2.50) continue;
                   double radius = 0.28;
                   if (t.contains("minimum_map") && t.contains("maximum_map") &&
                       t["minimum_map"].is_array() && t["minimum_map"].size() >= 2 &&
