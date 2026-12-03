@@ -2302,6 +2302,18 @@ class NavigationController : public rclcpp::Node {
         }
 
         const bool scene_fresh_for_reverse = sensors_and_scene_fresh() && !manual_ && !estop_ && dec_ == 0 && !finished_;
+        // Unified liveness anti-lock: previously anti_lock_recovery_reset only ran inside
+        // SAFETY_HOLD, which was unreachable while WAITING_FOR_REPLAN kept receiving fresh
+        // 4 Hz trajectory responses. Promote soft-lock clearing here (every 6.5 s of zero
+        // progress) without relaxing ANY physical safety check (clear/sweep/CBF/reverse).
+        if (state_ == "WAITING_FOR_REPLAN" && scene_fresh_for_reverse &&
+            stagnation_s >= 6.5 && (began - last_liveness_reset_s_) >= 6.5) {
+          last_liveness_reset_s_ = began;
+          has_last_reverse_hit_ = false;
+          forward_detour_until_s_ = 0.;
+          recovery_policy_.reset();
+          request_replan();
+        }
         if (state_ == "SAFETY_HOLD" && safety_hold_reason_ == "replan_timeout" &&
             began - last_trajectory_response_rx_ >= watchdog_replan_s_) {
           v = w = 0.;
@@ -2710,6 +2722,7 @@ class NavigationController : public rclcpp::Node {
   bool waiting_for_corridor_clearance_ = false;
   double forward_detour_until_s_ = 0.;
   double last_reverse_hit_x_ = 0., last_reverse_hit_y_ = 0., last_reverse_hit_s_ = -100.;
+  double last_liveness_reset_s_ = -100.;
   bool has_last_reverse_hit_ = false;
   int clear_scene_frames_ = 0;
   double clear_since_s_ = 0., last_braking_comparison_s_ = 0.;
