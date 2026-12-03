@@ -1979,8 +1979,9 @@ class NavigationController : public rclcpp::Node {
           speed_yield_active_ = ro.speed_yielded;
           if (lattice_active_since_ <= 0.0) {
             lattice_active_since_ = now_s;
-          } else if (now_s - lattice_active_since_ >= 0.40) {
-            // Sync planner with controller's active bypass so GUI green curve stays aligned.
+          } else if (now_s - lattice_active_since_ >= 1.50) {
+            // Sync planner only on prolonged bypass (>= 1.5 s) so short pedestrian
+            // dodges finish smoothly without SCAN flipping left/right mid-maneuver.
             request_replan();
             lattice_active_since_ = now_s;
           }
@@ -2017,6 +2018,8 @@ class NavigationController : public rclcpp::Node {
     // the collision-free escape curvature (apply_prealign_taper below aligns the 4WS
     // wheels at crawl speed) so standstill LPF never squashes an escape curve into
     // a straight-ahead collision!
+    const double v_pre_smooth = v;
+    const double w_pre_smooth = w;
     const std::array<double, 4> meas_q = {q_[0], q_[1], q_[2], q_[3]};
     smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
     const bool from_standstill_escape =
@@ -2031,7 +2034,25 @@ class NavigationController : public rclcpp::Node {
     }
 
     std::optional<ForwardClearanceRejection> first_rejection;
-    const bool safe = evaluate_forward_arc_safety(v, w, distance, safety_reductions, first_rejection);
+    bool safe = evaluate_forward_arc_safety(v, w, distance, safety_reductions, first_rejection);
+    // Phase 4.6.14: If FourWsSmoothFilter / w_slew_rate flattened a valid Lattice/CBF
+    // rolling-escape arc into a safety rejection, fall back to the un-squashed escape
+    // command if it passes ForwardSafetyEvaluator (apply_prealign_taper handles wheel lag).
+    if (!safe && (arc_rollout_active_ || cbf_active_) && v_pre_smooth >= packet_->chassis_geometry[6]) {
+      double v_esc = v_pre_smooth;
+      double w_esc = w_pre_smooth;
+      int esc_reductions = safety_reductions;
+      std::optional<ForwardClearanceRejection> esc_rejection;
+      if (evaluate_forward_arc_safety(v_esc, w_esc, distance, esc_reductions, esc_rejection) &&
+          v_esc >= packet_->chassis_geometry[6]) {
+        v = v_esc;
+        w = w_esc;
+        safety_reductions = esc_reductions;
+        first_rejection.reset();
+        smooth_4ws_.sync_actual(v, w);
+        safe = true;
+      }
+    }
     if (!safe || v < packet_->chassis_geometry[6]) {
       if (first_rejection) {
         physical_reason_ = "corrected_command_collision_unknown_or_outside_scene";
