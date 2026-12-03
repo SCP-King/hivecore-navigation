@@ -585,8 +585,8 @@ void test_observed_free_realtime_budget_464() {
 void test_arrival_pose_convergence_gate_465() {
   navigation::ArrivalSettlePolicy p;
   p.min_pose_stable_s = 1.2;
-  p.max_wait_s = 5.0;
-  p.max_drift_xy_m = 0.008;
+  p.max_wait_s = 6.0;
+  p.max_drift_xy_m = 0.004;
   p.max_drift_yaw_rad = 0.015;
 
   // 1) Quiet stationary pose: waits >= 1.2 s even when confirm_s = 0.3 s, then arrives.
@@ -597,13 +597,13 @@ void test_arrival_pose_convergence_gate_465() {
   r = p.update(true, -0.652, 0.561, 0.271, 11.25, 0.3);
   assert(r.ready_to_arrive);
 
-  // 2) Post-rotation SLAM pull-back (+1 cm/s in +X, exact 21:48:41 real-robot scenario):
-  //    Must NOT declare ARRIVED at t=0.4s or t=2.0s while pose is still drifting!
+  // 2) Post-rotation SLAM pull-back (+6 mm/s slow tail drift, 22:32 real-robot scenario):
+  //    Must NOT declare ARRIVED while pose is still drifting at 6 mm/s!
   p.reset();
   double t = 20.0;
   double x = -0.612;
   for (int i = 0; i < 25; ++i) {
-    x += 0.001;  // +1 cm/s at 10 Hz
+    x += 0.0006;  // +6 mm/s at 10 Hz
     t += 0.1;
     r = p.update(true, x, 0.593, 0.27, t, 0.3);
     assert(!r.ready_to_arrive);
@@ -619,7 +619,7 @@ void test_arrival_pose_convergence_gate_465() {
   p.reset();
   t = 40.0;
   x = 0.0;
-  for (int i = 0; i < 52; ++i) {
+  for (int i = 0; i < 62; ++i) {
     x += 0.01;
     t += 0.1;
     r = p.update(true, x, 0.0, 0.0, t, 0.3);

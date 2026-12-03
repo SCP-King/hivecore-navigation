@@ -2034,8 +2034,8 @@ struct ArrivalSettleResult {
 class ArrivalSettlePolicy {
  public:
   double min_pose_stable_s = 1.2;
-  double max_wait_s = 5.0;
-  double max_drift_xy_m = 0.008;
+  double max_wait_s = 6.0;
+  double max_drift_xy_m = 0.004;
   double max_drift_yaw_rad = 0.015;
 
   void reset() {

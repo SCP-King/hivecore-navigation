@@ -4,7 +4,7 @@
     max_speed_mps: 0.4
     max_accel_mps2: 0.25
     max_yaw_rate_radps: 0.34
-    final_yaw_tolerance_rad: 0.05
+    final_yaw_tolerance_rad: 0.035
     # Feedback freshness gates: our own limits, declared parameters and live.
     feedback.pose_max_age_s: 3.0
     feedback.pose_stamp_max_age_s: 3.0
@@ -23,10 +23,10 @@
     low_speed_scrub_guard_s: 1.0
     min_moving_speed_mps: 0.10
     final_approach_radius_m: 0.50
-    final_approach_stop_m: 0.025
+    final_approach_stop_m: 0.018
     final_approach_speed_mps: 0.14
-    arrival_enter_radius_m: 0.03
-    arrival_exit_radius_m: 0.055
+    arrival_enter_radius_m: 0.02
+    arrival_exit_radius_m: 0.035
     watchdog.feedback_timeout_s: 5.0
     watchdog.replan_timeout_s: 5.0
     watchdog.steering_timeout_s: 4.0
