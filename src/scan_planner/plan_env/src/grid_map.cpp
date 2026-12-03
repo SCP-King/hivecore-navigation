@@ -1,3 +1,4 @@
+#include "plan_env/stage_timing.hpp"
 #include "plan_env/grid_fusion.h"
 #include "plan_env/grid_map.h"
 #include "plan_env/environment_inflation.h"
@@ -299,6 +300,8 @@ void GridMap::initMap(rclcpp::Node *node)
       "/grid_map/reference_grid", rclcpp::QoS(1).reliable().transient_local());
   live_grid_pub_ = node_->create_publisher<nav_msgs::msg::OccupancyGrid>(
       "/grid_map/live_grid", rclcpp::QoS(1).reliable().transient_local());
+  planning_grid_pub_ = node_->create_publisher<nav_msgs::msg::OccupancyGrid>(
+      "/grid_map/planning_grid", rclcpp::QoS(1).reliable().transient_local());
   global_grid_pub_ = node_->create_publisher<nav_msgs::msg::OccupancyGrid>(
       "/grid_map/global_grid", rclcpp::QoS(1).reliable().transient_local());
 
@@ -795,6 +798,23 @@ void GridMap::raycastProcess()
   latest_scan_hit_cells_.clear();
   const double scan_time = latest_scan_stamp_ns_ > 0 ? latest_scan_stamp_ns_ * 1e-9 : node_->now().seconds();
 
+  // Many rays share columns near the sensor. Write their identical stamp once.
+  const int radius = static_cast<int>(std::ceil(std::min(32., mp_.max_ray_length_) / .1)) + 2;
+  const int side = 2 * radius + 1;
+  const int64_t left = static_cast<int64_t>(std::floor(md_.ray_pos_.x() / .1)) - radius;
+  const int64_t bottom = static_cast<int64_t>(std::floor(md_.ray_pos_.y() / .1)) - radius;
+  std::vector<uint8_t> visited(static_cast<size_t>(side) * side);
+  const auto mark_column = [&](uint64_t key) {
+    const int64_t x = static_cast<int32_t>(key >> 32) - left;
+    const int64_t y = static_cast<int32_t>(key) - bottom;
+    if (x >= 0 && x < side && y >= 0 && y < side) {
+      auto& seen = visited[static_cast<size_t>(y) * side + x];
+      if (seen) return;
+      seen = 1;
+    }
+    observed_columns_[key] = scan_time;
+  };
+
   for (int i = 0; i < md_.proj_points_cnt; ++i)
   {
     pt_w = md_.proj_points_[i];
@@ -841,8 +861,12 @@ void GridMap::raycastProcess()
       RayCaster projected;Eigen::Vector3d cell;
       projected.setInput(Eigen::Vector3d(pt_w.x()/.1,pt_w.y()/.1,0.),
                          Eigen::Vector3d(md_.ray_pos_.x()/.1,md_.ray_pos_.y()/.1,0.));
-      observed_columns_[coverageKey(pt_w.x(),pt_w.y())]=scan_time;
-      while(projected.step(cell))observed_columns_[coverageKey((cell.x()+.5)*.1,(cell.y()+.5)*.1)]=scan_time;
+      mark_column(coverageKey(pt_w.x(),pt_w.y()));
+      while (projected.step(cell)) {
+        const uint64_t key = (uint64_t(uint32_t(int64_t(cell.x()))) << 32) |
+                             uint32_t(int64_t(cell.y()));
+        mark_column(key);
+      }
     }
     max_x = max(max_x, pt_w(0));
     max_y = max(max_y, pt_w(1));
@@ -1025,6 +1049,8 @@ void GridMap::visCallback()
   }
   const double elapsed_ms = std::chrono::duration<double, std::milli>(
       std::chrono::steady_clock::now() - started).count();
+  static thread_local StageTiming visualization;
+  visualization.record(node_->get_logger(), "visualization", elapsed_ms);
   RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
       "[GridMap performance] visualization_ms=%.3f", elapsed_ms);
 }
@@ -1245,7 +1271,7 @@ void GridMap::rebuildFusedGrid()
 
 void GridMap::rebuildPlanningGrid()
 {
-  if(!fused_2d_enabled_) return;
+  if(!fused_2d_enabled_ || !planning_dirty_) return;
   const bool has_global=hasGlobalGrid();
   const bool has_local=!fused_2d_.empty() && fused_w_>0 && fused_h_>0 && fused_res_>1e-6;
   if(!has_global && !has_local) return;
@@ -1271,7 +1297,8 @@ void GridMap::rebuildPlanningGrid()
   if(has_global){
     for(int iy=0;iy<global_h_;++iy)for(int ix=0;ix<global_w_;++ix){
       const int8_t v=global_grid_[static_cast<size_t>(iy)*global_w_+ix];
-      put(global_origin_.x()+ix*global_res_,global_origin_.y()+iy*global_res_,v);
+      put(gridCellCenter(global_origin_.x(), ix, global_res_),
+          gridCellCenter(global_origin_.y(), iy, global_res_), v);
     }
   }
   // 2. Session-persistent posterior erasures: live-confirmed free overrides prior 100 & unknown.
@@ -1292,9 +1319,10 @@ void GridMap::rebuildPlanningGrid()
   // and Stop-Navigation map saving. Transient obstacles still show live in Cyan
   // via /grid_map/live_grid and block planning immediately via step 4 below.
   const double now_pub=node_->now().seconds();
-  if(global_grid_pub_ && (last_planning_grid_pub_s_<0. || now_pub-last_planning_grid_pub_s_>=0.5)){
+  const bool publish_snapshot = last_planning_grid_pub_s_<0. || now_pub-last_planning_grid_pub_s_>=0.5;
+  nav_msgs::msg::OccupancyGrid msg;
+  if(global_grid_pub_ && publish_snapshot){
     last_planning_grid_pub_s_=now_pub;
-    nav_msgs::msg::OccupancyGrid msg;
     msg.header.frame_id=mp_.frame_id_;msg.header.stamp=node_->now();
     msg.info.resolution=planning_res_;msg.info.width=planning_w_;msg.info.height=planning_h_;
     msg.info.origin.position.x=planning_origin_.x();msg.info.origin.position.y=planning_origin_.y();
@@ -1312,12 +1340,16 @@ void GridMap::rebuildPlanningGrid()
       put(fused_origin_.x()+(lx+.5)*fused_res_,fused_origin_.y()+(ly+.5)*fused_res_,v);
     }
   }
+  if (publish_snapshot && planning_grid_pub_->get_subscription_count() > 0) {
+    msg.data = planning_grid_;
+    planning_grid_pub_->publish(msg);
+  }
   planning_cloud_.clear();
   planning_cloud_.reserve(static_cast<size_t>(planning_w_)*planning_h_/16+16);
   const auto z=md_.sliding_map_frame_pos_.z();
   for(int iy=0;iy<planning_h_;++iy)for(int ix=0;ix<planning_w_;++ix){
     if(planning_grid_[static_cast<size_t>(iy)*planning_w_+ix]!=100)continue;
-    planning_cloud_.push_back(pcl::PointXYZ(lo.x()+ix*planning_res_,lo.y()+iy*planning_res_,z));
+    planning_cloud_.push_back(pcl::PointXYZ(gridCellCenter(lo.x(), ix, planning_res_), gridCellCenter(lo.y(), iy, planning_res_), z));
   }
   planning_cloud_.width=planning_cloud_.size();planning_cloud_.height=1;planning_cloud_.is_dense=true;
   planning_dirty_=false;
@@ -1699,6 +1731,10 @@ void GridMap::expireObservations() {
   bool any_expired=false;
   for(auto it=observation_times_.begin();it!=observation_times_.end();) {
     const double age_s = now - it->second;
+    if (age_s >= 0. && age_s < std::min(kEgoCoreExpireS, observation_ttl_s_)) {
+      ++it;
+      continue;
+    }
     const bool is_occupied = md_.occupancy_buffer_[it->first]>std::min(-.01,mp_.prob_miss_log_);
     bool should_expire = (age_s < 0.0) || (age_s > observation_ttl_s_);
     if(is_occupied && age_s >= 0.0){
@@ -1758,19 +1794,19 @@ void GridMap::expireObservations() {
 
 void GridMap::updateOccupancyCallback()
 {
+  const auto started = StageTiming::Clock::now();
+  static thread_local StageTiming queue, expiry, rays, refresh, total;
+  if (md_.occ_need_update_ && md_.use_cloud_update_ && occupancy_pending_since_ != StageTiming::Clock::time_point{}) {
+    queue.record(node_->get_logger(), "cloud_pending_to_occupancy_callback", StageTiming::elapsed(occupancy_pending_since_));
+  }
   expireObservations();
-  if (!md_.occ_need_update_)
-    return;
-  const auto started = std::chrono::steady_clock::now();
-
-  /* update occupancy */
-  // ros::Time t1, t2, t3, t4;
-  // t1 = ros::Time::now();
-
-  if (!md_.use_cloud_update_)
-    projectDepthImage();
-  // t2 = ros::Time::now();
+  if (!md_.occ_need_update_) return;
+  expiry.record(node_->get_logger(), "observation_expiry", StageTiming::elapsed(started));
+  if (!md_.use_cloud_update_) projectDepthImage();
+  const auto ray_start = StageTiming::Clock::now();
   raycastProcess();
+  rays.record(node_->get_logger(), "raycast", StageTiming::elapsed(ray_start));
+  const auto refresh_start = StageTiming::Clock::now();
   processed_scan_stamp_ns_=latest_scan_stamp_ns_;
   refreshStaticObservations();
   const double elapsed_ms = std::chrono::duration<double, std::milli>(
@@ -1778,7 +1814,8 @@ void GridMap::updateOccupancyCallback()
   RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
       "[GridMap performance] occupancy_ms=%.3f points=%d", elapsed_ms,
       md_.proj_points_cnt);
-  // t3 = ros::Time::now();
+  refresh.record(node_->get_logger(), "static_refresh", StageTiming::elapsed(refresh_start));
+  total.record(node_->get_logger(), "occupancy", elapsed_ms);
 
   // t4 = ros::Time::now();
 
@@ -2359,6 +2396,7 @@ void GridMap::cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr 
     return;
 
   md_.use_cloud_update_ = true;
+  occupancy_pending_since_ = StageTiming::Clock::now();
   md_.occ_need_update_ = true;
   rebuildFusedGrid();
 }

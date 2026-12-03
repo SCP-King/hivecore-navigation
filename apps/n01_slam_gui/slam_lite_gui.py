@@ -570,6 +570,7 @@ class RosWorker:
                   self._on_slow_status)
         self._sub(node, "/grid_map/reference_grid", OccupancyGrid, q_static, self._on_reference_grid)
         self._sub(node, "/grid_map/live_grid", OccupancyGrid, q_static, self._on_live_grid)
+        self._sub(node, "/grid_map/planning_grid", OccupancyGrid, q_static, self._on_planning_grid)
         self._sub(node, "/grid_map/global_grid", OccupancyGrid, q_static, self._on_global_grid)
         self._sub(node, "/planning/search_grid", OccupancyGrid, q_static, self._on_search_grid)
         self._sub(node, "/grid_map/static_occupancy", PointCloud2, q_static, self._on_nav_static)
@@ -972,6 +973,13 @@ class RosWorker:
         with STATE.lock:
             STATE.search_grid = (data, msg.info.origin.position.x, msg.info.origin.position.y,
                                  msg.info.resolution, time.monotonic())
+            STATE.grid_seq += 1
+
+    def _on_planning_grid(self, msg):
+        data = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+        with STATE.lock:
+            STATE.planning_grid = (data, msg.info.origin.position.x, msg.info.origin.position.y,
+                                   msg.info.resolution, time.monotonic())
             STATE.grid_seq += 1
 
     def _on_global_grid(self,msg):
@@ -3200,6 +3208,7 @@ async def navigation_action(action: str) -> None:
         with STATE.lock:
             STATE.search_grid=None
             if action=='stop':
+                STATE.planning_grid=None
                 STATE.global_grid=None
                 STATE.live_grid=None
                 STATE.ref_grid=None
@@ -4758,59 +4767,43 @@ def _goal_footprint_status(goal_xy, yaw, envelope, grids):
     """Return free/blocked/unknown for the goal footprint against reference/live grids."""
     if goal_xy is None or not envelope or not grids:
         return None
-    verts = envelope.get('vertices_m') or []
-    centers = envelope.get('centers_x_m') or []
-    radius = float(envelope.get('radius_m') or 0.0)
-    if not verts and not centers:
-        return None
-    if not verts and centers:
-        # Approximate the audited double-cylinder footprint by its circles.
-        verts = []
-        for off in centers:
-            for k in range(24):
-                a = 2*math.pi*k/24
-                verts.append([off + radius*math.cos(a), radius*math.sin(a)])
-    poly = np.asarray(verts, float)
-    c, s2 = math.cos(yaw), math.sin(yaw)
-    world = poly @ np.array([[c, s2], [-s2, c]]) + np.asarray(goal_xy, float)
-    lo, hi = world.min(axis=0), world.max(axis=0)
-    step = .05
-    blocked = False
-    unknown = False
-    covered = False
-    layers = [g for g in grids if g is not None]
-    for x in np.arange(lo[0], hi[0]+step, step):
-        for y in np.arange(lo[1], hi[1]+step, step):
-            inside = False
-            j = len(poly)-1
-            for i in range(len(world)):
-                xi, yi = world[i]; xj, yj = world[j]
-                if (yi > y) != (yj > y) and x < (xj-xi)*(y-yi)/(yj-yi+1e-12)+xi:
-                    inside = not inside
-                j = i
-            if not inside:
-                continue
-            covered = True
-            any_valid = False
-            for layer in layers:
-                data, ox, oy, res = layer[0], layer[1], layer[2], layer[3]
-                ix = int(math.floor((x-ox)/res)); iy = int(math.floor((y-oy)/res))
-                if 0 <= iy < data.shape[0] and 0 <= ix < data.shape[1]:
-                    any_valid = True
-                    val = int(data[iy, ix])
-                    if val == 100:
-                        blocked = True
-                    elif val == -1:
-                        unknown = True
-            if not any_valid:
-                unknown = True
-    if not covered:
-        return None
-    if blocked:
-        return 'blocked'
-    if unknown:
+    from n01_live_navigation.robot_footprint import polygon_hits
+    layers = [layer for layer in grids if layer is not None]
+    if not layers:
         return 'unknown'
-    return 'free'
+    res = layers[0][3]
+    verts = envelope.get('vertices_m')
+    scaled = yaw * 64 / (2 * math.pi)
+    heading = math.copysign(math.floor(abs(scaled) + .5), scaled) * 2 * math.pi / 64
+    c, sn = math.cos(heading), math.sin(heading)
+    if verts:
+        polygon = np.asarray(verts) @ np.array([[c, sn], [-sn, c]])
+        margin = float(envelope.get('environment_margin_m', 0.))
+        extent = int(np.ceil((np.abs(polygon).max() + margin) / res))
+        axis = np.arange(-extent, extent + 1) * res
+        offsets = np.stack(np.meshgrid(axis, axis), axis=-1).reshape(-1, 2)
+        offsets = offsets[polygon_hits(offsets, polygon, margin)]
+    else:
+        centers = envelope.get('centers_x_m')
+        if not centers:
+            return 'unknown'
+        radius = float(envelope.get('radius_m', 0.))
+        axis = np.arange(-math.ceil(radius/res), math.ceil(radius/res)+1) * res
+        disk = np.stack(np.meshgrid(axis, axis), axis=-1).reshape(-1, 2)
+        disk = disk[np.linalg.norm(disk, axis=1) <= radius]
+        offsets = np.concatenate([disk + [x*math.cos(yaw), x*math.sin(yaw)] for x in centers])
+    points = offsets + goal_xy
+    states = np.full(len(points), -1, dtype=np.int8)
+    for data, ox, oy, resolution, *_ in layers:
+        x, y = np.floor((points - [ox, oy]) / resolution).astype(int).T
+        inside = (x >= 0) & (y >= 0) & (x < data.shape[1]) & (y < data.shape[0])
+        idx = np.flatnonzero(inside)
+        values = data[y[idx], x[idx]]
+        known = values >= 0
+        states[idx[known]] = values[known]
+    if np.any(states == 100):
+        return 'blocked'
+    return 'free' if len(states) and np.all(states == 0) else 'unknown'
 
 
 def _envelope_conflict_cells(pose, yaw, envelope, grids, global_grid=None, max_cells=800):
@@ -4887,10 +4880,20 @@ def _render_occupancy_frame(grids, view, ground, pose, _pose_z, observed,
                             style=None, max_n=GRID_MAX_N):
     ref, live = grids if grids else (None, None)
     ref_color, live_color = (style[0], style[1]) if style else (_GRID_REF, _GRID_LIVE)
-    goal_fp = _goal_footprint_status(goal_xy, goal_yaw, envelope, (ref, live))
     with STATE.lock:
         _pstatus = dict(getattr(STATE, 'planning_status', {}) or {})
         _global_grid = getattr(STATE, 'global_grid', None)
+        snapshot = getattr(STATE, 'planning_grid', None)
+        margin = (getattr(STATE, 'scene_status', {}) or {}).get('environment_margin_m')
+    if margin is not None and envelope:
+        envelope = dict(envelope, environment_margin_m=margin)
+    base = _global_grid if _global_grid is not None else ref
+    if snapshot is not None and time.monotonic() - snapshot[4] < 3.:
+        goal_fp = _goal_footprint_status(goal_xy, goal_yaw, envelope, (snapshot,))
+    else:
+        goal_fp = _goal_footprint_status(goal_xy, goal_yaw, envelope, (base, live))
+        if goal_fp == 'free':
+            goal_fp = 'unknown'
     rgb = _project_occupancy(ref, live, view, max_n, ref_color, live_color,
                              _GRID_BASE_PTS.get('pts'), pose[:2] if pose is not None else None,
                              _GRID_BASE_PTS.get("global"), _GRID_BASE_PTS.get("search"),

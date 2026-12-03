@@ -19,7 +19,7 @@ def test_cpu_work_does_not_block_ros_callbacks_or_build_a_fifo_backlog():
         calls.append(msg.header.stamp.nanosec);started.set();assert release.wait(2.);return msg
     transform=S(transform=S(translation=S(x=0.,y=0.,z=0.),rotation=S(x=0.,y=0.,z=0.,w=1.)))
     worker=ThreadPoolExecutor(max_workers=1)
-    n=S(cloud_executor=worker,cloud_future=None,cloud_context=None,cloud_work_stamp_ns=0,
+    n=S(min_cloud_process_period_s=0.,last_cloud_accepted_monotonic=0.,cloud_executor=worker,cloud_future=None,cloud_context=None,cloud_work_stamp_ns=0,
         pending_clouds=deque([(message(10**9),time.monotonic(),False)]),
         get_clock=lambda:S(now=lambda:S(nanoseconds=1200000000)),_status_is_fresh=lambda:True,
         max_cloud_age=.9,max_tf_wait=.55,body_frame='base_link',cloud_frame='lidar',

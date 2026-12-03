@@ -1,3 +1,4 @@
+#include "plan_env/stage_timing.hpp"
 //
 #include <functional>
 #include <fstream>
@@ -804,6 +805,8 @@ namespace scan_planner
     //visualization_->displayOptimalList( ctrl_pts, vis_id );
 
     t_opt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+    static thread_local StageTiming optimizer;
+    optimizer.record(node_->get_logger(), "bspline_optimization", t_opt * 1000.);
     t_start = std::chrono::steady_clock::now();
 
     /*** STEP 3: REFINE(RE-ALLOCATE TIME) IF NECESSARY ***/
@@ -942,6 +945,7 @@ namespace scan_planner
     const bool planning_ready = grid_map_->hasPlanningGrid();
     const bool global_grid_ready = grid_map_->hasGlobalGrid();
     nav_msgs::msg::OccupancyGrid grid;
+    const auto search_start = StageTiming::Clock::now();
     auto path = globalAStar2D(
           planning_ready ? grid_map_->getPlanningOccupancyCloud()
                          : ((global_grid_ready && !grid_map_->usesTransientFusion())
@@ -962,6 +966,8 @@ namespace scan_planner
           grid_map_->usesStaticReferenceCost(),grid_map_->getLocalMinimum(),grid_map_->getLocalMaximum(),grid_map_->getFootprintPolygon(),(grid_map_->usesRealtimeReference()||grid_map_->extendsReferenceToGoal()),preview ? nullptr : &last_global_error_,grid_map_->getUnconfirmedPoints(),free_check,
           true,0.35,false,0.40,preview ? &grid : nullptr,
           planning_ready || grid_map_->hasStaticSource());
+    static thread_local StageTiming astar;
+    if (!preview) astar.record(node_->get_logger(), "astar", StageTiming::elapsed(search_start));
     if (preview && !grid.data.empty()) {
       // BFS is allowed to traverse unknown, but unknown must not be painted as
       // known-free/reachable. White comes only from the planning grid's 0.

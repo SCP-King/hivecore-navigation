@@ -44,12 +44,12 @@ def test_solver_tracking_frame_and_mount_are_consistent():
     assert adapter['pose_mirror_topic']=='/robot_pose'
 
 
-def test_navigation_selects_shared_urdf_footprint_with_two_cm_margin():
+def test_navigation_selects_shared_urdf_footprint_with_shared_margin():
     p=params()
     launch=(ROOT/'src/n01_live_navigation/launch/live_scan.launch.py').read_text()
     assert 'DeclareLaunchArgument("use_urdf_footprint", default_value="true")' in launch
     assert '"grid_map.use_urdf_footprint": use_urdf' in launch
-    assert 'DeclareLaunchArgument("environment_margin", default_value="0.02")' in launch
+    assert 'DeclareLaunchArgument("environment_margin", default_value="")' in launch
     assert 'executable="n01_robot_footprint"' in launch
 
 

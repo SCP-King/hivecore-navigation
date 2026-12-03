@@ -1,3 +1,4 @@
+#include "plan_env/stage_timing.hpp"
 // The only production navigation command owner. No path search runs here.
 #include <navigation/controller_policies.hpp>
 #include <navigation/tracking.hpp>
@@ -522,6 +523,9 @@ class NavigationController : public rclcpp::Node {
             return;
           }
           goal_ = id;
+          arrival_settle_policy_.reset();
+          hold_ = false;
+          start_aligned_ = false;
           curve_.reset();
           packet_.reset();
           arrived_ = false;
@@ -857,6 +861,8 @@ class NavigationController : public rclcpp::Node {
     map_id_ = m->map_id;
     if (!goal_ || m->goal_id != goal_) {
       goal_ = m->goal_id;
+      arrival_settle_policy_.reset();
+      hold_ = false;
       last_valid_trajectory_rx_ = 0.;
       last_valid_trajectory_stamp_ = 0;
       last_trajectory_response_rx_ = 0.;
@@ -2190,7 +2196,7 @@ class NavigationController : public rclcpp::Node {
     std_msgs::msg::String out;
     out.data = status.dump();
     status_->publish(out);
-    if (finished_ && state_since_ > 0. && began - state_since_ >= 1.0) {
+    if (finished_ && !(arrived_ && follow_updates_) && state_since_ > 0. && began - state_since_ >= 1.0) {
       RCLCPP_INFO(get_logger(), "Terminal state %s published; exiting controller cleanly", state_.c_str());
       rclcpp::shutdown();
     }
@@ -2210,6 +2216,11 @@ class NavigationController : public rclcpp::Node {
     int safety_reductions = 0;
     std::string speed_limit_sources;
     bool ready = fresh() && !manual_ && !estop_ && dec_ == 0 && !finished_;
+    if (ready && goal_ && goal_ != timed_goal_) {
+      timed_goal_ = goal_;
+      goal_latency_.record(get_logger(), "goal_to_first_executable",
+                           (now().nanoseconds() - static_cast<int64_t>(goal_)) / 1e6);
+    }
     double v = 0, w = 0;
     std::string reason = finished_ ? terminal_reason_ : (ready ? "" : feedback_reason_);
 
@@ -2476,6 +2487,9 @@ class NavigationController : public rclcpp::Node {
                                     /*fine_dock_pivot=*/(at_goal && final_yaw_) || approach_pivot);
             } else if (near_goal) {
               handle_final_approach(distance, dt, began, v, w, reason);
+            } else if (goal_yaw_align && !can_pivot) {
+              state_ = "ALIGN";
+              reason = "waiting_for_leg_home_before_final_yaw";
             } else if (at_goal) {
               update_verifying_arrival(began, .01, .02, reason);
             } else if (!curve_ || hold_) {
@@ -2651,6 +2665,8 @@ class NavigationController : public rclcpp::Node {
   std::array<double, 4> joint_rx_{};
   std::array<int64_t, 4> joint_stamp_{};
   bool speed_safety_scale_enabled_ = true;
+  uint64_t timed_goal_ = 0;
+  StageTiming goal_latency_;
   bool leg_gate_enabled_ = true;
   double leg_home_tolerance_ = .05;
   double leg_rx_ = -1.;

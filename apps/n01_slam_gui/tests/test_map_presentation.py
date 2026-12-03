@@ -162,6 +162,15 @@ def test_goal_footprint_status_marks_free_blocked_unknown():
     live_hit=free.copy();live_hit[11,11]=100
     assert check((0.5,0.5),0.,env,[layer,(live_hit,0.,0.,.05,0.)])=='blocked'
 
+    assert check((0.5,0.5),0.,env,[(blocked,0.,0.,.05,0.), layer]) == 'free'
+    assert check((0.5,0.5),0.,env,[(blocked,0.,0.,.05,0.), (unknown,0.,0.,.05,0.)]) == 'blocked'
+    margin_hit = free.copy()
+    margin_hit[13,10] = 100
+    padded = dict(env, environment_margin_m=.051)
+    assert check((.5,.5),0.,padded,[(margin_hit,0.,0.,.05,0.)]) == 'blocked'
+    assert check((.5,.5),0.,env,[(margin_hit,0.,0.,.05,0.)]) == 'free'
+    assert check((.5,.5),math.pi/2,env,[(margin_hit,0.,0.,.05,0.)]) == 'blocked'
+
 
 def test_envelope_conflict_cells_marks_layers_inside_footprint():
     source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()

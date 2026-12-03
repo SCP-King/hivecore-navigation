@@ -6,6 +6,13 @@
 #include <vector>
 
 int main(){
+  for (double offset : {0.0, 0.013}) {
+    const double origin = -5.03, resolution = 0.1;
+    for (int i = 0; i < 300; ++i) {
+      const double center = gridCellCenter(origin, i, resolution);
+      assert(static_cast<int>(std::floor((center - (origin - offset)) / resolution)) == i);
+    }
+  }
   assert(fuseOccupancy2D(100,0)==100);
   assert(fuseOccupancy2D(100,100)==100);
   assert(fuseOccupancy2D(0,100)==0);

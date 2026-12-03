@@ -25,7 +25,7 @@ def monitor():
     from n01_live_navigation.hive2_kinematics import Hive2Geometry
     now=time.monotonic()
     stamp=Time(sec=10)
-    n=S(footprint_client=S(get=lambda:np.array([[-.5,-.2],[.5,-.2],[.5,.2],[-.5,.2]]),description=lambda:{}),
+    n=S(environment_margin=.03, _request_replan_throttled=Mock(),footprint_client=S(get=lambda:np.array([[-.5,-.2],[.5,-.2],[.5,.2],[-.5,.2]]),description=lambda:{}),
         native_model_sync=S(geometry=lambda:Hive2Geometry(),limits=lambda:{"chassis.steer.max_speed":1.57,"chassis.drive.max_speed":20.}),max_speed=.03,max_accel=.04,
         wheel_base_x=.56,track_y=.27,wheel_radius=.095,delta_y=.085,steering_limit=math.pi,
         execution_preview=1.,spline_events=SplineEvents(),accepted_goal_ns=9*10**9,accepted_goal_xy=(1.2,0.),accepted_goal_yaw=0.,map_id="synthetic",trajectory_pub=Mock(),rotation_raw=[],

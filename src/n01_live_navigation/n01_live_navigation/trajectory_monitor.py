@@ -499,6 +499,23 @@ class Hive2TrajectoryMonitor(Node):
         self.wheel_marker_pub.publish(array)
 
     def on_bspline(self, msg, replay=False):
+        started = time.monotonic()
+        try:
+            return Hive2TrajectoryMonitor._review_bspline(self, msg, replay)
+        finally:
+            from collections import deque
+            if not hasattr(self, '_review_times'):
+                self._review_times = deque(maxlen=128)
+                self._last_review_report = 0.
+            now = time.monotonic()
+            self._review_times.append((now - started) * 1000.)
+            if now - self._last_review_report >= 5.:
+                self._last_review_report = now
+                p50, p95 = np.percentile(self._review_times, [50, 95])
+                self.get_logger().info(f'planning_timing stage=trajectory_review n={len(self._review_times)} '
+                                       f'p50_ms={p50:.3f} p95_ms={p95:.3f} max_ms={max(self._review_times):.3f}')
+
+    def _review_bspline(self, msg, replay=False):
         # Bind the producer goal ID and reject reordered/conflicting revisions
         # before replacing the event. Duplicate delivery never resets progress.
         try:

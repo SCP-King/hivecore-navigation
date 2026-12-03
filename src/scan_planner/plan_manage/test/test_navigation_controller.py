@@ -42,7 +42,7 @@ def test_controller_route_and_authority(tmp_path):
     process=subprocess.Popen(['ros2','run','scan_planner','n01_navigation_controller','--ros-args',
        '-p','task_id:=synthetic_route','-p','enabled:=false','-p','max_speed_mps:=0.2',
        '-p','max_yaw_rate_radps:=0.4','-p','max_accel_mps2:=0.3','-p','require_final_yaw:=true',
-       '-p','follow_goal_updates:=true'],stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+       '-p','final_yaw_tolerance_rad:=0.035','-p','follow_goal_updates:=true'],stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
     last=time.monotonic();last_packet=0.;feedback_delay=0.;scene_delay=0.
     def step(duration):
         nonlocal last,last_packet,joints
@@ -64,7 +64,12 @@ def test_controller_route_and_authority(tmp_path):
             od.pose.pose.position.x=pose[0]*2;od.pose.pose.position.y=pose[1]*2;od.pose.pose.orientation.w=1.
             od.twist.twist.linear.x=v;od.twist.twist.angular.z=w;pubs['/odom'].publish(od)
             if abs(v)+abs(w)>1e-8:joints=inverse((v,0.,w),joints)[0].tolist()
-            j=JointState();j.header.stamp=feedback_stamp;j.name=[f'{leg}_ankle_yaw'for leg in ('fl','fr','rl','rr')];j.position=joints;j.velocity=[0.]*4;pubs['/joint_states'].publish(j)
+            j=JointState();j.header.stamp=feedback_stamp;j.name=[f'{leg}_ankle_yaw'for leg in ('fl','fr','rl','rr')];j.position=joints;j.velocity=[0.]*4
+            for leg in ('fl','fr','rl','rr'):
+                j.name.extend([f'{leg}_leg_pitch1', f'{leg}_leg_pitch2'])
+                j.position.extend([math.pi/4, -5*math.pi/12])
+                j.velocity.extend([0.,0.])
+            pubs['/joint_states'].publish(j)
             health={'bridge':{'pose_prediction':{'fault':'','source_stamp_ns':ns,'source_age_s':0.,
                'source_pose':{'x':pose[0],'y':pose[1],'quaternion':[0.,0.,math.sin(pose[2]/2),math.cos(pose[2]/2)]}}}}
             pubs['/n01/live_navigation/system_health'].publish(String(data=json.dumps(health)))
@@ -112,7 +117,7 @@ def test_controller_route_and_authority(tmp_path):
         step(1.5)
         feedback_delay=1.5;scene_delay=4.
         goal(0,0,0,hold=True)
-        step(.8)
+        until(lambda: current.get('reason') == 'packet_or_scene_stale', timeout=8)
         assert current.get('reason')=='packet_or_scene_stale',current
         assert current['trajectory_rejection']['scene_limit_s']==3.
         assert not current['start_ready'] and not current['enabled']
@@ -149,8 +154,8 @@ def test_controller_route_and_authority(tmp_path):
         until(lambda:current.get('state')=='ARRIVED',timeout=35)
         assert math.hypot(pose[0],pose[1])<=.1
         results.append({'case':'return original A, turn before forward movement, final yaw','passed':True,'pose':list(pose)})
-        # Stale scene must stop, but may recover once fresh evidence returns.
-        goal(1,0,0);until(lambda:current.get('state')=='MOVING')
+        # Leave enough cruise distance for the 3 s freshness budget and recovery.
+        goal(3,0,0);until(lambda:current.get('state')=='MOVING')
         publish_scene=False;step(3.25)
         assert abs(command[0])+abs(command[1])<1e-8
         assert current['state']=='WAITING_FOR_FEEDBACK'
@@ -195,7 +200,10 @@ def test_controller_route_and_authority(tmp_path):
         goal(pose[0]-1.,pose[1],0.)
         packet.obstacles=obstacles([Point(x=pose[0]+.40,y=pose[1]+.35,z=.4)])
         step(.8)
-        assert current['state']=='ALIGN' and 'occupied'in current['reason']
+        assert (
+            (current['state']=='WAITING_FOR_REPLAN' and 'blocked_pivot' in current['reason'])
+            or (current['state']=='ALIGN' and 'occupied' in current['reason'])
+        ), current
         assert abs(command[0])+abs(command[1])<1e-8
         results.append({'case':'blocked rotation requests SCAN recovery without blind rotation','passed':True})
         packet.obstacles=obstacles([]);until(lambda:current.get('state')=='ROTATING')

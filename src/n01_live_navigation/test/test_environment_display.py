@@ -128,7 +128,7 @@ def test_live_surface_uses_compensated_measurement_instead_of_planning_voxels():
 def test_obstacle_cloud_preserves_sample_coordinates_above_sloped_floor():
     from std_msgs.msg import Header
     from n01_live_navigation.environment_display import obstacle_cloud
-    xyz = np.array([[2., 0., .11], [2., 0., .5], [2., 0., 2.5]])
+    xyz = np.array([[2., 0., .099], [2., 0., .5], [2., 0., 2.5]])
     msg = obstacle_cloud(xyz, Header(frame_id='map'), (.02, 0., 0.))
     assert msg.width == 1
     np.testing.assert_allclose(np.frombuffer(bytes(msg.data), dtype='<f4'), xyz[1])

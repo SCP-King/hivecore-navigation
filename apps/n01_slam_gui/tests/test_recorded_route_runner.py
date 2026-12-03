@@ -17,7 +17,7 @@ def harness(tmp_path):
     identity=map_identity(pcd,geometry)
     route={'schema':SCHEMA,'name':'A B','map':identity,'return_to_start':False,
       'points':[waypoint('A',0.,0.,0.,0.,1.),waypoint('B',1.,0.,0.,math.pi/2,1.)]}
-    state=S(lock=threading.Lock(),loc={'map_path':str(pcd)},navigation_task=NavigationTaskView(),pose=(5.,3.,0.),
+    state=S(clear_path_display=Mock(),lock=threading.Lock(),loc={'map_path':str(pcd)},navigation_task=NavigationTaskView(),pose=(5.,3.,0.),
       plan_goal_ns=0,goal_seq=0)
     task=S(pause=False,cancel=False,feedback={},binding=None)
     clock=[100.];goals=[];spawns=[];events=[];live=Mock(return_value=(str(pcd),state.pose))

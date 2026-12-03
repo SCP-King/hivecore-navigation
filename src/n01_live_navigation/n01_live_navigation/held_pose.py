@@ -11,6 +11,8 @@ class HeldPoseGuard:
             stamp,p,q,reference_odom=self.reference
             if pose_samples_equivalent((stamp,p,q),position,orientation,
                                        position_tolerance_m=1e-7,orientation_tolerance_rad=1e-7):
+                if reference_odom is not None and odom is None:
+                    return False
                 if reference_odom is not None and odom is not None:
                     # Only reject a frozen SLAM pose when odometry shows clear
                     # macroscopic motion (> 5 cm or > 4.6 deg), not tiny 5 mm

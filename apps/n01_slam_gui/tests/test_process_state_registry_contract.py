@@ -19,4 +19,9 @@ for name, passed in checks.items():
     print(("PASS " if passed else "FAIL ") + name)
     if not passed:
         failed.append(name)
-raise SystemExit(1 if failed else 0)
+def test_contract_checks():
+    assert not failed, failed
+
+
+if __name__ == "__main__":
+    raise SystemExit(1 if failed else 0)

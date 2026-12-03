@@ -52,22 +52,17 @@ class TrajectoryDisplay(Node):
         pub.publish(self.project_path(message))
 
     def project_path(self, message):
-        # Mutate the callback-owned message in place (avoids O(N) Python deepcopy)
-        # and cap dense RViz display paths to <= 300 poses while keeping endpoints.
+        from copy import deepcopy
         poses = message.poses
-        n = len(poses)
-        if n > 300:
-            step = max(1, n // 300)
-            sampled = poses[::step]
-            if sampled[-1] is not poses[-1]:
-                sampled.append(poses[-1])
-            message.poses = sampled
+        if len(poses) > 300:
+            poses = [poses[i * (len(poses) - 1) // 299] for i in range(300)]
+        display = type(message)(header=message.header, poses=deepcopy(poses))
         a, b, c = self.ground
         c_off = c + 0.035
-        for item in message.poses:
+        for item in display.poses:
             p = item.pose.position
             p.z = a * p.x + b * p.y + c_off
-        return message
+        return display
 
     def on_goal(self, message):
         if message.header.frame_id == 'map':

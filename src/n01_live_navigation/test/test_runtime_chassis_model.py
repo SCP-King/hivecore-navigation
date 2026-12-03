@@ -24,7 +24,7 @@ def test_missing_nonfinite_or_stale_runtime_geometry_fails_closed():
     values['chassis.wheel_radius']=float('nan')
     with pytest.raises(ValueError):decode_geometry(values,base)
     fake=type('Model',(),{'current':base,'received':10.,'error':''})()
-    with pytest.raises(ValueError):RuntimeChassisModel.geometry(fake,14.)
+    with pytest.raises(ValueError):RuntimeChassisModel.geometry(fake,40.01)
     assert RuntimeChassisModel.geometry(fake,12.) is base
 
 

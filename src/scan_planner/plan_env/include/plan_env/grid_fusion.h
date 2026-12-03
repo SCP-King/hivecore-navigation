@@ -11,6 +11,10 @@
 // Read-only fusion of a short-term local cell and the immutable global cell.
 // Values: -1 unknown, 0 free, 100 occupied. Local explicit observations win;
 // local unknown must never override the global reference.
+inline double gridCellCenter(double origin, int index, double resolution) {
+  return origin + (index + 0.5) * resolution;
+}
+
 inline int fuseOccupancy2D(int local, int global)
 {
   if (local == 100) return 100;

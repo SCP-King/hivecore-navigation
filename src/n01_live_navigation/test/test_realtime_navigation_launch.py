@@ -45,7 +45,7 @@ def test_realtime_accumulated_map_is_separate_from_live_scan_input(monkeypatch, 
         assert relay[0]['parameters'][0]['input_topic']=='/cloud_map'
     planner = next(n for n in nodes if n['name']=='scan_planner_node')['parameters'][-1]
     monitor = next(n for n in nodes if n['name']=='n01_hive2_trajectory_monitor')['parameters'][-1]
-    assert planner['grid_map.environment_margin'] == monitor['environment_margin'] == (float(margin_override) if margin_override is not None else .06)
+    assert planner['grid_map.environment_margin'] == monitor['environment_margin'] == (float(margin_override) if margin_override is not None else .03)
     assert planner['grid_map.reference_updates_enabled'] == live_reference
     assert planner['grid_map.static_cloud_enabled'] == (mode=='offline' or live_reference)
     provider = next(n for n in nodes if n['name']=='n01_static_map')

@@ -75,6 +75,7 @@ if(BUILD_TESTING)
   add_test(NAME test_static_free_evidence COMMAND test_static_free_evidence)
   add_executable(test_grid_fusion test/test_grid_fusion.cpp)
   target_include_directories(test_grid_fusion PRIVATE include)
+  target_compile_options(test_grid_fusion PRIVATE -UNDEBUG)
   add_test(NAME test_grid_fusion COMMAND test_grid_fusion)
 endif()
 

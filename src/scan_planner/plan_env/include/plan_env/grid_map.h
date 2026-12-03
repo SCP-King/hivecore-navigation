@@ -601,7 +601,7 @@ private:
   default_random_engine eng_;
   void publishPlanningView();
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr fused_view_pub_,risk_view_pub_;
-  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr reference_grid_pub_, live_grid_pub_, global_grid_pub_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr reference_grid_pub_, live_grid_pub_, global_grid_pub_, planning_grid_pub_;
   // Persistent global 2-D layer (static + live + observed free), independent of the sliding window.
   std::vector<int8_t> global_grid_;
   std::vector<uint32_t> global_tile_version_;
@@ -624,6 +624,7 @@ private:
   double planning_res_{0.1};
   int planning_w_{0}, planning_h_{0};
   bool planning_dirty_{true};
+  std::chrono::steady_clock::time_point occupancy_pending_since_{};
   std::unordered_set<uint64_t> known_free_cells_;
   // Session-persistent posterior map deltas (live observations update the working
   // posterior map from navigation start until navigation stop; prior global_grid_
