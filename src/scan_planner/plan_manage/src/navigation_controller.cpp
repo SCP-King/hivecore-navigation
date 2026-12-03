@@ -1289,6 +1289,7 @@ class NavigationController : public rclcpp::Node {
     if ((prev == "ALIGN" || prev == "ROTATING") &&
         (next != "ALIGN" && next != "ROTATING")) {
       pivot_dir_ = 0;
+      approach_pivot_target_yaw_.reset();
     }
     if (prev == "VERIFYING_ARRIVAL" && next != "VERIFYING_ARRIVAL") {
       arrival_since_ = 0.;
@@ -2528,22 +2529,27 @@ class NavigationController : public rclcpp::Node {
           const double yaw_error = wrap(route_yaw - yaw_);
           const bool can_pivot = legs_home();
           const bool near_goal = !at_goal && distance <= final_approach_radius_;
-          const double approach_heading = std::atan2(packet_->goal.y - y_, packet_->goal.x - x_);
+          // Phase 4.6.18 Fix Approach-Pivot Orbit Singularity:
+          // base_link sits ~5.5 cm off the physical 4WS pivot center, so recomputing
+          // atan2(goal - base_link) while rotating inside 0.14 m orbits the goal and
+          // locks yaw error at ~160 deg for 24 s (dog chasing its own tail).
+          // 1) Never initiate approach_pivot inside distance <= 0.14 m.
+          // 2) Latch approach_pivot_target_yaw_ once upon entering approach_pivot.
+          const double live_approach_heading = std::atan2(packet_->goal.y - y_, packet_->goal.x - x_);
+          const double approach_heading = approach_pivot_target_yaw_.value_or(live_approach_heading);
           const double approach_err = wrap(approach_heading - yaw_);
           const bool currently_pivoting_state = (state_ == "ALIGN" || state_ == "ROTATING");
-          // Phase 4.6.3 Clean 2-Stage Docking (Center-to-Center -> In-Place Final Yaw):
-          // 1) Before reaching center (near_goal): if nose is off the goal center by > 20 deg
-          //    (outside 0.10 m) OR > 75 deg (inside 0.10 m, not yet in FINAL_APPROACH),
-          //    enter in-place pivot and SCHMITT-LATCH all the way down to <= 0.08 rad (~4.5 deg)!
-          //    Never abort ROTATING at 76 deg, which previously caused endless 0.22 m orbiting.
-          // 2) Once aimed within 4.5 deg, FINAL_APPROACH glides straight into arrival_enter_radius_
-          //    (<= 3 cm), then Stage 2 rotates in place once to goal_yaw.
           constexpr double kDockAimTolRad = 0.08;
           const bool approach_pivot =
               near_goal && can_pivot &&
-              ((currently_pivoting_state && distance > 0.06 && std::abs(approach_err) > kDockAimTolRad) ||
-               (distance > 0.10 ? std::abs(approach_err) > 0.35
-                                : (state_ != "FINAL_APPROACH" && std::abs(std::cos(approach_err)) < 0.25)));
+              ((currently_pivoting_state && approach_pivot_target_yaw_.has_value() &&
+                std::abs(approach_err) > kDockAimTolRad) ||
+               (distance > 0.14 && std::abs(wrap(live_approach_heading - yaw_)) > 0.35));
+          if (approach_pivot && !approach_pivot_target_yaw_.has_value()) {
+            approach_pivot_target_yaw_ = live_approach_heading;
+          } else if (!approach_pivot && !currently_pivoting_state) {
+            approach_pivot_target_yaw_.reset();
+          }
           const double goal_yaw_gate = (state_ == "VERIFYING_ARRIVAL")
                                            ? (final_yaw_tolerance_ + kTune.arrival_yaw_hysteresis_rad)
                                            : final_yaw_tolerance_;
@@ -2852,6 +2858,7 @@ class NavigationController : public rclcpp::Node {
   double last_manual_ = -100, last_tick_ = 0, status_at_ = 0, replan_at_ = 0, arrival_since_ = 0, max_cost_ = 0;
   double steering_scale_ = 1., admitted_speed_ = 0., final_yaw_tolerance_ = 0.10472, settle_since_ = 0.;
   double last_steer_err_rad_ = 0.;
+  std::optional<double> approach_pivot_target_yaw_;
   bool lattice_cache_valid_ = false;
   double lattice_cache_at_ = 0.;
   navigation::FourWsLatticeCmdResult lattice_cached_ro_{};
