@@ -50,6 +50,7 @@ class DynamicObstacleTracker(Node):
         self.ground_slope_y = float(get("ground_slope_y"))
         self.ground_z = self.ground_z_fallback
         self.ground_z_body_pose = None
+        self.body_xy = None
         self.ground_z_source = "fallback_param"
         self.body_height = float(get("body_height_m"))
         self.body_to_ground = float(get("body_to_ground_m"))
@@ -187,10 +188,16 @@ class DynamicObstacleTracker(Node):
                             (1.0 - alpha) * float(old_v[2]) + alpha * float(measured[2]),
                         ]
                         disp_xy = float(np.linalg.norm(centroid[:2] - origin_centroid[:2]))
-                        # Phase 4.6.19: Require >= 3 consecutive observations and >= 0.18 m real
-                        # displacement so static furniture/wall centroid jitter never emits false
-                        # dynamic velocity or triggers phantom controller slowdowns.
-                        velocity_valid = (hits >= 3 and disp_xy >= 0.18)
+                        # Phase 4.6.20 Distance-Adaptive Dynamic Confirmation:
+                        # Close clusters (1 m -> 0.18 m) react fast; distant sparse clusters
+                        # (5.5 m -> 0.36 m) require larger displacement to reject LiDAR jitter.
+                        r_m = (
+                            float(np.hypot(centroid[0] - self.body_xy[0], centroid[1] - self.body_xy[1]))
+                            if self.body_xy is not None
+                            else 1.0
+                        )
+                        min_disp = min(0.36, max(0.14, 0.14 + 0.04 * r_m))
+                        velocity_valid = (hits >= 3 and disp_xy >= min_disp)
                     else:
                         velocity = [0.0, 0.0, 0.0]
                         velocity_valid = False
@@ -315,6 +322,7 @@ class DynamicObstacleTracker(Node):
         if ground_z is None:
             return
         self.ground_z_body_pose = ground_z
+        self.body_xy = (float(msg.pose.pose.position.x), float(msg.pose.pose.position.y))
         self.last_body_pose_monotonic = time.monotonic()
 
     def _active_ground_z(self):

@@ -1749,14 +1749,13 @@ void GridMap::expireObservations() {
   last_expire_s_ = now;
   const Eigen::Vector3d body=md_.sliding_map_frame_pos_;
   const bool have_body=body.allFinite();
-  constexpr double kEgoCoreSq = 0.35 * 0.35;
-  constexpr double kNearBodyBlindZoneSq = 0.72 * 0.72;
-  // Phase 4.6.19: Fast ghost clearing (near-body hold 5.0->1.2s, ray-cleared 1.2->0.6s,
-  // ego-core 0.8->0.5s) so walked-away pedestrians vanish cleanly instead of stalling the robot.
-  constexpr double kNearBodyMaxHoldS = 1.2;
-  constexpr double kEgoCoreExpireS = 0.5;
-  constexpr double kRayClearedExpireS = 0.6;
-  const double fast_skip_s = std::min(kEgoCoreExpireS, observation_ttl_s_);
+  // Phase 4.6.20 Distance-Adaptive Occupancy Decay + STVL Frustum Acceleration:
+  // Close space (<= 0.8 m) is densely scanned at 10 Hz -> fast decay (0.40-0.50 s)
+  // once no longer hit; far space (>= 4.5 m) holds up to observation_ttl_s_ so
+  // sparse non-repetitive Livox beams never make distant static obstacles flicker.
+  constexpr double kMinDecayS = 0.40;
+  constexpr double kCloseDecayS = 0.50;
+  const double fast_skip_s = std::min(kMinDecayS, observation_ttl_s_);
   const double occ_thresh = std::min(-.01, mp_.prob_miss_log_);
   const bool latest_scan_fresh =
       (latest_scan_stamp_ns_ > 0) && ((now - latest_scan_stamp_ns_ * 1e-9) <= std::min(0.6, observation_ttl_s_));
@@ -1785,12 +1784,15 @@ void GridMap::expireObservations() {
       }
       if(live_hit_now && age_s <= observation_ttl_s_){
         should_expire = false;
-      } else if(r2 <= kEgoCoreSq){
-        should_expire = (age_s >= kEgoCoreExpireS);
-      } else if(ray_covered && age_s >= kRayClearedExpireS){
-        should_expire = true;
-      } else if(r2 <= kNearBodyBlindZoneSq && latest_scan_fresh){
-        should_expire = (age_s >= kNearBodyMaxHoldS);
+      } else {
+        const double r_m = (r2 < 1e8) ? std::sqrt(r2) : 10.0;
+        const double tau_base = std::clamp(
+            kCloseDecayS + 0.45 * std::max(0.0, r_m - 0.8),
+            kCloseDecayS, observation_ttl_s_);
+        const double tau_eff = ray_covered
+            ? std::max(kMinDecayS, 0.65 * tau_base)
+            : tau_base;
+        should_expire = (age_s >= tau_eff);
       }
     }
     if(should_expire) {
