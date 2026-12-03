@@ -1938,11 +1938,15 @@ class NavigationController : public rclcpp::Node {
       // the planned curve cleanly without fighting it!
       bool planned_curve_clear = (dyn_ptr == nullptr) && curve_ && (remaining >= 0.60);
       if (planned_curve_clear) {
+        // Phase 4.6.17 Bypass Hysteresis: enter dodge at 0.0 m margin, require +0.06 m
+        // extra clearance to exit dodge so boundary noise never chatters straight <-> dodge.
+        const double clear_hyst_m =
+            (lattice_active_since_ > 0.0 || (now_s - last_speed_cap_s_) <= 1.0) ? 0.06 : 0.0;
         const double check_end = std::min(curve_->length, progress_s_ + 1.40);
         for (double cs = progress_s_; cs <= check_end + 1e-6; cs += 0.12) {
           const auto cp = curve_->at(cs);
-          if (!scene_snapshot_.clear(cp.x, cp.y, cp.yaw, 0.0) ||
-              (fast_ptr && !fast_ptr->clear(cp.x, cp.y, cp.yaw, 0.0))) {
+          if (!scene_snapshot_.clear(cp.x, cp.y, cp.yaw, clear_hyst_m) ||
+              (fast_ptr && !fast_ptr->clear(cp.x, cp.y, cp.yaw, clear_hyst_m))) {
             planned_curve_clear = false;
             break;
           }
@@ -2044,7 +2048,13 @@ class NavigationController : public rclcpp::Node {
         (std::abs(v_) < 0.02 && measured_v_ < 0.03) &&
         (arc_rollout_active_ || cbf_active_) && v > 1e-3;
     if (from_standstill_escape) {
-      smooth_4ws_.reset(w / v);
+      // Phase 4.6.17 Smooth escape start: cap initial curvature jump to <= 0.90 m^-1
+      // (~14 deg wheel angle < 17 deg chassis mode_switch_psi_rad) to prevent wheel jerk;
+      // if a tight obstacle truly requires full curvature, the safety fallback below adopts it.
+      const double meas_k =
+          navigation::FourWsSmoothFilter::measured_wheel_kappa(meas_q, smooth_4ws_.cfg.wheel_base_x_m);
+      const double target_k = std::clamp(w / v, -smooth_4ws_.cfg.max_curvature, smooth_4ws_.cfg.max_curvature);
+      smooth_4ws_.reset(std::clamp(target_k, meas_k - 0.90, meas_k + 0.90));
     }
     smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
     if (!from_standstill_escape) {
