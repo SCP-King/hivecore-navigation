@@ -34,7 +34,10 @@ struct PivotHysteresisPolicy {
     if (currently_pivoting && abs_err > align_tol) {
       return true;
     }
-    const bool start_align = !start_aligned && progress_s < start_align_progress_m && abs_err > align_tol;
+    // Only force a start-of-path in-place X-pivot when initial heading error exceeds ~35 deg (0.62 rad);
+    // smaller angles (< 35 deg) are driven smoothly via 4WS Ackermann without stopping to pivot.
+    const bool start_align =
+        !start_aligned && progress_s < start_align_progress_m && abs_err > std::max(align_tol, 0.62);
     // Never force an X-shape in-place pivot on small/medium bypass turns (<= 60 deg)
     // just because admitted_speed briefly dipped; 4WS Ackermann + FourWsSmoothFilter
     // smoothly drives < 60 deg arcs while keeping v >= min_start_v > spin_v_threshold.

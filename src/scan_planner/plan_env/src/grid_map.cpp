@@ -1048,15 +1048,20 @@ void GridMap::visCallback()
   refreshStaticObservations();
   const auto started = std::chrono::steady_clock::now();
   publishMap();
-  publishPlanningView();
-  publishMapInflate(true);
-  publishSlidingMapFrame();
-  publishSlidingMapBBox();
-  publishDepthCloud();
-  // Throttle heavy 2D projected-grid rebuild to 1.0 s (saves ~60-120 ms/tick on planner thread).
-  static double last_proj_vis_s = -1e9;
   const double now_vis_s = node_->now().seconds();
-  if (now_vis_s - last_proj_vis_s >= 1.0) {
+  // Throttle secondary 3D display exports to 1.0 s and 2D projected grids to 1.5 s
+  // (keeps publishMap() at 2 Hz for live bridge while cutting planner executor stalls).
+  static double last_aux_vis_s = -1e9;
+  if (now_vis_s - last_aux_vis_s >= 1.0) {
+    last_aux_vis_s = now_vis_s;
+    publishPlanningView();
+    publishMapInflate(true);
+    publishSlidingMapFrame();
+    publishSlidingMapBBox();
+    publishDepthCloud();
+  }
+  static double last_proj_vis_s = -1e9;
+  if (now_vis_s - last_proj_vis_s >= 1.5) {
     last_proj_vis_s = now_vis_s;
     publishProjectedGrids();
   }
@@ -2164,8 +2169,8 @@ void GridMap::refreshStaticObservations(bool global_request)
   const double now=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   if(!static_observation_refresh_){
     // Offline PCD has no live reference refresh, but the ego filter still has
-    // to follow the current pose. Rebuild at a bounded rate, never per scan.
-    if(static_refresh_pending_ && now-last_static_rebuild_s_>=0.5)
+    // to follow the current pose. Rebuild at a bounded rate (<= 0.5 Hz), never per scan.
+    if(static_refresh_pending_ && now-last_static_rebuild_s_>=2.0)
       rebuildStaticOverlay();
     return;
   }
@@ -2173,12 +2178,12 @@ void GridMap::refreshStaticObservations(bool global_request)
   // Local collision checking uses the live layer in reference mode. Refresh
   // historical costs lazily for global planning, not on every sensor frame.
   if(static_prior_as_cost_ && !global_request) return;
-  // Rate-limit full offline-PCD static reprojection so raycast callbacks never
-  // burn 150+ ms on every 10 Hz scan while still refreshing promptly on changes.
+  // Rate-limit full offline-PCD static reprojection so raycast/vis callbacks never
+  // burn CPU every 0.5 s while stationary; urgent restores still run at 0.8 s.
   const double elapsed_static = now - last_static_rebuild_s_;
-  if ((static_refresh_pending_ && static_restore_urgent_ && elapsed_static >= 0.40) ||
-      (static_refresh_pending_ && elapsed_static >= 0.65) ||
-      (fused_2d_enabled_ && elapsed_static >= 1.0))
+  if ((static_refresh_pending_ && static_restore_urgent_ && elapsed_static >= 0.80) ||
+      (static_refresh_pending_ && elapsed_static >= 2.0) ||
+      (fused_2d_enabled_ && elapsed_static >= 2.0))
     rebuildStaticOverlay();
 }
 
@@ -2290,7 +2295,7 @@ void GridMap::rebuildStaticOverlay()
               : "ready"));
   publishStaticOverlayStatus(ready, reason);
 
-  RCLCPP_INFO(node_->get_logger(),
+  RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
               "[GridMap] static PCD prior overlay: source=%zu points, "
               "window=%zu points/%zu occupied voxels, rebuild=%.3f ms, ready=%s (%s)",
               static_source_points_, static_window_points_, static_occupied_voxels_,

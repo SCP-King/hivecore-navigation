@@ -1327,12 +1327,16 @@ class NavigationController : public rclcpp::Node {
   }
 
   double effective_arrival_exit_radius() const {
-    // Allow up to 8 cm pivot-center shift while actively executing final yaw alignment
-    // so ROTATING completes cleanly in one pass; tight arrival_exit_radius_ (3.5 cm)
-    // resumes immediately in SETTLING/VERIFYING_ARRIVAL for a single straight re-center.
-    return (arrival_zone_ && (state_ == "ROTATING" || state_ == "ALIGN"))
-               ? std::max(arrival_exit_radius_, 0.08)
-               : arrival_exit_radius_;
+    // Allow up to 9 cm pivot-center shift while actively executing final yaw alignment
+    // so ROTATING completes cleanly in one pass; keep >= 6 cm in VERIFYING_ARRIVAL/SETTLING
+    // to absorb static 1.5-2.5 cm SLAM drift without kicking back to FINAL_APPROACH.
+    if (arrival_zone_ && (state_ == "ROTATING" || state_ == "ALIGN")) {
+      return std::max(arrival_exit_radius_, 0.09);
+    }
+    if (arrival_zone_ && (state_ == "VERIFYING_ARRIVAL" || state_ == "SETTLING")) {
+      return std::max(arrival_exit_radius_, 0.06);
+    }
+    return arrival_exit_radius_;
   }
 
   bool measured_arrival(int64_t /*after*/) {
@@ -1745,6 +1749,20 @@ class NavigationController : public rclcpp::Node {
     const double heading = std::atan2(packet_->goal.y - y_, packet_->goal.x - x_);
     const double heading_err = wrap(heading - yaw_);
     const double cos_h = std::cos(heading_err);
+    // Phase 4.6.15 Anti-Lateral-Reverse-Bounce Guard:
+    // If already within 6.5 cm with final yaw aligned and the remaining offset is purely
+    // perpendicular (|cos_h| < 0.32 -> |bearing_err| in [71, 109] deg), straight forward/reverse
+    // cannot reduce lateral error and would only back out to 10+ cm and destroy aligned yaw.
+    const bool yaw_already_ok =
+        !final_yaw_ || std::abs(wrap(packet_->goal_yaw - yaw_)) <= (final_yaw_tolerance_ + 0.05);
+    if (distance <= std::max(arrival_exit_radius_, 0.065) && yaw_already_ok && std::abs(cos_h) < 0.32) {
+      arrival_zone_ = true;
+      v = w = 0.;
+      smooth_4ws_.invalidate();
+      state_ = "VERIFYING_ARRIVAL";
+      reason = "lateral_offset_within_dock_tolerance";
+      return;
+    }
     double cap = std::min({vmax_, packet_->max_speed, final_approach_speed_});
     if (admitted_speed_ > 0.) cap = std::min(cap, std::max(admitted_speed_, min_moving_speed_));
     double steer_err = heading_err;
