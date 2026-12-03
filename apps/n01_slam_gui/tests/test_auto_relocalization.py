@@ -96,6 +96,17 @@ def test_global_scan_search_recovers_unknown_pose_in_asymmetric_room():
     assert err_yaw_deg <= 8.0, f"yaw error too large: {err_yaw_deg:.1f}deg ({best})"
     assert res_search.best_inlier >= 0.80
 
+    # Also verify PGM uint8 grayscale format (0=occupied wall, 205=unknown, 254=free)
+    pgm = np.full(grid.shape, 205, dtype=np.uint8)
+    pgm[grid == 0] = 254
+    pgm[grid >= 65] = 0
+    res_pgm = global_scan_search_2d(pgm, ox, oy, res, scan_xy)
+    assert res_pgm.reason == "ok", res_pgm
+    assert not res_pgm.ambiguous
+    best_pgm = res_pgm.candidates[0]
+    assert math.hypot(best_pgm.x - true_x, best_pgm.y - true_y) <= 0.25
+    assert abs(math.degrees(wrap_angle(best_pgm.yaw - true_yaw))) <= 8.0
+
 
 def test_global_scan_search_flags_symmetric_square_ambiguity():
     # Perfectly symmetric 6m x 6m square room: 4-way rotational symmetry!

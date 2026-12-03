@@ -227,6 +227,19 @@ def extract_wall_slice_2d(
     return xy.astype(np.float32, copy=False)
 
 
+def normalize_occupancy_grid(grid: np.ndarray) -> np.ndarray:
+    """Normalize either ROS OccupancyGrid (int8: -1/0/100) or PGM grayscale (uint8: 0=wall, 205=unk, 254=free)."""
+    arr = np.asarray(grid)
+    if arr.ndim != 2 or arr.size == 0:
+        return np.zeros((0, 0), dtype=np.int8)
+    if arr.dtype == np.uint8 and int(arr.max()) > 100:
+        out = np.full(arr.shape, -1, dtype=np.int8)
+        out[arr <= 80] = 100
+        out[arr >= 230] = 0
+        return out
+    return arr.astype(np.int8, copy=False)
+
+
 def global_scan_search_2d(
     grid: np.ndarray,
     origin_x: float,
@@ -243,10 +256,10 @@ def global_scan_search_2d(
 ) -> GlobalSearchResult:
     """Coarse-to-fine vectorized 2D global localization against an occupancy grid.
 
-    grid semantics: 100 = occupied wall, 0 = free space, -1 = unknown.
+    Supports both ROS OccupancyGrid (-1/0/100) and PGM uint8 grayscale (0=wall, 254=free).
     """
     t0 = time.monotonic()
-    arr = np.asarray(grid)
+    arr = normalize_occupancy_grid(grid)
     pts = np.asarray(scan_xy, dtype=np.float32)
     if arr.ndim != 2 or arr.size == 0 or resolution <= 1e-6:
         return GlobalSearchResult(reason="empty_map_grid")

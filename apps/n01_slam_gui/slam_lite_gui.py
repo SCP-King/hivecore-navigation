@@ -3743,7 +3743,8 @@ async def run_auto_relocalization(auto_enter_tracking: bool = True) -> bool:
         base_layer = _GRID_BASE_PTS.get("base_grid")
         if base_layer is None and map_path and os.path.isfile(map_path):
             try:
-                base_layer = await asyncio.to_thread(load_occupancy_base_for_pcd, map_path)
+                loaded_grid, _loaded_boundary = await asyncio.to_thread(load_occupancy_base_for_pcd, map_path)
+                base_layer = loaded_grid
             except Exception:
                 base_layer = None
         if base_layer is None:
@@ -3751,7 +3752,7 @@ async def run_auto_relocalization(auto_enter_tracking: bool = True) -> bool:
                 base_layer = getattr(STATE, "global_grid", None) or getattr(STATE, "ref_grid", None)
 
         scan_xy = await _capture_body_scan_2d(1.5)
-        if base_layer is not None and len(scan_xy) >= 16:
+        if base_layer is not None and len(base_layer) >= 4 and len(scan_xy) >= 16:
             grid_data, ox, oy, ores = base_layer[:4]
             res = await asyncio.to_thread(
                 global_scan_search_2d, grid_data, float(ox), float(oy), float(ores), scan_xy
@@ -3775,14 +3776,35 @@ async def run_auto_relocalization(auto_enter_tracking: bool = True) -> bool:
                     if auto_enter_tracking:
                         request_enter_tracking()
                     return True
+        elif base_layer is None:
+            _feedback("第2级缺少地图占据栅格（未找到对应 .pgm/.json），请手动点选初始位姿保底。", COL_ERR)
+            notify_user("自动重定位缺少地图栅格，请手动点选初始位姿", type="warning")
+            return False
+        elif len(scan_xy) < 16:
+            _feedback("第2级未采集到足够实时激光点云，请确认激光雷达在线或手动点选初始位姿。", COL_ERR)
+            notify_user("未收到足够激光点云，请手动点选初始位姿", type="warning")
+            return False
 
         # Tier 3: Manual fallback
         msg = "自动重定位未收敛，请在地图上手动点选初始位姿保底。"
         _feedback(msg, COL_ERR)
         notify_user(msg, type="warning")
         return False
+    except Exception as exc:  # noqa: BLE001
+        err_msg = f"自动重定位异常：{type(exc).__name__}: {exc}"
+        if UI.get("ip_result"):
+            UI["ip_result"].set_text(err_msg)
+        if UI.get("loc_track_result"):
+            _set(UI["loc_track_result"], err_msg, COL_ERR)
+        push_log("err", err_msg)
+        notify_user(err_msg, type="negative")
+        return False
     finally:
         _AUTO_RELOC_STATE["running"] = False
+
+
+async def _on_auto_reloc_click() -> None:
+    await run_auto_relocalization(auto_enter_tracking=True)
 
 
 async def _delayed_auto_relocalization(delay_s: float = 1.2) -> None:
@@ -7233,7 +7255,7 @@ def build_console_page() -> None:
                                     UI['loc_map_action'] = ui.button("② 选择/加载地图", on_click=apply_map_path)\
                                         .props("outline dense")
                                     ui.button("③ 开始重定位", on_click=begin_relocalization).props("outline dense")
-                                    ui.button("自动找点重定位", on_click=lambda: asyncio.create_task(run_auto_relocalization(True)))\
+                                    ui.button("自动找点重定位", on_click=_on_auto_reloc_click)\
                                         .props("outline dense color=secondary")
                                     UI["auto_reloc_on"] = ui.checkbox("加载后自动找点", value=True).props("dense")
                                     ui.button("⑤ 进入跟踪", on_click=request_enter_tracking).props("color=positive dense")
