@@ -675,6 +675,7 @@ class NavigationController : public rclcpp::Node {
     if (forward_clearance_rejection_) {
       last_reverse_hit_x_ = forward_clearance_rejection_->clearance.hit[0];
       last_reverse_hit_y_ = forward_clearance_rejection_->clearance.hit[1];
+      last_reverse_hit_s_ = now_s;
       has_last_reverse_hit_ = true;
     }
     reverse_attempts_ = recovery_policy_.total_attempts();
@@ -1270,6 +1271,23 @@ class NavigationController : public rclcpp::Node {
     return false;
   }
 
+  bool is_same_failed_hit(double now_s, double radius_m) const {
+    return has_last_reverse_hit_ &&
+           (now_s - last_reverse_hit_s_ <= 8.0) &&
+           forward_clearance_rejection_ &&
+           std::hypot(forward_clearance_rejection_->clearance.hit[0] - last_reverse_hit_x_,
+                      forward_clearance_rejection_->clearance.hit[1] - last_reverse_hit_y_) < radius_m;
+  }
+
+  double effective_arrival_exit_radius() const {
+    // Allow up to 8 cm pivot-center shift while actively executing final yaw alignment
+    // so ROTATING completes cleanly in one pass; tight arrival_exit_radius_ (3.5 cm)
+    // resumes immediately in SETTLING/VERIFYING_ARRIVAL for a single straight re-center.
+    return (arrival_zone_ && (state_ == "ROTATING" || state_ == "ALIGN"))
+               ? std::max(arrival_exit_radius_, 0.08)
+               : arrival_exit_radius_;
+  }
+
   bool measured_arrival(int64_t /*after*/) {
     if (!have_pose_ || !packet_) return false;
     if (steady() - pose_rx_ > live_limit("feedback.pose_max_age_s")) return false;
@@ -1362,10 +1380,7 @@ class NavigationController : public rclcpp::Node {
     const bool blockedish = is_obstruction_reason(physical_reason_) ||
                             is_obstruction_reason(last_blocked_reason_) ||
                             (scene_snapshot_.valid() && !clear(x_, y_, yaw_, 0.));
-    const bool same_failed_hit =
-        has_last_reverse_hit_ && forward_clearance_rejection_ &&
-        std::hypot(forward_clearance_rejection_->clearance.hit[0] - last_reverse_hit_x_,
-                   forward_clearance_rejection_->clearance.hit[1] - last_reverse_hit_y_) < .35;
+    const bool same_failed_hit = is_same_failed_hit(now_s, .35);
     if (reverse_enabled_ && sensors_and_scene_fresh() && now_s >= forward_detour_until_s_ &&
         !same_failed_hit && recovery_policy_.can_reverse(now_s) && blockedish &&
         (history_reverse_safe(now_s) || scene_snapshot_.has_observed_free())) {
@@ -1635,10 +1650,7 @@ class NavigationController : public rclcpp::Node {
     reason = packet_->rotation_observed ? "rotation swept volume occupied; SCAN replan requested"
                                         : "waiting for full-azimuth scan";
     const bool close_pivot_intrusion = !clear(x_, y_, yaw_, .01);
-    const bool same_failed_hit =
-        !close_pivot_intrusion && has_last_reverse_hit_ && forward_clearance_rejection_ &&
-        std::hypot(forward_clearance_rejection_->clearance.hit[0] - last_reverse_hit_x_,
-                   forward_clearance_rejection_->clearance.hit[1] - last_reverse_hit_y_) < .25;
+    const bool same_failed_hit = !close_pivot_intrusion && is_same_failed_hit(now_s, .25);
     if (allow_reverse_on_blocked && packet_->rotation_observed && reverse_enabled_ &&
         forward_detour_until_s_ > 0. && now_s >= forward_detour_until_s_ && !same_failed_hit &&
         recovery_policy_.can_reverse(now_s) &&
@@ -2151,7 +2163,7 @@ class NavigationController : public rclcpp::Node {
         {"latest_packet_valid", latest_packet_valid_}, {"speed_safety_scale_enabled", speed_safety_scale_enabled_},
         {"low_speed_scrub_guard_s", low_speed_scrub_guard_s_}, {"final_approach_radius_m", final_approach_radius_},
         {"final_approach_stop_m", final_approach_stop_}, {"settle_elapsed_s", settle_enter_s_ > 0. ? steady() - settle_enter_s_ : 0.},
-        {"final_approach_speed_mps", final_approach_speed_}, {"reverse_attempts", reverse_attempts_}, {"reverse_target_dist_m", reverse_target_dist_}, {"reverse_replan_pending", reverse_replan_pending_}, {"forward_detour_pending", forward_detour_until_s_ > steady()}, {"same_failed_hit", has_last_reverse_hit_}, {"rear_look_attempts", rear_look_attempts_},
+        {"final_approach_speed_mps", final_approach_speed_}, {"reverse_attempts", reverse_attempts_}, {"reverse_target_dist_m", reverse_target_dist_}, {"reverse_replan_pending", reverse_replan_pending_}, {"forward_detour_pending", forward_detour_until_s_ > steady()}, {"same_failed_hit", has_last_reverse_hit_ && (steady() - last_reverse_hit_s_ <= 8.0)}, {"rear_look_attempts", rear_look_attempts_},
         {"reverse_active", reverse_active_}, {"last_blocked_reason", last_blocked_reason_},
         {"steering_scale", steering_scale_}, {"v_before_scale", v_before_scale},
         {"safety_reductions", safety_reductions}, {"pose_x", x_}, {"pose_y", y_}, {"pose_yaw", yaw_},
@@ -2247,7 +2259,7 @@ class NavigationController : public rclcpp::Node {
       if (pose_fresh_now) {
         const double d_goal = std::hypot(packet_->goal.x - x_, packet_->goal.y - y_);
         if (d_goal <= arrival_enter_radius_) arrival_zone_ = true;
-        if (d_goal >= arrival_exit_radius_) arrival_zone_ = false;
+        if (d_goal >= effective_arrival_exit_radius()) arrival_zone_ = false;
         const double yaw_gate = (state_ == "VERIFYING_ARRIVAL")
                                     ? (final_yaw_tolerance_ + kTune.arrival_yaw_hysteresis_rad)
                                     : final_yaw_tolerance_;
@@ -2386,7 +2398,7 @@ class NavigationController : public rclcpp::Node {
           auto p = curve_ ? curve_->at(progress_s_) : navigation::Sample{x_, y_, z_, yaw_, 0., 0.};
           const double distance = std::hypot(packet_->goal.x - x_, packet_->goal.y - y_);
           if (distance <= arrival_enter_radius_) arrival_zone_ = true;
-          if (distance >= arrival_exit_radius_) arrival_zone_ = false;
+          if (distance >= effective_arrival_exit_radius()) arrival_zone_ = false;
           const bool at_goal = arrival_zone_;
           const auto end = curve_ ? curve_->samples.back() : p;
           const bool terminal = std::hypot(end.x - packet_->goal.x, end.y - packet_->goal.y) <= .12;
@@ -2435,10 +2447,7 @@ class NavigationController : public rclcpp::Node {
           const bool close_front_intrusion = !clear(x_, y_, yaw_, .01) ||
                                              (fast_scene_.valid() && (began - fast_scene_rx_ <= 0.35) &&
                                               !fast_scene_.clear(x_, y_, yaw_, .01));
-          const bool same_failed_hit =
-              !close_front_intrusion && has_last_reverse_hit_ && forward_clearance_rejection_ &&
-              std::hypot(forward_clearance_rejection_->clearance.hit[0] - last_reverse_hit_x_,
-                         forward_clearance_rejection_->clearance.hit[1] - last_reverse_hit_y_) < .25;
+          const bool same_failed_hit = !close_front_intrusion && is_same_failed_hit(began, .25);
           const bool can_try_reverse_now =
               can_pivot && began >= forward_detour_until_s_ && !same_failed_hit &&
               (state_ == "WAITING_FOR_REPLAN" ||
@@ -2700,7 +2709,7 @@ class NavigationController : public rclcpp::Node {
   std::optional<ClearanceCandidate> clearance_candidate_;
   bool waiting_for_corridor_clearance_ = false;
   double forward_detour_until_s_ = 0.;
-  double last_reverse_hit_x_ = 0., last_reverse_hit_y_ = 0.;
+  double last_reverse_hit_x_ = 0., last_reverse_hit_y_ = 0., last_reverse_hit_s_ = -100.;
   bool has_last_reverse_hit_ = false;
   int clear_scene_frames_ = 0;
   double clear_since_s_ = 0., last_braking_comparison_s_ = 0.;
