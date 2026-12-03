@@ -310,176 +310,18 @@ class PlanarCbfFilter {
   }
 };
 
-struct FourWsArcRolloutConfig {
-  double base_horizon_m = 1.35;      // Minimum lookahead rollout distance (m)
-  double horizon_vel_gain_s = 1.4;   // Extra horizon per m/s of speed
-  double max_horizon_m = 1.85;       // Max lookahead rollout distance (m)
-  double step_m = 0.10;              // Collision check spacing along each arc (m)
-  double max_curvature = 2.0;        // Max 4WS curvature (rad/m, R >= 0.50 m)
-  double goal_weight = 1.0;          // Weight on endpoint distance to lookahead goal
-  double clear_bonus = 1.35;         // Bonus for full-horizon collision-free travel
-  double dev_weight = 0.22;          // Penalty on curvature deviation from nominal
-  double side_hysteresis = 0.35;     // Penalty for flipping dodge side mid-maneuver
-  double speed_weight = 0.25;        // Penalty for dropping speed below v_nom
-};
-
-struct FourWsArcRolloutResult {
-  double v = 0.0;
-  double w = 0.0;
-  bool active = false;
-  double nominal_clear_m = 0.0;
-  double selected_clear_m = 0.0;
-};
-
-// 50 Hz 4WS kinematic multi-arc local rollout selector (Phase A smooth avoidance).
-// Evaluates the nominal trajectory arc over 1.35..1.85 m using the exact shared
-// SceneSnapshot (URDF polygon + env_margin). In open space, passes (v_nom, w_nom)
-// untouched. When an obstacle appears ahead on the nominal arc, samples 15 4WS
-// curvature arcs in < 0.05 ms and smoothly steers onto the best collision-free arc
-// before the hard braking safety evaluator ever needs to slam v = 0.
-class FourWsArcRollout {
- public:
-  FourWsArcRolloutConfig cfg;
-
-  void reset() {
-    committed_side_ = 0;
-    clear_nominal_streak_ = 0;
-  }
-
-  FourWsArcRolloutResult select(const SceneSnapshot& scene,
-                                double x, double y, double yaw,
-                                double v_nom, double w_nom,
-                                double goal_x, double goal_y,
-                                double min_v, double wmax, double decel) {
-    FourWsArcRolloutResult out{v_nom, w_nom, false, 0.0, 0.0};
-    if (!scene.valid() || v_nom <= 1e-3 || wmax <= 1e-3) return out;
-
-    const double horizon = std::clamp(
-        cfg.base_horizon_m + cfg.horizon_vel_gain_s * v_nom,
-        cfg.base_horizon_m, cfg.max_horizon_m);
-    const double safe_decel = std::max(0.10, decel);
-
-    auto rollout_arc = [&](double vc, double wc, double& end_x, double& end_y) -> double {
-      double px = x, py = y, pyaw = yaw;
-      const double ds = cfg.step_m;
-      const double dt_s = ds / std::max(0.05, vc);
-      double cleared = 0.0;
-      const int steps = std::max(1, static_cast<int>(std::ceil(horizon / ds)));
-      for (int i = 1; i <= steps; ++i) {
-        pyaw += wc * dt_s;
-        px += vc * std::cos(pyaw) * dt_s;
-        py += vc * std::sin(pyaw) * dt_s;
-        if (!scene.clear(px, py, pyaw, 0.0)) break;
-        cleared = i * ds;
-        end_x = px;
-        end_y = py;
-      }
-      return std::min(cleared, horizon);
-    };
-
-    double nom_ex = x, nom_ey = y;
-    const double nom_clear = rollout_arc(v_nom, w_nom, nom_ex, nom_ey);
-    out.nominal_clear_m = nom_clear;
-    out.selected_clear_m = nom_clear;
-
-    // Fast path: nominal 1.35..1.85 m arc is completely clear -> zero weaving.
-    if (nom_clear >= horizon - 1e-3) {
-      if (++clear_nominal_streak_ >= 20) {
-        committed_side_ = 0;
-      }
-      return out;
-    }
-    clear_nominal_streak_ = 0;
-
-    // Obstacle detected ahead on nominal arc: sample 15 4WS-feasible curvature arcs.
-    const double kappa_nom = std::clamp(w_nom / std::max(0.03, v_nom), -cfg.max_curvature, cfg.max_curvature);
-    static constexpr double kOffsets[15] = {
-        0.0,
-        +0.18, -0.18,
-        +0.36, -0.36,
-        +0.56, -0.56,
-        +0.78, -0.78,
-        +1.05, -1.05,
-        +1.35, -1.35,
-        +1.70, -1.70,
-    };
-
-    double best_score = 1e18;
-    double best_v = v_nom;
-    double best_w = w_nom;
-    double best_clear = nom_clear;
-    double best_dk = 0.0;
-    bool found = false;
-
-    for (double dk : kOffsets) {
-      const double kc = std::clamp(kappa_nom + dk, -cfg.max_curvature, cfg.max_curvature);
-      double vc = v_nom;
-      if (std::abs(vc * kc) > wmax) {
-        vc = std::max(min_v, wmax / std::max(1e-6, std::abs(kc)));
-      }
-      vc = std::min(vc, v_nom);
-      const double wc = std::clamp(vc * kc, -wmax, wmax);
-      const double eff_k = wc / std::max(0.03, vc);
-
-      double ex = x, ey = y;
-      const double clear_m = rollout_arc(vc, wc, ex, ey);
-      const double stop_dist = (vc * vc) / (2.0 * safe_decel);
-      const double min_safe_m = std::max(0.50, stop_dist + 0.22);
-      // Candidate must beat braking distance AND offer meaningfully more clearance than nominal.
-      if (clear_m < min_safe_m) continue;
-      if (clear_m <= nom_clear + 0.15 && clear_m < horizon - 1e-3) continue;
-
-      const double dist_goal = std::hypot(ex - goal_x, ey - goal_y);
-      const double eff_dk = eff_k - kappa_nom;
-      double side_pen = 0.0;
-      if (committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
-        const int cand_side = (eff_dk > 0.0) ? 1 : -1;
-        if (cand_side != committed_side_) side_pen = cfg.side_hysteresis;
-      }
-      const double score =
-          cfg.goal_weight * dist_goal
-          - cfg.clear_bonus * (clear_m / horizon)
-          + cfg.dev_weight * std::abs(eff_dk)
-          + side_pen
-          + cfg.speed_weight * std::max(0.0, v_nom - vc);
-      if (score < best_score) {
-        best_score = score;
-        best_v = vc;
-        best_w = wc;
-        best_clear = clear_m;
-        best_dk = eff_dk;
-        found = true;
-      }
-    }
-
-    if (found && (std::abs(best_w - w_nom) > 1e-3 || std::abs(best_v - v_nom) > 1e-3)) {
-      if (std::abs(best_dk) > 0.08) {
-        committed_side_ = (best_dk > 0.0) ? 1 : -1;
-      }
-      out.v = best_v;
-      out.w = best_w;
-      out.active = true;
-      out.selected_clear_m = best_clear;
-    }
-    return out;
-  }
-
- private:
-  int committed_side_ = 0;
-  int clear_nominal_streak_ = 0;
-};
-
 struct FourWsLatticeConfig {
-  double stage1_len_m = 0.90;        // Stage-1 obstacle avoidance arc length (m)
-  double stage2_len_m = 0.90;        // Stage-2 return-to-route S-curve length (m)
+  double stage1_len_m = 0.75;        // Compact Stage-1 obstacle avoidance arc length (m)
+  double stage2_len_m = 0.85;        // Compact Stage-2 return-to-route S-curve length (m)
   double blend_len_m = 0.20;         // Smooth curvature transition length between k1 and k2 (m)
   double step_m = 0.08;              // Exact URDF polygon collision check spacing (m)
   double max_curvature = 1.75;       // Max 4WS curvature (rad/m, R >= 0.57 m, well within 2.22 4WS limit)
   double max_delta_kappa = 2.80;     // Max |k2 - k1| for crisp close-range S-curve counter-steer
-  double goal_weight = 1.0;          // Endpoint distance to lookahead / local target
+  double goal_weight = 1.35;         // Strong pull back to SCAN reference route
   double heading_weight = 0.30;      // Terminal heading alignment toward target
-  double clear_bonus = 1.40;         // Strong reward for full two-stage collision-free travel
-  double smooth_weight = 0.20;       // Curvature & transition smoothness penalty
+  double clear_bonus = 1.15;         // Balanced reward for collision-free travel (no wide-swing bias)
+  double smooth_weight = 0.55;       // Prefer minimal steering deflection around obstacles
+  double cross_track_weight = 0.45;  // Penalize Stage-1 midpoint lateral swing off reference chord
   double side_hysteresis = 0.35;     // Penalty for flipping dodge side mid-maneuver
   double speed_weight = 0.25;        // Penalty for dropping speed below v_nom
 };
@@ -900,6 +742,11 @@ class FourWsLatticePlanner {
 
         // Stage 1 is 100% clear -> expand Stage 2 S-curves (analytical homing + 5 offsets).
         const double mx = px, my = py, myaw = pyaw;
+        const double chord_len = std::hypot(goal_x - x, goal_y - y);
+        const double s1_cross_track =
+            (chord_len > 0.20)
+                ? std::abs((mx - x) * (-(goal_y - y) / chord_len) + (my - y) * ((goal_x - x) / chord_len))
+                : 0.0;
         const double rem_d = std::hypot(goal_x - mx, goal_y - my);
         const double aim_err = wrap_angle(std::atan2(goal_y - my, goal_x - mx) - myaw);
         const double k2_aim = std::clamp(
@@ -939,6 +786,7 @@ class FourWsLatticePlanner {
               + cfg.heading_weight * (dist_goal > 0.25 ? end_aim : 0.0)
               - cfg.clear_bonus * (total_clear / horizon)
               + cfg.smooth_weight * (std::abs(eff_dk) + 0.30 * std::abs(k2 - eff_k1))
+              + cfg.cross_track_weight * s1_cross_track
               + side_pen + dyn_pen
               + cfg.speed_weight * std::max(0.0, v_nom - vc);
           if (score < best_score) {

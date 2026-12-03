@@ -325,40 +325,6 @@ void test_planar_cbf_filter_deflects_smoothly_and_never_accelerates() {
   std::cout << "PASS PlanarCbfFilter: smooth deflection, no false rear brake, no narrow-corridor stall\n";
 }
 
-void test_four_ws_arc_rollout_early_smooth_dodge_and_hysteresis() {
-  navigation::SceneSnapshot scene;
-  navigation::FourWsArcRollout rollout;
-  const auto hull = make_box_hull(.40, .24);
-
-  // 1) Open space: nominal straight command passes through untouched.
-  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{4.0, 3.0}});
-  auto r = rollout.select(scene, 0., 0., 0., 0.30, 0.0, 1.5, 0.0, 0.10, 0.34, 0.25);
-  assert(!r.active);
-  assert(std::abs(r.v - 0.30) < 1e-9 && std::abs(r.w) < 1e-9);
-
-  // 2) Obstacle 1.0 m directly ahead (slightly left y=+0.08):
-  //    Rollout activates early and steers smoothly right (w < -0.05) with full clearance!
-  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{1.0, 0.08}, {1.0, 0.18}});
-  r = rollout.select(scene, 0., 0., 0., 0.30, 0.0, 1.6, 0.0, 0.10, 0.34, 0.25);
-  assert(r.active);
-  assert(r.v >= 0.10 && r.v <= 0.30);
-  assert(r.w < -0.05);
-  assert(r.selected_clear_m > r.nominal_clear_m + 0.30);
-
-  // 3) Hysteresis: next tick keeps the same dodge side without oscillating.
-  const auto r2 = rollout.select(scene, 0.05, -0.01, -0.02, 0.30, r.w, 1.6, 0.0, 0.10, 0.34, 0.25);
-  assert(r2.w <= 0.0);
-
-  // 4) Sealed wall directly 0.55 m ahead spanning y in [-2, +2]:
-  //    No safe arc exists -> returns inactive so hard braking handles it cleanly.
-  std::vector<std::array<double, 2>> wall;
-  for (int i = -40; i <= 40; ++i) wall.push_back({0.55, 0.05 * i});
-  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, wall);
-  rollout.reset();
-  const auto r_wall = rollout.select(scene, 0., 0., 0., 0.30, 0.0, 1.5, 0.0, 0.10, 0.34, 0.25);
-  assert(!r_wall.active);
-  std::cout << "PASS FourWsArcRollout: early 1.5m smooth dodge, hysteresis, sealed-wall fallback\n";
-}
 
 void test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller() {
   navigation::SceneSnapshot scene;
@@ -661,7 +627,6 @@ int main() {
   test_replan_backoff_policy();
   test_four_ws_smooth_filter_all_routes();
   test_planar_cbf_filter_deflects_smoothly_and_never_accelerates();
-  test_four_ws_arc_rollout_early_smooth_dodge_and_hysteresis();
   test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller();
   test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake();
   test_fast_stream_cloud_and_crossing_speed_yield_46();
@@ -669,6 +634,6 @@ int main() {
   test_observed_free_realtime_budget_464();
   test_arrival_pose_convergence_gate_465();
   test_front_side_soft_margin_passthrough_4612();
-  std::cout << "ALL 17 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  std::cout << "ALL 16 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }

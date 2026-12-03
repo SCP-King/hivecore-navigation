@@ -2003,6 +2003,13 @@ class NavigationController : public rclcpp::Node {
         cbf_active_ = true;
       }
     }
+    if (arc_rollout_active_ || cbf_active_ || dynamic_yield_active_) {
+      last_speed_cap_s_ = now_s;
+    } else if (v > v_ && v_ > 0.02 && (now_s - last_speed_cap_s_) <= 0.60) {
+      // Phase 4.6.13 Asymmetric speed release: instant braking when limited, gentle
+      // acceleration ramp (0.14 m/s^2) right after limit release to eliminate 0.10 <-> 0.26 stutter.
+      v = std::min(v, v_ + std::min(accel_, 0.14) * std::max(0.01, dt));
+    }
     // Phase 4.6.1 + 4.6.2: Run Universal 4WS curvature LPF + curvature-rate clamp AFTER
     // Pure-Pursuit, Lattice, and CBF so discrete avoidance steps NEVER cause abrupt
     // 4WS wheel swings while rolling — EXCEPT when breaking out from a standstill
@@ -2762,6 +2769,7 @@ class NavigationController : public rclcpp::Node {
   double forward_detour_until_s_ = 0.;
   double last_reverse_hit_x_ = 0., last_reverse_hit_y_ = 0., last_reverse_hit_s_ = -100.;
   double last_liveness_reset_s_ = -100.;
+  double last_speed_cap_s_ = -100.;
   bool has_last_reverse_hit_ = false;
   int clear_scene_frames_ = 0;
   double clear_since_s_ = 0., last_braking_comparison_s_ = 0.;
