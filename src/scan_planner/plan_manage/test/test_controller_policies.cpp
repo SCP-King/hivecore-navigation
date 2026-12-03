@@ -627,6 +627,28 @@ void test_arrival_pose_convergence_gate_465() {
   assert(r.ready_to_arrive);
 }
 
+void test_front_side_soft_margin_passthrough_4612() {
+  // Robot hull: [-0.40..0.40] x [-0.26..0.26], margin = 0.04 m -> soft side band y in [0.26, 0.30).
+  const std::vector<std::array<double, 2>> hull = {
+      {-0.40, -0.26}, {0.40, -0.26}, {0.40, 0.26}, {-0.40, 0.26}};
+  const std::array<double, 4> bounds = {-5.0, -5.0, 5.0, 5.0};
+  navigation::SceneSnapshot sc;
+  // Front-left person strictly beside hull in soft margin (bx=+0.15, by=+0.285 -> c0=+0.025 >= 0).
+  sc.build(hull, bounds, {0.0, 0.0}, 5.0, 0.04, {{0.15, 0.285}}, false, 0.1, {});
+  navigation::ForwardSafetyEvaluator ev;
+  // 1) Low-speed gentle peel-right away from front-left person (v=0.12, w=-0.12) MUST PASS.
+  assert(ev.check_motion(sc, nullptr, 0.0, 0.0, 0.0, 0.0, 0.12, -0.12, 0.25));
+  // 2) Straight brush (w=0.0) or turning INTO the front-left person (w=+0.25) MUST BE REJECTED.
+  assert(!ev.check_motion(sc, nullptr, 0.0, 0.0, 0.0, 0.0, 0.12, 0.0, 0.25));
+  assert(!ev.check_motion(sc, nullptr, 0.0, 0.0, 0.0, 0.0, 0.12, 0.25, 0.25));
+  // 3) High-speed pass-through (v=0.35) MUST BE REJECTED.
+  assert(!ev.check_motion(sc, nullptr, 0.0, 0.0, 0.0, 0.0, 0.35, -0.12, 0.25));
+  // 4) Dead-ahead person (bx=+0.42, by=0.0) MUST STILL BE REJECTED!
+  sc.build(hull, bounds, {0.0, 0.0}, 5.0, 0.04, {{0.42, 0.0}}, false, 0.1, {});
+  assert(!ev.check_motion(sc, nullptr, 0.0, 0.0, 0.0, 0.0, 0.12, 0.0, 0.25));
+  std::cout << "PASS FrontSideSoftMargin 4.6.12: low-speed side pass-through ok, turn-into/fast/dead-ahead blocked\n";
+}
+
 }  // namespace
 
 int main() {
@@ -646,6 +668,7 @@ int main() {
   test_close_proximity_monotonic_escape_and_standstill_seed_462();
   test_observed_free_realtime_budget_464();
   test_arrival_pose_convergence_gate_465();
-  std::cout << "ALL 16 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
+  test_front_side_soft_margin_passthrough_4612();
+  std::cout << "ALL 17 CONTROLLER/REPLAN POLICY TESTS PASSED\n";
   return 0;
 }

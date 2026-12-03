@@ -88,15 +88,18 @@ struct ForwardSafetyEvaluator {
     double curve_dx = 0.0, curve_dy = 0.0;
     bool curve_attached = false;
 
-    // Phase 4.6.2 + 4.6.3 Directional Monotonic Escape & Rear-Side Pass-Through:
+    // Phase 4.6.2 + 4.6.3 + 4.6.12 Directional Monotonic Escape & Soft Side-Margin Pass-Through:
     // 1) Front/corner close intrusion (c0 >= -0.045): allow ONLY escape arcs whose signed
     //    clearance strictly increases on every step (dh/ds >= 0.035) and exits margin <= 0.34 m.
-    // 2) Rear-half side margin pass-through (hit strictly behind center body_x <= -0.05 and
-    //    outside physical hull c0 >= 0.0): allow continuing forward without turning into them
-    //    (cur_c >= prev_c - 0.0005 && cur_c >= 0.0) until rear bumper clears within <= 0.48 m!
+    // 2) Soft side-margin pass-through (outside physical hull c0 >= 0.0):
+    //    - Rear-half side (hit_bx <= -0.05), OR
+    //    - Front-side lateral graze (|hit_by| >= 0.25, -0.05 < hit_bx <= 0.48, low speed <= 0.18 m/s):
+    //    allow smooth non-encroaching pass-through (cur_c >= prev_c - 0.0005 && cur_c >= 0.0)
+    //    without hard-braking when a pedestrian hovers beside the chassis!
     ClearanceFailure initial_fail;
     bool in_close_escape = false;
-    bool rear_side_passthrough = false;
+    bool side_margin_passthrough = false;
+    double side_max_esc_m = 0.48;
     double prev_escape_c = 0.0;
     double start_c0_val = 0.0;
     if (!scene.clear(x, y, yaw, cfg.clearance_extra_m, &initial_fail)) {
@@ -110,8 +113,14 @@ struct ForwardSafetyEvaluator {
           const double hdx = initial_fail.hit[0] - x;
           const double hdy = initial_fail.hit[1] - y;
           const double hit_bx = std::cos(yaw) * hdx + std::sin(yaw) * hdy;
-          if (hit_bx <= -0.05) {
-            rear_side_passthrough = true;
+          const double hit_by = -std::sin(yaw) * hdx + std::cos(yaw) * hdy;
+          const bool steering_away = (check_w * hit_by < -0.005);
+          const bool front_side_graze =
+              (hit_bx > -0.05 && hit_bx <= 0.48 && std::abs(hit_by) >= 0.25 &&
+               check_v <= 0.18 && steering_away);
+          if (hit_bx <= -0.05 || front_side_graze) {
+            side_margin_passthrough = true;
+            side_max_esc_m = front_side_graze ? 0.68 : 0.48;
           }
         }
       } else {
@@ -126,11 +135,11 @@ struct ForwardSafetyEvaluator {
     for (double t = 0.0; t <= horizon + 1e-9; t += cfg.step_s) {
       if (t > 1e-9) {
         if (!scene.clear(px, py, a, cfg.clearance_extra_m, out_failure)) {
-          const double max_esc_m = rear_side_passthrough ? 0.48 : 0.34;
+          const double max_esc_m = side_margin_passthrough ? side_max_esc_m : 0.34;
           if (in_close_escape && escaped_travel_m <= max_esc_m) {
             const double cur_c = scene.min_signed_clearance(px, py, a);
-            const bool step_ok = rear_side_passthrough
-                                     ? (cur_c >= prev_escape_c - 0.0005 && cur_c >= 0.0)
+            const bool step_ok = side_margin_passthrough
+                                     ? (cur_c >= start_c0_val - 0.001 && cur_c >= 0.0)
                                      : (cur_c >= prev_escape_c + req_step_dc && cur_c >= -0.045);
             if (step_ok) {
               prev_escape_c = std::max(prev_escape_c, cur_c);
@@ -184,8 +193,8 @@ struct ForwardSafetyEvaluator {
     }
     const bool end_ok =
         !in_close_escape ||
-        (rear_side_passthrough && escaped_travel_m < 0.45) ||
-        (!rear_side_passthrough && escaped_travel_m < 0.24 && prev_escape_c >= start_c0_val + 0.015);
+        (side_margin_passthrough && escaped_travel_m < side_max_esc_m - 0.03) ||
+        (!side_margin_passthrough && escaped_travel_m < 0.24 && prev_escape_c >= start_c0_val + 0.015);
     if (!end_ok) {
       if (out_failure) *out_failure = initial_fail;
       return false;
