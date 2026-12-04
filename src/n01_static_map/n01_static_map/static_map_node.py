@@ -20,6 +20,7 @@ import struct
 
 import numpy as np
 import rclpy
+from nav_msgs.msg import OccupancyGrid
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
@@ -27,6 +28,7 @@ from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import Header
 
 PUBLISH_TOPIC = "/grid_map/static_occupancy"
+BOUNDARY_GRID_TOPIC = "/grid_map/static_boundary_grid"
 
 
 def parse_pcd_xyz(path):
@@ -103,6 +105,9 @@ class StaticMapNode(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self.pub = self.create_publisher(PointCloud2, PUBLISH_TOPIC, static_qos)
+        self.boundary_pub = self.create_publisher(
+            OccupancyGrid, BOUNDARY_GRID_TOPIC, static_qos)
+        self._boundary_msg = None
 
         if not self._pcd_path:
             self.get_logger().warning(
@@ -110,6 +115,7 @@ class StaticMapNode(Node):
                 "仅用于检查静态地图供给链。请配置 pcd_path=<绝对路径>。")
             return
         self.load_and_publish()
+        self._load_boundary_grid()
         # The PCD is immutable. Publish once with TRANSIENT_LOCAL durability;
         # late-joining SCAN, tracker and RViz subscribers receive the retained map.
         self._publish()
@@ -251,11 +257,77 @@ class StaticMapNode(Node):
             f"z[{self._min_z:.2f},{self._max_z:.2f}] 3D体素={self._payload.shape[0]} "
             f"发布到 {PUBLISH_TOPIC} (frame={self._frame_id})")
 
+    def _resolve_companion_pgm(self):
+        from pathlib import Path
+        if self._occupancy_grid_path:
+            gp = Path(self._occupancy_grid_path)
+            if gp.is_file():
+                return gp
+        if not self._pcd_path:
+            return None
+        pcd = Path(self._pcd_path)
+        candidates = [
+            pcd.parent.parent / "occupancy_grid_maps" / f"{pcd.stem}.pgm",
+            pcd.parent / f"{pcd.stem}.pgm",
+        ]
+        for c in candidates:
+            if c.is_file() and c.with_suffix(".json").is_file():
+                return c
+        return None
+
+    def _load_boundary_grid(self):
+        """Load companion 2D offline PGM as authoritative known-interior vs outside-unknown mask."""
+        from PIL import Image
+        pgm_path = self._resolve_companion_pgm()
+        if pgm_path is None:
+            self._boundary_msg = None
+            return
+        meta_path = pgm_path.with_suffix(".json")
+        if not meta_path.is_file():
+            self._boundary_msg = None
+            return
+        try:
+            m = json.loads(meta_path.read_text(encoding="utf-8"))
+            ox, oy, _ = m.get("origin", [0.0, 0.0, 0.0])[:3]
+            res = float(m.get("resolution_m", self._resolution))
+            if not math.isfinite(res) or not 0.01 <= res <= 0.5:
+                return
+            img = np.asarray(Image.open(pgm_path).convert("L"), dtype=np.uint8)
+            grid = np.flipud(img)
+            h, w = grid.shape
+            occ = np.full((h, w), -1, dtype=np.int8)
+            occ[grid >= 250] = 0
+            occ[grid <= 50] = 100
+            msg = OccupancyGrid()
+            msg.header.frame_id = self._frame_id
+            msg.info.resolution = float(res)
+            msg.info.width = int(w)
+            msg.info.height = int(h)
+            msg.info.origin.position.x = float(ox)
+            msg.info.origin.position.y = float(oy)
+            msg.info.origin.orientation.w = 1.0
+            msg.data = occ.ravel().tolist()
+            self._boundary_msg = msg
+            n_free = int((occ == 0).sum())
+            n_unk = int((occ == -1).sum())
+            n_occ = int((occ == 100).sum())
+            self.get_logger().info(
+                f"离线边界掩码加载成功: {pgm_path} {w}x{h} res={res:.3f} "
+                f"free={n_free} occ={n_occ} unknown={n_unk} -> {BOUNDARY_GRID_TOPIC}"
+            )
+        except Exception as e:
+            self.get_logger().warning(f"离线边界掩码加载失败(将回退PCD范围): {e}")
+            self._boundary_msg = None
+
     def _publish(self):
         if self._payload is None:
             return
+        now_msg = self.get_clock().now().to_msg()
+        if self._boundary_msg is not None:
+            self._boundary_msg.header.stamp = now_msg
+            self.boundary_pub.publish(self._boundary_msg)
         msg = PointCloud2()
-        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.stamp = now_msg
         msg.header.frame_id = self._frame_id
         msg.height = 1
         msg.width = self._payload.shape[0]

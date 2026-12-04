@@ -970,8 +970,13 @@ namespace scan_planner
     const auto search_start = StageTiming::Clock::now();
     std::function<bool(double, double)> is_outside_known;
     if (planning_ready &&
-        (preview || grid_map_->planningCellState(end_pos.x(), end_pos.y()) == 0)) {
+        (preview || grid_map_->hasStaticBoundaryGrid() ||
+         grid_map_->planningCellState(end_pos.x(), end_pos.y()) == 0)) {
       is_outside_known = [this](double wx, double wy) {
+        if (grid_map_->hasStaticBoundaryGrid() &&
+            grid_map_->staticBoundaryCellState(wx, wy) < 0) {
+          return true;
+        }
         return grid_map_->planningCellState(wx, wy) < 0;
       };
     }

@@ -203,6 +203,18 @@ public:
   Eigen::Vector3d getPlanningMin() const { return Eigen::Vector3d(planning_origin_.x(),planning_origin_.y(),0.); }
   Eigen::Vector3d getPlanningMax() const { return Eigen::Vector3d(planning_origin_.x()+planning_w_*planning_res_,planning_origin_.y()+planning_h_*planning_res_,0.); }
   double getPlanningResolution() const { return planning_res_; }
+  bool hasStaticBoundaryGrid() const {
+    return static_boundary_w_ > 0 && static_boundary_h_ > 0 &&
+           static_boundary_res_ > 1e-6 && !static_boundary_grid_.empty();
+  }
+  int staticBoundaryCellState(double x, double y) const {
+    if (!hasStaticBoundaryGrid() || !std::isfinite(x) || !std::isfinite(y)) return -1;
+    const int ix = static_cast<int>(std::floor((x - static_boundary_origin_.x()) / static_boundary_res_));
+    const int iy = static_cast<int>(std::floor((y - static_boundary_origin_.y()) / static_boundary_res_));
+    if (ix < 0 || iy < 0 || ix >= static_boundary_w_ || iy >= static_boundary_h_) return -1;
+    const int8_t v = static_boundary_grid_[static_cast<size_t>(iy) * static_boundary_w_ + ix];
+    return v < 0 ? -1 : (v >= 100 ? 100 : 0);
+  }
   int planningCellState(double x, double y) const {
     if(!hasPlanningGrid() || !std::isfinite(x) || !std::isfinite(y)) return -1;
     const int ix=static_cast<int>(std::floor((x-planning_origin_.x())/planning_res_));
@@ -647,6 +659,11 @@ private:
   void publishPlanningView();
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr fused_view_pub_,risk_view_pub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr reference_grid_pub_, live_grid_pub_, global_grid_pub_, planning_grid_pub_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr static_boundary_sub_;
+  std::vector<int8_t> static_boundary_grid_;
+  Eigen::Vector2d static_boundary_origin_{Eigen::Vector2d::Zero()};
+  double static_boundary_res_{0.05};
+  int static_boundary_w_{0}, static_boundary_h_{0};
   // Persistent global 2-D layer (static + live + observed free), independent of the sliding window.
   std::vector<int8_t> global_grid_;
   std::vector<uint32_t> global_tile_version_;

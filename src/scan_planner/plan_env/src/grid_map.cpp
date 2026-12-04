@@ -306,6 +306,30 @@ void GridMap::initMap(rclcpp::Node *node)
       "/grid_map/planning_grid", rclcpp::QoS(1).reliable().transient_local());
   global_grid_pub_ = node_->create_publisher<nav_msgs::msg::OccupancyGrid>(
       "/grid_map/global_grid", rclcpp::QoS(1).reliable().transient_local());
+  static_boundary_sub_ = node_->create_subscription<nav_msgs::msg::OccupancyGrid>(
+      "/grid_map/static_boundary_grid", rclcpp::QoS(1).reliable().transient_local(),
+      [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
+        if (!msg || msg->info.width == 0 || msg->info.height == 0 ||
+            !(msg->info.resolution > 1e-4) ||
+            msg->data.size() != static_cast<size_t>(msg->info.width) * msg->info.height)
+          return;
+        static_boundary_w_ = static_cast<int>(msg->info.width);
+        static_boundary_h_ = static_cast<int>(msg->info.height);
+        static_boundary_res_ = msg->info.resolution;
+        static_boundary_origin_ = Eigen::Vector2d(
+            msg->info.origin.position.x, msg->info.origin.position.y);
+        static_boundary_grid_ = msg->data;
+        // Force global & planning grids to re-apply the authoritative offline boundary mask.
+        global_grid_.clear();
+        global_tile_version_.clear();
+        global_w_ = global_h_ = 0;
+        planning_dirty_ = true;
+        rebuildGlobalGrid();
+        rebuildPlanningGrid();
+        RCLCPP_INFO(node_->get_logger(),
+                    "[GridMap] Applied authoritative offline boundary mask: %dx%d res=%.3f",
+                    static_boundary_w_, static_boundary_h_, static_boundary_res_);
+      });
 
   ground_reference_sub_=node_->create_subscription<std_msgs::msg::String>("/n01/ground_reference/status",10,
     [this](std_msgs::msg::String::ConstSharedPtr msg){
@@ -1322,11 +1346,15 @@ void GridMap::rebuildPlanningGrid()
           gridCellCenter(global_origin_.y(), iy, global_res_), v);
     }
   }
-  // 2. Session-persistent posterior erasures: live-confirmed free overrides prior 100 & unknown.
+  // 2. Session-persistent posterior erasures: live-confirmed free overrides prior 100 & unknown,
+  //    but NEVER paints white/free outside the authoritative offline map boundary.
+  const bool has_boundary = hasStaticBoundaryGrid();
   for(const auto key:session_cleared_cells_){
     const int32_t kx=static_cast<int32_t>(key>>32);
     const int32_t ky=static_cast<int32_t>(key&0xffffffffULL);
-    put(kx*.1+.05,ky*.1+.05,0);
+    const double wx = kx*.1+.05, wy = ky*.1+.05;
+    if (has_boundary && staticBoundaryCellState(wx, wy) < 0) continue;
+    put(wx, wy, 0);
   }
   // 3. Session-persistent newly discovered stationary obstacles.
   for(const auto key:session_occupied_cells_){
@@ -1354,11 +1382,15 @@ void GridMap::rebuildPlanningGrid()
   }
   // 4. Instantaneous local overlay (includes live pedestrians & dynamic forecasts):
   // explicit 0/100 wins for real-time planning; -1 leaves posterior unchanged.
+  // Never let live free (0) bleed outside the authoritative offline map boundary.
   if(has_local){
     for(int ly=0;ly<fused_h_;++ly)for(int lx=0;lx<fused_w_;++lx){
       const int8_t v=fused_2d_[static_cast<size_t>(ly)*fused_w_+lx];
       if(v<0)continue;
-      put(fused_origin_.x()+(lx+.5)*fused_res_,fused_origin_.y()+(ly+.5)*fused_res_,v);
+      const double wx = fused_origin_.x()+(lx+.5)*fused_res_;
+      const double wy = fused_origin_.y()+(ly+.5)*fused_res_;
+      if (has_boundary && v == 0 && staticBoundaryCellState(wx, wy) < 0) continue;
+      put(wx, wy, v);
     }
   }
   if (publish_snapshot && planning_grid_pub_->get_subscription_count() > 0) {
@@ -1507,9 +1539,28 @@ void GridMap::rebuildGlobalGrid()
     if(pt.z<=getObstacleGroundCutoff(pt.x,pt.y))continue;
     set(pt.x,pt.y,100);
   }
-  // Static-map semantics: inside the actual PCD XY extent, absence of an
-  // obstacle is treated as free. Outside the PCD extent remains unknown.
-  if(pcd_bounds_free_enabled_ && static_source_valid_){
+  // Static-map semantics:
+  // 1) When the authoritative 2D offline boundary grid is present, ONLY its known-free
+  //    interior becomes 0 (white); cells outside the offline boundary stay -1 (unknown gray)
+  //    so neither GUI rendering nor global A* ever treats exterior bounding-box space as free.
+  // 2) Pure-PCD fallback (no 2D boundary grid): preserve legacy pcd_bounds_free behavior.
+  if (hasStaticBoundaryGrid()) {
+    for (int iy = 0; iy < h; ++iy) {
+      const double wy = gridCellCenter(lo.y(), iy, res);
+      for (int ix = 0; ix < w; ++ix) {
+        const double wx = gridCellCenter(lo.x(), ix, res);
+        const int b = staticBoundaryCellState(wx, wy);
+        auto& c = next[static_cast<size_t>(iy) * w + ix];
+        if (b < 0) {
+          c = -1;
+        } else if (b >= 100) {
+          c = 100;
+        } else if (c < 0) {
+          c = 0;
+        }
+      }
+    }
+  } else if (pcd_bounds_free_enabled_ && static_source_valid_) {
     const int x0=static_cast<int>(std::floor((static_source_min_.x()-lo.x())/res));
     const int x1=static_cast<int>(std::ceil((static_source_max_.x()-lo.x())/res));
     const int y0=static_cast<int>(std::floor((static_source_min_.y()-lo.y())/res));
@@ -1696,6 +1747,18 @@ void GridMap::publishProjectedGrids()
       const int y = static_cast<int>(std::floor((p.y() - lo.y()) / res));
       if (x >= 0 && y >= 0 && x < w && y < h)
         grid.data[static_cast<size_t>(y) * w + x] = 100;
+    }
+    if (hasStaticBoundaryGrid()) {
+      for (int iy = 0; iy < h; ++iy) {
+        const double wy = lo.y() + (iy + 0.5) * res;
+        for (int ix = 0; ix < w; ++ix) {
+          auto& cell = grid.data[static_cast<size_t>(iy) * w + ix];
+          if (cell == 0) {
+            const double wx = lo.x() + (ix + 0.5) * res;
+            if (staticBoundaryCellState(wx, wy) < 0) cell = -1;
+          }
+        }
+      }
     }
     if (live) {
       live_grid_data_ = grid.data;
