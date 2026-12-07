@@ -14,7 +14,7 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
-from rcl_interfaces.msg import ParameterType, ParameterValue
+from rcl_interfaces.msg import ParameterType, ParameterValue, SetParametersResult
 from rcl_interfaces.srv import GetParameters
 from rclpy.node import Node
 from rclpy.qos import (DurabilityPolicy, QoSProfile, ReliabilityPolicy,
@@ -70,7 +70,7 @@ class SimWorldNode(Node):
             "pgm_path": "/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.pgm",
             "metadata_path": "/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.json",
             "footprint_path": "/home/demo/lyy/hivecore-navigation/config/n01_latest_footprint.json",
-            "case_json_b64": "e30=", "steering_tau_s": 0.08,
+            "case_json_b64": "e30=", "mission_json": "", "steering_tau_s": 0.08,
             "pivot_eccentricity_x_m": 0.055, "drift_std_m": 0.0,
             "rays": 360, "max_range_m": 15.0,
         }
@@ -87,19 +87,10 @@ class SimWorldNode(Node):
         self.rays = int(get("rays"))
         self.max_range = float(get("max_range_m"))
         self.command = np.zeros(2)
-        self.started = time.monotonic()
-        self.last_step = self.started
-        self.motion = MotionMetrics()
-        self.acceleration = 0.0
-        self.collision_events = 0
-        self.boundary_ticks = 0
-        self.last_collision = False
-        self.min_clearance = float("inf")
-        self.min_dynamic_dist = float("inf")
-        self.min_dynamic_clearance = float("inf")
-        self.dynamic_interaction_confirmed = False
-        self.robot_state = None
-        self.elapsed = 0.0
+        self.last_step = time.monotonic()
+        self.mission_id = ""
+        self._reset_mission_metrics()
+        self.add_on_set_parameters_callback(self._on_parameters)
 
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -134,6 +125,42 @@ class SimWorldNode(Node):
         self.create_timer(0.02, self.step)
         self.create_timer(0.10, self.publish_cloud_and_world)
         self.get_logger().info("simulation world ready; all outputs use wall-clock ROS time")
+
+    def _reset_mission_metrics(self):
+        self.started = time.monotonic()
+        self.motion = MotionMetrics()
+        self.acceleration = 0.0
+        self.collision_events = 0
+        self.boundary_ticks = 0
+        self.last_collision = False
+        self.min_clearance = float("inf")
+        self.min_dynamic_dist = float("inf")
+        self.min_dynamic_clearance = float("inf")
+        self.dynamic_interaction_confirmed = False
+        self.robot_state = None
+        self.elapsed = 0.0
+
+    def _on_parameters(self, parameters):
+        for parameter in parameters:
+            if parameter.name != "mission_json":
+                continue
+            try:
+                mission = json.loads(parameter.value)
+                mission_id = mission["id"]
+                if not isinstance(mission_id, str) or not mission_id:
+                    raise ValueError("mission id must be a nonempty string")
+                obstacles = [DynamicObstacle.from_dict(item) for item in mission["dynamic_obstacles"]]
+                for obstacle in obstacles:
+                    length, width = obstacle.dimensions
+                    if not (math.isfinite(length) and math.isfinite(width) and min(length, width) > 0):
+                        raise ValueError("obstacle dimensions must be finite and positive")
+            except (TypeError, KeyError, ValueError, AttributeError) as exc:
+                return SetParametersResult(successful=False, reason=str(exc))
+            self.world.obstacles[:] = obstacles
+            self.mission_id = mission_id
+            self.start_pose = self.plant.pose.copy()
+            self._reset_mission_metrics()
+        return SetParametersResult(successful=True)
 
     def _robot_description(self):
         prefix = "/opt/hivecore/hive2-motion/07ee3d0/install"
@@ -175,7 +202,7 @@ class SimWorldNode(Node):
             for name in request.names]
         return response
 
-    def _odometry(self, stamp, pose, parent):
+    def _odometry(self, stamp, pose, parent, world_velocity: bool = False):
         x, y, yaw = pose
         msg = Odometry()
         msg.header.stamp = stamp
@@ -187,7 +214,13 @@ class SimWorldNode(Node):
         q = _quaternion(yaw)
         msg.pose.pose.orientation.x, msg.pose.pose.orientation.y = q[:2]
         msg.pose.pose.orientation.z, msg.pose.pose.orientation.w = q[2:]
-        msg.twist.twist.linear.x = float(self.plant.last_twist[0])
+        v_body = float(self.plant.last_twist[0])
+        if world_velocity:
+            # Match live_scan_bridge.py /body_pose contract (map-frame d(xyz)/dt).
+            msg.twist.twist.linear.x = v_body * math.cos(yaw)
+            msg.twist.twist.linear.y = v_body * math.sin(yaw)
+        else:
+            msg.twist.twist.linear.x = v_body
         msg.twist.twist.angular.z = float(self.plant.last_twist[1])
         return msg
 
@@ -218,9 +251,9 @@ class SimWorldNode(Node):
             and self.collision_events == 0 and self.boundary_ticks == 0, yaw_rate)
         stamp = self.get_clock().now().to_msg()
         localized = self.plant.localization_pose()
-        self.body_pub.publish(self._odometry(stamp, localized, "map"))
-        self.localization_pub.publish(self._odometry(stamp, localized, "map"))
-        self.odom_pub.publish(self._odometry(stamp, pose, "odom"))
+        self.body_pub.publish(self._odometry(stamp, localized, "map", world_velocity=True))
+        self.localization_pub.publish(self._odometry(stamp, localized, "map", world_velocity=True))
+        self.odom_pub.publish(self._odometry(stamp, pose, "odom", world_velocity=False))
 
         joints = JointState()
         joints.header.stamp = stamp
@@ -323,10 +356,13 @@ class SimWorldNode(Node):
             return
         elapsed = self.elapsed
         motion = self.motion
-        state = {"schema": "n01.sim_world_state.v2", "elapsed_s": elapsed,
+        state = {"schema": "n01.sim_world_state.v2", "elapsed_s": elapsed, "mission_id": self.mission_id,
             "pose": self.plant.pose.tolist(), "speed_mps": motion.last_speed_mps,
             "yaw_rate_radps": float(self.plant.last_twist[1]),
-            "accel_mps2": self.acceleration, "min_clearance_m": self.min_clearance,
+            "accel_mps2": self.acceleration,
+            "min_clearance_m": self.min_clearance if math.isfinite(self.min_clearance) else None,
+            "clearance_m": (self.robot_state.min_clearance_m
+                            if math.isfinite(self.robot_state.min_clearance_m) else None),
             "max_speed_mps": motion.max_speed_mps, "max_accel_mps2": motion.max_accel_mps2,
             "max_cruise_accel_mps2": motion.max_cruise_accel_mps2,
             "max_brake_decel_mps2": motion.max_brake_decel_mps2,
@@ -345,7 +381,8 @@ class SimWorldNode(Node):
             "obstacle_triggers_s": {item.name: item.triggered_at_s for item in self.world.obstacles
                                     if item.triggered_at_s is not None},
             "dynamic_obstacles": [{"name": item.name, "kind": item.kind,
-                                   "pose": item.pose_at(elapsed)}
+                                   "pose": item.pose_at(elapsed),
+                                   "length_m": item.dimensions[0], "width_m": item.dimensions[1]}
                                   for item in self.world.obstacles if item.active(elapsed)]}
         self.world_pub.publish(String(data=json.dumps(state, sort_keys=True)))
 

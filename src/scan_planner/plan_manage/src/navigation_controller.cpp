@@ -302,17 +302,43 @@ class NavigationController : public rclcpp::Node {
             }
           }
           std::lock_guard<std::mutex> lk(state_mtx_);
+          const double now_t = steady();
+          const double dt_msg = dynamic_tracks_rx_ > 0. ? std::clamp(now_t - dynamic_tracks_rx_, 0.0, 0.35) : 0.0;
           // Establish motion above 0.30 m/s. Keep an established track through
           // brief speed dips as the visible part of its body changes.
           tracks.erase(std::remove_if(tracks.begin(), tracks.end(), [&](const auto& track) {
             if (std::hypot(track.vx, track.vy) >= 0.30) return false;
-            return track.id < 0 || steady() - dynamic_tracks_rx_ > 0.8 ||
+            return track.id < 0 || now_t - dynamic_tracks_rx_ > 0.8 ||
                    std::none_of(dynamic_tracks_.begin(), dynamic_tracks_.end(), [&](const auto& prev) {
                      return prev.id == track.id;
                    });
           }), tracks.end());
+          for (const auto& tr : tracks) {
+            if (tr.id >= 0) dynamic_track_seen_s_[tr.id] = now_t;
+          }
+          // Coast recently established moving tracks up to 0.45 s across single-frame
+          // LiDAR / velocity_valid dropouts so an active oncoming sidestep never suffers
+          // a 1-tick 0.40 -> 0.10 m/s speed cliff.
+          for (const auto& prev : dynamic_tracks_) {
+            if (prev.id < 0 || std::hypot(prev.vx, prev.vy) < 0.30) continue;
+            const auto it = dynamic_track_seen_s_.find(prev.id);
+            if (it == dynamic_track_seen_s_.end() || now_t - it->second > 0.45) continue;
+            const bool present = std::any_of(tracks.begin(), tracks.end(), [&](const auto& cur) {
+              return cur.id == prev.id;
+            });
+            if (!present) {
+              auto coasted = prev;
+              coasted.x += coasted.vx * dt_msg;
+              coasted.y += coasted.vy * dt_msg;
+              tracks.push_back(coasted);
+            }
+          }
+          for (auto it = dynamic_track_seen_s_.begin(); it != dynamic_track_seen_s_.end();) {
+            if (now_t - it->second > 1.0) it = dynamic_track_seen_s_.erase(it);
+            else ++it;
+          }
           dynamic_tracks_ = std::move(tracks);
-          if (parsed) dynamic_tracks_rx_ = steady();
+          if (parsed) dynamic_tracks_rx_ = now_t;
         },
         sub_opts);
     // Phase 4.6 + 4.6.4 Dual-Stream Fast Reactive Front-End (<50 ms latency, lock-free build):
@@ -887,6 +913,21 @@ class NavigationController : public rclcpp::Node {
       last_blocked_reason_.clear();
       start_aligned_ = false;
       adopt_next_valid_curve_ = false;
+      // Reset per-mission local avoidance / dynamic tracking state so a
+      // committed dodge side from a previous goal never leaks across goals.
+      lattice_planner_.reset();
+      lattice_cache_valid_ = false;
+      lattice_cache_at_ = 0.;
+      lattice_active_since_ = 0.;
+      planned_clear_since_s_ = 0.;
+      dynamic_tracks_.clear();
+      dynamic_track_seen_s_.clear();
+      dynamic_tracks_rx_ = -100.;
+      last_oncoming_threat_s_ = 0.;
+      last_speed_cap_s_ = -100.;
+      pivot_dir_ = 0;
+      approach_pivot_target_yaw_.reset();
+      smooth_4ws_.invalidate();
     }
     const int64_t response_stamp = rclcpp::Time(m->header.stamp).nanoseconds();
     if (response_stamp > last_trajectory_response_stamp_) {
@@ -2008,6 +2049,7 @@ class NavigationController : public rclcpp::Node {
         }
       }
       if (!planned_curve_clear) {
+        planned_clear_since_s_ = 0.0;
         // Align lattice lookahead with the active planned curve_ first (only fall back
         // to global_guide_ near the tail of curve_) so dodge direction matches the planner.
         const double guide_look = dyn_ptr ? 2.30 : 1.60;
@@ -2054,12 +2096,12 @@ class NavigationController : public rclcpp::Node {
           lattice_cache_valid_ = true;
         }
         const auto& ro = lattice_cached_ro_;
+        certified_dynamic_escape = ro.certified_dynamic_escape && dyn_ptr;
         if (ro.active) {
           v = ro.v;
           w = ro.w;
           arc_rollout_active_ = true;
           dynamic_yield_active_ = ro.dynamic_triggered;
-          certified_dynamic_escape = ro.certified_dynamic_escape && dyn_ptr;
           fast_cloud_active_ = ro.fast_triggered;
           speed_yield_active_ = ro.speed_yielded;
           if (lattice_active_since_ <= 0.0) {
@@ -2075,6 +2117,15 @@ class NavigationController : public rclcpp::Node {
         }
       } else {
         lattice_active_since_ = 0.0;
+        if (!oncoming_threat) {
+          if (planned_clear_since_s_ <= 0.0) {
+            planned_clear_since_s_ = now_s;
+          } else if (now_s - planned_clear_since_s_ >= 0.80) {
+            lattice_planner_.reset();
+          }
+        } else {
+          planned_clear_since_s_ = 0.0;
+        }
       }
     }
     cbf_active_ = false;
@@ -2127,7 +2178,10 @@ class NavigationController : public rclcpp::Node {
         : 1.0;
     smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_, escape_curvature_rate_scale);
     if (!from_standstill_escape) {
-      w = std::clamp(w, w_ - kTune.w_slew_rate_radps2 * dt, w_ + kTune.w_slew_rate_radps2 * dt);
+      const double eff_w_slew = (oncoming_threat && certified_dynamic_escape)
+                                    ? std::max(kTune.w_slew_rate_radps2, 1.25)
+                                    : kTune.w_slew_rate_radps2;
+      w = std::clamp(w, w_ - eff_w_slew * dt, w_ + eff_w_slew * dt);
     }
 
     std::optional<ForwardClearanceRejection> first_rejection;
@@ -2512,9 +2566,10 @@ class NavigationController : public rclcpp::Node {
             goal_dist_now > final_approach_radius_ &&
             navigation::nearest_oncoming_dynamic_threat(x_, y_, yaw_, *tracks, std::max(v_, 0.25));
         bool close_moving_track = false;
-        if (tracks && have_pose_ && !arrival_zone_ && goal_dist_now > final_approach_radius_) {
+        if (tracks && have_pose_ && start_aligned_ && state_ == "MOVING" &&
+            !arrival_zone_ && goal_dist_now > final_approach_radius_) {
           for (const auto& tr : *tracks) {
-            if (std::hypot(tr.vx, tr.vy) >= 0.25 && std::hypot(tr.x - x_, tr.y - y_) <= 3.5) {
+            if (std::hypot(tr.vx, tr.vy) >= 0.35 && std::hypot(tr.x - x_, tr.y - y_) <= 3.0) {
               close_moving_track = true;
               break;
             }
@@ -2898,6 +2953,7 @@ class NavigationController : public rclcpp::Node {
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr dynamic_tracks_sub_;
   std::vector<navigation::DynamicObstacleTrack> dynamic_tracks_;
   double dynamic_tracks_rx_ = -100.0;
+  std::unordered_map<int64_t, double> dynamic_track_seen_s_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr fast_cloud_sub_;
   navigation::SceneSnapshot fast_scene_;
   double fast_scene_rx_ = -100.0;
@@ -2917,6 +2973,7 @@ class NavigationController : public rclcpp::Node {
   bool fast_cloud_active_ = false;
   bool speed_yield_active_ = false;
   double lattice_active_since_ = 0.0;
+  double planned_clear_since_s_ = 0.0;
   std::shared_ptr<navigation::Curve> curve_;
   Packet::ConstSharedPtr packet_;
   Json health_, packet_rejection_ = Json::object();

@@ -674,6 +674,14 @@ class FourWsLatticePlanner {
     if (!needs_sidestep && nom_clear >= horizon - 1e-3) {
       if (!oncoming) {
         if (++clear_nominal_streak_ >= 20) committed_side_ = 0;
+        if (has_dyn) {
+          for (const auto& tr : *dynamic_tracks) {
+            if (increases_track_lateral_separation(x, y, yaw, v_nom, w_nom, tr)) {
+              out.certified_dynamic_escape = true;
+              break;
+            }
+          }
+        }
         return out;
       }
       if (increases_track_lateral_separation(x, y, yaw, v_nom, w_nom, *oncoming)) {
@@ -685,8 +693,8 @@ class FourWsLatticePlanner {
 
     const double kappa_nom = std::clamp(w_nom / std::max(0.03, v_nom), -cfg.max_curvature, cfg.max_curvature);
     const double goal_weight = needs_sidestep ? 0.35 * cfg.goal_weight : cfg.goal_weight;
-    static constexpr double kOffsets1[9] = {
-        0.0, +0.28, -0.28, +0.62, -0.62, +1.05, -1.05, +1.65, -1.65,
+    static constexpr double kOffsets1[11] = {
+        0.0, +0.28, -0.28, +0.62, -0.62, +1.05, -1.05, +1.40, -1.40, +1.75, -1.75,
     };
     static constexpr double kStage2[3] = {0.0, +0.60, -0.60};
 
@@ -735,16 +743,14 @@ class FourWsLatticePlanner {
       if (std::min(positive_clear, negative_clear) < 1.2) {
         side_clearance_bias = std::clamp(positive_clear - negative_clear, -1.0, 1.0);
       }
-      // Project robot offset from obstacle onto the track's lateral normal (nx, ny)
-      // AND check direct body-frame lateral bearing to avoid crossing an offset AGV/ped.
-      const double obs_by = -std::sin(yaw) * (oncoming->x - x) + std::cos(yaw) * (oncoming->y - y);
-      const double heading_cross = nx * (-std::sin(yaw)) + ny * std::cos(yaw);
-      if (std::abs(obs_by) >= 0.03 && std::abs(heading_cross) > 0.3) {
-        // Obstacle is at obs_by in robot frame -> away direction in robot frame is -sign(obs_by).
-        const double away_side = (obs_by > 0.0 ? -1.0 : 1.0) * (heading_cross > 0.0 ? 1.0 : -1.0);
+      // Use heading-independent perpendicular offset cur_lat from the oncoming
+      // track's velocity line so a small robot yaw tilt at 4..5 m range never
+      // flips the dodge direction across the oncoming vehicle's bow.
+      if (std::abs(cur_lat) >= 0.04) {
+        const double away_side = (cur_lat > 0.0) ? 1.0 : -1.0;
         const double away_clear = (away_side > 0.0) ? positive_clear : negative_clear;
         if (away_clear >= 0.85) {
-          side_clearance_bias += 1.8 * away_side;
+          side_clearance_bias += 2.2 * away_side;
         }
       }
     }
@@ -780,6 +786,7 @@ class FourWsLatticePlanner {
 
     double best_score = 1e18;
     double best_v = v_nom, best_w = w_nom, best_clear = nom_clear;
+    double best_static_fast_clear = nom_clear;
     double best_k1 = kappa_nom, best_k2 = kappa_nom, best_dk = 0.0;
     bool found = false;
     int best_side = 0;
@@ -819,9 +826,12 @@ class FourWsLatticePlanner {
           found && best_clear >= std::min(horizon, 0.85) &&
           increases_track_lateral_separation(x, y, yaw, best_v, best_w, *oncoming)) break;
       const double tier_v = speed_tiers[tier];
+      // When the nominal arc is obstructed (or sidestepping an oncoming threat),
+      // center the curvature fan at 0.0 so a large stale pure-pursuit kappa_nom
+      // pulling back into an obstacle can never blind the opposite steering half.
+      const double k1_base = (needs_sidestep || nom_clear < horizon - 1e-3) ? 0.0 : kappa_nom;
       for (double dk1 : kOffsets1) {
-        const double k1 = std::clamp((needs_sidestep ? 0.0 : kappa_nom) + dk1,
-                                     -k1_limit, k1_limit);
+        const double k1 = std::clamp(k1_base + dk1, -k1_limit, k1_limit);
         double vc = tier_v;
         if (!oncoming && std::abs(vc * k1) > wmax) {
           vc = std::max(min_v, wmax / std::max(1e-6, std::abs(k1)));
@@ -985,7 +995,8 @@ class FourWsLatticePlanner {
               + cfg.speed_weight * std::max(0.0, v_nom - vc);
           if (score < best_score) {
             best_score = score; best_v = vc; best_w = wc;
-            best_clear = s1_clear; best_k1 = eff_k1; best_k2 = eff_k1; best_dk = eff_dk;
+            best_clear = s1_clear; best_static_fast_clear = s1_static_fast_clear;
+            best_k1 = eff_k1; best_k2 = eff_k1; best_dk = eff_dk;
             if (oncoming) best_side = track_lateral_offset(px, py, *oncoming) > cur_lat ? 1 : -1;
             found = true;
           }
@@ -1051,7 +1062,8 @@ class FourWsLatticePlanner {
               + cfg.speed_weight * std::max(0.0, v_nom - vc);
           if (score < best_score) {
             best_score = score; best_v = vc; best_w = wc;
-            best_clear = total_clear; best_k1 = eff_k1; best_k2 = k2; best_dk = eff_dk;
+            best_clear = total_clear; best_static_fast_clear = total_clear;
+            best_k1 = eff_k1; best_k2 = k2; best_dk = eff_dk;
             if (oncoming) best_side = track_lateral_offset(mx, my, *oncoming) > cur_lat ? 1 : -1;
             found = true;
           }
@@ -1064,6 +1076,7 @@ class FourWsLatticePlanner {
       best_v = fb_v;
       best_w = fb_w;
       best_clear = fb_clear;
+      best_static_fast_clear = fb_clear;
       best_k1 = fb_k1;
       best_k2 = fb_k1;
       best_dk = fb_k1 - kappa_nom;
@@ -1084,7 +1097,13 @@ class FourWsLatticePlanner {
       out.w = best_w;
       out.active = true;
       out.dynamic_triggered = nom_hit_dyn || oncoming;
-      out.certified_dynamic_escape = out.dynamic_triggered && best_clear >= std::min(horizon, 0.72);
+      const bool escape_static_clear =
+          needs_sidestep && !start_in_close &&
+          best_static_fast_clear >= std::min(horizon, 0.72) &&
+          increases_track_lateral_separation(x, y, yaw, best_v, best_w, *oncoming);
+      out.certified_dynamic_escape =
+          out.dynamic_triggered &&
+          (best_clear >= std::min(horizon, 0.72) || escape_static_clear);
       out.fast_triggered = nom_hit_fast;
       out.speed_yielded = (best_v < v_nom - 0.02);
       out.selected_clear_m = best_clear;

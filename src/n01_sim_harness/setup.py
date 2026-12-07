@@ -11,7 +11,7 @@ setup(
         ("share/" + package_name, ["package.xml"]),
         ("share/" + package_name + "/scenarios", glob("scenarios/*.json")),
     ],
-    install_requires=["setuptools", "numpy", "Pillow"],
+    install_requires=["setuptools", "numpy", "Pillow", "scipy", "matplotlib"],
     zip_safe=False,
     maintainer="N-01 contributors",
     maintainer_email="noreply@example.invalid",
@@ -20,5 +20,8 @@ setup(
     entry_points={"console_scripts": [
         "sim_world_node = n01_sim_harness.sim_world_node:main",
         "n01_sim_run = n01_sim_harness.sim_runner:main",
+        "n01_sim_build_map = n01_sim_harness.map_builder:main",
+        "n01_sim_viz = n01_sim_harness.visualizer:main",
+        "n01_sim_endurance = n01_sim_harness.endurance_runner:main",
     ]},
 )

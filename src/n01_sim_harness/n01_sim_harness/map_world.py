@@ -11,6 +11,8 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import distance_transform_edt
 
+from .map_builder import ground_coefficients
+
 
 @dataclass
 class DynamicObstacle:
@@ -27,11 +29,12 @@ class DynamicObstacle:
     width_m: Optional[float] = None
     trigger_robot_y_min: Optional[float] = None
     max_travel_s: Optional[float] = None
+    trigger_robot_y_max: Optional[float] = None
     triggered_at_s: Optional[float] = field(default=None, init=False)
 
     @property
     def activation_s(self):
-        if self.trigger_robot_y_min is None:
+        if self.trigger_robot_y_min is None and self.trigger_robot_y_max is None:
             return self.appear_s
         return self.triggered_at_s
 
@@ -89,9 +92,8 @@ class MapWorld:
         self.metadata = json.loads(self.metadata_path.read_text(encoding="utf-8"))
         self.resolution = float(self.metadata["resolution_m"])
         self.origin = np.asarray(self.metadata["origin"][:2], dtype=float)
-        self.ground_plane = np.asarray(
-            self.metadata.get("ground_plane", [0.0, 0.0, 0.0]), dtype=float)
-        if self.resolution <= 0 or self.origin.shape != (2,) or self.ground_plane.shape != (3,):
+        self.ground_plane = np.asarray(ground_coefficients(self.metadata))
+        if self.resolution <= 0 or self.origin.shape != (2,):
             raise ValueError("invalid map metadata")
         self.grid = np.flipud(np.asarray(Image.open(self.pgm_path).convert("L"), dtype=np.uint8))
         if self.grid.ndim != 2:
@@ -109,16 +111,19 @@ class MapWorld:
         """Latch each robot-relative trigger once and report new activations."""
         activated = False
         for obstacle in self.obstacles:
-            threshold = obstacle.trigger_robot_y_min
-            if (threshold is not None and obstacle.triggered_at_s is None
-                    and robot_y >= threshold and obstacle.appear_s <= elapsed_s < obstacle.disappear_s):
+            lower, upper = obstacle.trigger_robot_y_min, obstacle.trigger_robot_y_max
+            if (lower is None and upper is None) or obstacle.triggered_at_s is not None:
+                continue
+            if ((lower is None or robot_y >= lower) and (upper is None or robot_y <= upper)
+                    and obstacle.appear_s <= elapsed_s < obstacle.disappear_s):
                 obstacle.triggered_at_s = elapsed_s
                 activated = True
         return activated
 
-    def _load_footprint(self, path):
+    @staticmethod
+    def _load_footprint(path):
         if not path:
-            return self.DEFAULT_FOOTPRINT.copy()
+            return MapWorld.DEFAULT_FOOTPRINT.copy()
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         vertices = np.asarray(data["footprint_vertices_base_link_m"], dtype=float)
         if vertices.ndim != 2 or vertices.shape[1] != 2 or len(vertices) < 3:

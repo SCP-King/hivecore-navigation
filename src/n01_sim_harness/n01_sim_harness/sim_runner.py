@@ -22,6 +22,7 @@ from rclpy.qos import (DurabilityPolicy, QoSProfile, ReliabilityPolicy,
 from std_msgs.msg import Bool, String
 from sensor_msgs.msg import PointCloud2
 
+from .map_builder import MapFiles, build_map, ground_coefficients
 from .map_world import MapWorld
 
 DOMAIN = "216"
@@ -29,6 +30,8 @@ RMW = "rmw_fastrtps_cpp"
 PCD = "/home/demo/lyy/slam_data/maps/mapping_lite_20261203_124615_248.pcd"
 PGM = "/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.pgm"
 META = "/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.json"
+DEFAULT_MAP = MapFiles(Path(PCD), Path(PGM), Path(META))
+FOOTPRINT = Path("/home/demo/lyy/hivecore-navigation/config/n01_latest_footprint.json")
 REPORT_ROOT = Path("/home/demo/lyy/n01_runtime/sim_reports")
 CASE_GROUPS = {
     "TC-01": ("TC-01b", "TC-01c"), "TC-02": ("TC-02",), "TC-03": ("TC-03",),
@@ -43,6 +46,8 @@ class Observer(Node):
         super().__init__("n01_sim_runner_observer")
         self.health = {}
         self.gate = {}
+        self.gate_event_mono = None
+        self.gate_event = {}
         self.execution = {}
         self.feasibility = {}
         self.world = {}
@@ -73,6 +78,9 @@ class Observer(Node):
             value = json.loads(msg.data)
         except (ValueError, TypeError):
             return
+        if field == "gate" and value.get("event") == "goal_evaluated":
+            self.gate_event_mono = time.monotonic()
+            self.gate_event = value
         previous = getattr(self, field)
         if field in ("gate", "execution", "feasibility") and any(
                 previous.get(key) != value.get(key)
@@ -116,8 +124,12 @@ class ProcessSet:
 
     def start(self, name, argv):
         stream = (self.log_dir / (name + ".log")).open("w", encoding="utf-8")
-        process = subprocess.Popen(argv, env=self.env, stdout=stream,
-                                   stderr=subprocess.STDOUT, start_new_session=True, text=True)
+        try:
+            process = subprocess.Popen(argv, env=self.env, stdout=stream,
+                                       stderr=subprocess.STDOUT, start_new_session=True, text=True)
+        except BaseException:
+            stream.close()
+            raise
         self.items.append((name, process, stream))
         return process
 
@@ -167,6 +179,10 @@ def _spin_until(node, predicate, timeout, processes):
 
 def _parse_planner_metrics(log_path):
     log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    return _planner_metrics(log)
+
+
+def _planner_metrics(log):
     values = [float(v) for v in re.findall(r"Global PCD A\*:.*?\bastar_ms=([0-9.]+)", log)]
     return values, "Applied authoritative offline boundary mask" in log
 
@@ -240,7 +256,7 @@ def _case_result(case, observer, duration, goal_duration, planner_log, result, r
     return metrics
 
 
-def _observe_goal(case, observer, processes, planner_log, goal_start):
+def _observe_goal(case, observer, processes, planner_log, goal_start, goal_id=None):
     expect = case["expect"]
     timeout = float(case.get("timeout_s", 90.0))
     while time.monotonic() - goal_start < timeout:
@@ -252,7 +268,8 @@ def _observe_goal(case, observer, processes, planner_log, goal_start):
             return "COLLISION", f"{kind} footprint contact"
         if world.get("out_of_boundary_count", 0):
             return "OUT_OF_BOUNDARY", "footprint entered unknown or outside-map space"
-        if observer.execution.get("state") == "ARRIVED":
+        if (observer.execution.get("state") == "ARRIVED"
+                and (goal_id is None or observer.execution.get("goal_id") == goal_id)):
             return "ARRIVED", "controller reported ARRIVED"
         if expect["result"] == "SAFE_HOLD":
             hold_s = float(expect.get("hold_observe_s", 20.0))
@@ -266,25 +283,132 @@ def _observe_goal(case, observer, processes, planner_log, goal_start):
     return "TIMEOUT", f"{timeout:g} s goal deadline expired"
 
 
-def run_case(case, env, run_dir):
-    world = MapWorld(PGM, META, "/home/demo/lyy/hivecore-navigation/config/n01_latest_footprint.json")
+def resolve_scenario_map(scenario, scenario_path, run_dir):
+    """Resolve scenario-relative inputs and provide the stack's same-stem PGM pair."""
+    base = Path(scenario_path).resolve().parent
+    if "map_spec" in scenario and "map_files" in scenario:
+        raise ValueError("choose either map_spec or map_files")
+    if "map_spec" in scenario:
+        spec = scenario["map_spec"]
+        if not isinstance(spec, str) or not spec.strip():
+            raise ValueError("map_spec must be a path")
+        return build_map(base / spec, run_dir / "custom_map")
+    if "map_files" not in scenario:
+        return DEFAULT_MAP
+
+    values = scenario["map_files"]
+    keys = ("pcd", "pgm", "meta")
+    if not isinstance(values, dict) or any(
+            not isinstance(values.get(key), str) or not values[key].strip() for key in keys):
+        raise ValueError("map_files requires pcd, pgm and meta paths")
+    files = MapFiles(*((base / values[key]).resolve() for key in keys))
+    for path in (files.pcd, files.pgm, files.meta):
+        if not path.is_file():
+            raise ValueError(f"map file missing: {path}")
+
+    # The static-map node checks the exporter directory before the PCD's
+    # directory. Stage only when its actual companion would differ.
+    candidates = [files.pcd.parent.parent / "occupancy_grid_maps" / f"{files.pcd.stem}.pgm",
+                  files.pcd.with_suffix(".pgm")]
+    companion = next((path for path in candidates
+                      if path.is_file() and path.with_suffix(".json").is_file()), None)
+    if (companion is not None and companion.resolve() == files.pgm
+            and companion.with_suffix(".json").resolve() == files.meta):
+        return files
+    directory = (run_dir / "custom_map").resolve()
+    directory.mkdir()
+    stem = files.pcd.stem
+    staged = MapFiles(directory / f"{stem}.pcd", directory / f"{stem}.pgm",
+                      directory / f"{stem}.json")
+    for link, target in zip((staged.pcd, staged.pgm, staged.meta), (files.pcd, files.pgm, files.meta)):
+        link.symlink_to(target)
+    profile = files.pcd.with_suffix(".pcd.n01.json")
+    if profile.is_file():
+        staged.pcd.with_suffix(".pcd.n01.json").symlink_to(profile)
+    return staged
+
+
+def stack_command(files, rviz=False):
+    a, b, c = ground_coefficients(json.loads(files.meta.read_text(encoding="utf-8")))
+    return ["ros2", "launch", "n01_live_navigation", "live_scan.launch.py",
+            "use_sim_time:=false", "map_mode:=offline", f"pcd_path:={files.pcd}",
+            "pcd_map_frame_asserted:=true", "start_scan_bridge:=false",
+            f"rviz:={str(rviz).lower()}", "navigation_speed_mps:=0.4", "use_urdf_footprint:=false",
+            f"ground_z_map_m:={c}", f"ground_slope_x:={a}", f"ground_slope_y:={b}",
+            f"map_id:={files.pcd.stem}"]
+
+
+def world_command(case, files):
+    encoded = base64.b64encode(json.dumps(case, separators=(",", ":")).encode()).decode()
+    return ["ros2", "run", "n01_sim_harness", "sim_world_node", "--ros-args",
+            "-p", "case_json_b64:=" + encoded, "-p", f"pgm_path:={files.pgm}",
+            "-p", f"metadata_path:={files.meta}"]
+
+
+def controller_command(task_id, follow_updates=False):
+    navigation_cfg = ("/home/demo/lyy/hivecore-navigation/install/n01_live_navigation/"
+                      "share/n01_live_navigation/config/navigation.yaml")
+    return ["ros2", "run", "scan_planner", "n01_navigation_controller",
+            "--ros-args", "--params-file", navigation_cfg, "-p", "enabled:=true",
+            "-p", "task_id:=" + task_id, "-p", f"follow_goal_updates:={str(follow_updates).lower()}",
+            "-p", "max_speed_mps:=0.4",
+            "-p", "max_accel_mps2:=0.25", "-p", "max_yaw_rate_radps:=0.34"]
+
+
+def wait_for_stack(observer, processes, startup_timeout, remaining=lambda: math.inf):
+    if not _spin_until(observer, lambda: observer.health.get("navigation_ready") is True,
+                       min(startup_timeout, remaining()), processes):
+        return False
+    # Wait for discovery before sending a volatile goal.
+    if not _spin_until(observer, lambda: (
+            any(i.node_name == "n01_hive2_trajectory_monitor" for i in
+                observer.get_subscriptions_info_by_topic("/n01/live_navigation/goal_gated"))
+            and any(i.node_name == "n01_live_scan_goal_gate" for i in
+                    observer.get_publishers_info_by_topic("/n01/live_navigation/goal_gated"))
+            and observer.goal_pub.get_subscription_count() > 0),
+            min(10.0, remaining()), processes):
+        raise RuntimeError("goal gate/trajectory monitor DDS match not discovered")
+    if not _spin_until(observer, lambda: (
+            observer.last_occupancy_mono is not None
+            and time.monotonic() - observer.last_occupancy_mono < 1.0),
+            min(15.0, remaining()), processes):
+        raise RuntimeError("fresh /grid_map/occupancy not received; feasibility_reason="
+                           + repr(observer.feasibility.get("reason")))
+    return True
+
+
+def submit_goal(observer, processes, goal, remaining=lambda: math.inf):
+    issued = time.monotonic()
+    goal_id = observer.publish_goal(goal)
+    if not _spin_until(observer, lambda: (
+            observer.gate_event_mono is not None and observer.gate_event_mono >= issued),
+            min(3.0, remaining()), processes):
+        raise RuntimeError("real goal gate did not evaluate scenario goal")
+    if not observer.gate_event.get("accepted"):
+        raise RuntimeError("real goal gate rejected scenario goal: "
+                           + str(observer.gate_event.get("reason")))
+    for _ in range(48):
+        if remaining() <= 0:
+            break
+        observer.replay_approved_goal()
+        if _spin_until(observer,
+                       lambda: int(observer.feasibility.get("goal_id", 0) or 0) == goal_id,
+                       min(0.25, remaining()), processes):
+            return goal_id
+    raise RuntimeError("trajectory monitor did not acknowledge approved goal ID")
+
+
+def run_case(case, env, run_dir, files=DEFAULT_MAP, rviz=False):
     logs = run_dir / case["id"]
     logs.mkdir(parents=True, exist_ok=True)
     processes = ProcessSet(env, logs)
-    metadata = json.loads(Path(META).read_text(encoding="utf-8"))
-    a, b, c = metadata["ground_plane"]
-    launch = ["ros2", "launch", "n01_live_navigation", "live_scan.launch.py",
-        "use_sim_time:=false", "map_mode:=offline", f"pcd_path:={PCD}",
-        "pcd_map_frame_asserted:=true", "start_scan_bridge:=false", "rviz:=false",
-        "navigation_speed_mps:=0.4", "use_urdf_footprint:=false",
-        f"ground_z_map_m:={c}", f"ground_slope_x:={a}", f"ground_slope_y:={b}",
-        f"map_id:={Path(PCD).stem}"]
     observer = None
     started = time.monotonic()
     goal_start = None
     goal_duration = None
     planner_log = logs / "real_stack.log"
     try:
+        world = MapWorld(files.pgm, files.meta, FOOTPRINT)
         if not world.verify_pose(case["start"], 0.85)["safe"]:
             raise ValueError("invalid start pose")
         if case["expect"]["result"] == "REJECTED":
@@ -292,57 +416,17 @@ def run_case(case, env, run_dir):
                 raise ValueError("negative goal is not unknown=205")
         elif not world.verify_pose(case["goal"], 0.85)["safe"]:
             raise ValueError("invalid goal pose")
-        processes.start("real_stack", launch)
+        processes.start("real_stack", stack_command(files, rviz))
         time.sleep(1.0)
-        encoded = base64.b64encode(json.dumps(case, separators=(",", ":")).encode()).decode()
-        processes.start("sim_world", ["ros2", "run", "n01_sim_harness", "sim_world_node",
-            "--ros-args", "-p", "case_json_b64:=" + encoded])
-        navigation_cfg = "/home/demo/lyy/hivecore-navigation/install/n01_live_navigation/share/n01_live_navigation/config/navigation.yaml"
-        processes.start("controller", ["ros2", "run", "scan_planner", "n01_navigation_controller",
-            "--ros-args", "--params-file", navigation_cfg, "-p", "enabled:=true",
-            "-p", "task_id:=" + case["id"], "-p", "max_speed_mps:=0.4",
-            "-p", "max_accel_mps2:=0.25", "-p", "max_yaw_rate_radps:=0.34"])
+        processes.start("sim_world", world_command(case, files))
+        processes.start("controller", controller_command(case["id"]))
         observer = Observer()
-        ready = _spin_until(observer, lambda: observer.health.get("navigation_ready") is True,
-                            float(case.get("startup_timeout_s", 90.0)), processes)
-        if not ready:
+        if not wait_for_stack(observer, processes, float(case.get("startup_timeout_s", 90.0))):
             result, reason = "TIMEOUT", "navigation readiness deadline expired"
         else:
-            # /goal_gated is intentionally volatile. Do not publish the one-shot
-            # goal until DDS has discovered both the gate publisher and monitor.
-            graph_ready = _spin_until(observer, lambda: (
-                any(i.node_name == "n01_hive2_trajectory_monitor" for i in
-                    observer.get_subscriptions_info_by_topic("/n01/live_navigation/goal_gated"))
-                and any(i.node_name == "n01_live_scan_goal_gate" for i in
-                    observer.get_publishers_info_by_topic("/n01/live_navigation/goal_gated"))),
-                10.0, processes)
-            if not graph_ready:
-                raise RuntimeError("goal gate/trajectory monitor DDS match not discovered")
-            occupancy_ready = _spin_until(observer, lambda: (
-                observer.last_occupancy_mono is not None
-                and time.monotonic() - observer.last_occupancy_mono < 1.0),
-                15.0, processes)
-            if not occupancy_ready:
-                raise RuntimeError("fresh /grid_map/occupancy not received; feasibility_reason="
-                                   + repr(observer.feasibility.get("reason")))
             goal_start = time.monotonic()
-            goal_id = observer.publish_goal(case["goal"])
-            gate_accepted = _spin_until(observer,
-                lambda: observer.gate.get("last_goal_accepted") is True,
-                3.0, processes)
-            if not gate_accepted:
-                raise RuntimeError("real goal gate did not accept scenario goal")
-            monitor_accepted = False
-            for _ in range(20):
-                observer.replay_approved_goal()
-                monitor_accepted = _spin_until(observer,
-                    lambda: int(observer.feasibility.get("goal_id", 0) or 0) == goal_id,
-                    0.25, processes)
-                if monitor_accepted:
-                    break
-            if not monitor_accepted:
-                raise RuntimeError("trajectory monitor did not acknowledge approved goal ID")
-            result, reason = _observe_goal(case, observer, processes, planner_log, goal_start)
+            goal_id = submit_goal(observer, processes, case["goal"])
+            result, reason = _observe_goal(case, observer, processes, planner_log, goal_start, goal_id)
     except (RuntimeError, OSError, ValueError) as exc:
         result, reason = "HARNESS_ERROR", str(exc)
     finally:
@@ -355,17 +439,22 @@ def run_case(case, env, run_dir):
         finally:
             processes.close()
         if observer is not None:
-            for name, entries in (("world_state", observer.world_samples),
-                                  ("navigation_status", observer.status_changes)):
-                with (logs / (name + ".jsonl")).open("w", encoding="utf-8") as stream:
-                    for entry in entries:
-                        stream.write(json.dumps(entry, allow_nan=False) + "\n")
+            write_traces(logs, observer.world_samples, observer.status_changes)
     metrics = _case_result(case, observer, duration, goal_duration, planner_log, result, reason)
+    metrics["dynamic_obstacles"] = case.get("dynamic_obstacles", [])
     metrics["leftover_process_groups"] = processes.live_groups()
     if metrics["leftover_process_groups"]:
         metrics["failures"].append("domain-216 process groups remained after cleanup")
         metrics["passed"] = False
     return metrics
+
+
+def write_traces(logs, samples, status_changes):
+    logs.mkdir(parents=True, exist_ok=True)
+    for name, entries in (("world_state", samples), ("navigation_status", status_changes)):
+        with (logs / (name + ".jsonl")).open("w", encoding="utf-8") as stream:
+            for entry in entries:
+                stream.write(json.dumps(entry, allow_nan=False) + "\n")
 
 
 def _readiness_matrix(results):
@@ -423,7 +512,7 @@ def _write_reports(report, base):
     base.with_suffix(".json").write_text(
         json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     matrix = report.get("contract_readiness_matrix")
-    lines = ["# N-01 " + ("Stage 2 client contract benchmark" if matrix else "Stage 1 simulation report"), "",
+    lines = ["# N-01 " + ("Stage 2 client contract benchmark" if matrix else f"Stage {report.get('stage', 1)} simulation report"), "",
              f"Overall **{report['status']}**", "",
              f"ROS domain {DOMAIN} · {RMW} · control speed configured at 0.4 m/s", "",
              "Artifact directory for each case contains the real-stack, controller and simulator logs "
@@ -457,6 +546,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--scenario", required=True)
     parser.add_argument("--cases", help="comma-separated case IDs or contract groups (e.g. TC-02,TC-03)")
+    parser.add_argument("--rviz", action="store_true", help="Launch RViz alongside the real stack")
     args = parser.parse_args(argv)
     env = os.environ.copy()
     env.update(ROS_DOMAIN_ID=DOMAIN, RMW_IMPLEMENTATION=RMW)
@@ -477,12 +567,16 @@ def main(argv=None):
     stamp = time.strftime("%Y%m%d_%H%M%S")
     run_dir = REPORT_ROOT / (scenario.get("name", "stage1") + "_" + stamp)
     run_dir.mkdir(parents=True, exist_ok=False)
+    try:
+        files = resolve_scenario_map(scenario, args.scenario, run_dir)
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        parser.error(str(exc))
     rclpy.init(args=None)
     results = []
     try:
         for case in cases:
             print(f"[n01_sim_run] starting {case['id']}", flush=True)
-            result = run_case(case, env, run_dir)
+            result = run_case(case, env, run_dir, files, args.rviz)
             results.append(result)
             print(json.dumps(result, sort_keys=True), flush=True)
             if result["leftover_process_groups"]:
@@ -490,7 +584,11 @@ def main(argv=None):
     finally:
         if rclpy.ok():
             rclpy.shutdown()
-    report = {"schema": f"n01.stage{2 if is_contract else 1}_sim_report.v1",
+    stage = scenario.get("stage", 2 if is_contract else 1)
+    report = {"schema": f"n01.stage{stage}_sim_report.v1", "stage": stage,
+              "map_pgm": str(files.pgm), "map_meta": str(files.meta), "map_pcd": str(files.pcd),
+              "footprint_vertices_base_link_m": json.loads(FOOTPRINT.read_text(encoding="utf-8"))[
+                  "footprint_vertices_base_link_m"],
               "scenario": scenario.get("name"), "selected_case_ids": [case["id"] for case in cases],
               "ros_domain_id": int(DOMAIN), "rmw_implementation": RMW, "cases": results}
     status = "PASS" if results and len(results) == len(cases) and all(r["passed"] for r in results) else "FAIL"
