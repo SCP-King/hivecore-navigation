@@ -284,10 +284,8 @@ class NavigationController : public rclcpp::Node {
                   const double vy = vel[1].get<double>();
                   const double spd = std::hypot(vx, vy);
                   if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(spd)) continue;
-                  // Phase 4.6.19: Only forward-predict genuinely moving obstacles (0.30..2.50 m/s,
-                  // >= 6 points); static furniture centroid jitter (< 0.25 m/s) is handled by SceneSnapshot.
                   if (t.value("points", 10) < 6) continue;
-                  if (spd < 0.30 || spd > 2.50) continue;
+                  if (spd < 0.20 || spd > 2.50) continue;
                   double radius = 0.28;
                   if (t.contains("minimum_map") && t.contains("maximum_map") &&
                       t["minimum_map"].is_array() && t["minimum_map"].size() >= 2 &&
@@ -296,7 +294,7 @@ class NavigationController : public rclcpp::Node {
                     const double wy = t["maximum_map"][1].get<double>() - t["minimum_map"][1].get<double>();
                     radius = std::clamp(0.5 * std::hypot(wx, wy), 0.16, 0.65);
                   }
-                  tracks.push_back({cx, cy, vx, vy, radius});
+                  tracks.push_back({cx, cy, vx, vy, radius, t.value("id", int64_t{-1})});
                 }
                 parsed = true;
               }
@@ -304,6 +302,15 @@ class NavigationController : public rclcpp::Node {
             }
           }
           std::lock_guard<std::mutex> lk(state_mtx_);
+          // Establish motion above 0.30 m/s. Keep an established track through
+          // brief speed dips as the visible part of its body changes.
+          tracks.erase(std::remove_if(tracks.begin(), tracks.end(), [&](const auto& track) {
+            if (std::hypot(track.vx, track.vy) >= 0.30) return false;
+            return track.id < 0 || steady() - dynamic_tracks_rx_ > 0.8 ||
+                   std::none_of(dynamic_tracks_.begin(), dynamic_tracks_.end(), [&](const auto& prev) {
+                     return prev.id == track.id;
+                   });
+          }), tracks.end());
           dynamic_tracks_ = std::move(tracks);
           if (parsed) dynamic_tracks_rx_ = steady();
         },
@@ -594,6 +601,8 @@ class NavigationController : public rclcpp::Node {
     forward_clearance_rejection_.reset();
     braking_comparison_.reset();
     safety_hold_reason_.clear();
+    last_oncoming_threat_s_ = 0.;
+    safety_hold_revision_ = -1;
   }
 
   double choose_reverse_distance(double now_s) {
@@ -867,6 +876,7 @@ class NavigationController : public rclcpp::Node {
       hold_ = false;
       last_valid_trajectory_rx_ = 0.;
       last_valid_trajectory_stamp_ = 0;
+      last_new_revision_rx_ = 0.;
       last_trajectory_response_rx_ = 0.;
       last_trajectory_response_stamp_ = 0;
       curve_.reset();
@@ -908,7 +918,10 @@ class NavigationController : public rclcpp::Node {
       packet_rx_ = steady();
       acknowledge_response();
       hold_ = true;
-      revision_ = m->revision;
+      if (m->revision != revision_) {
+      last_new_revision_rx_ = steady();
+    }
+    revision_ = m->revision;
       admitted_speed_ = m->max_speed;
       return;
     }
@@ -995,6 +1008,9 @@ class NavigationController : public rclcpp::Node {
     // locking out reverse recovery when a person stands right in front of the robot.
     if (!waiting_for_corridor_clearance_ && state_ == "MOVING") {
       forward_detour_until_s_ = 0.;
+    }
+    if (m->revision != revision_) {
+      last_new_revision_rx_ = steady();
     }
     revision_ = m->revision;
     reverse_replan_pending_ = false;
@@ -1433,15 +1449,16 @@ class NavigationController : public rclcpp::Node {
     const bool blockedish = is_obstruction_reason(physical_reason_) ||
                             is_obstruction_reason(last_blocked_reason_) ||
                             (scene_snapshot_.valid() && !clear(x_, y_, yaw_, 0.));
+    const bool no_escape_latched = (safety_hold_reason_ == "no_escape_route_operator");
     const bool same_failed_hit = is_same_failed_hit(now_s, .35);
-    if (reverse_enabled_ && sensors_and_scene_fresh() && now_s >= forward_detour_until_s_ &&
+    if (!no_escape_latched && reverse_enabled_ && sensors_and_scene_fresh() && now_s >= forward_detour_until_s_ &&
         !same_failed_hit && recovery_policy_.can_reverse(now_s) && blockedish &&
         (history_reverse_safe(now_s) || scene_snapshot_.has_observed_free())) {
       begin_reverse_recovery(now_s);
       reason = "reverse_from_safety_hold";
       safety_hold_reason_.clear();
       safety_release_since_ = 0.;
-    } else if (reverse_enabled_ && sensors_and_scene_fresh() && legs_home() &&
+    } else if (!no_escape_latched && reverse_enabled_ && sensors_and_scene_fresh() && legs_home() &&
                rear_look_attempts_ < 1 && recovery_policy_.can_rear_look(now_s) && blockedish) {
       double target_yaw = 0.;
       int dir = 1;
@@ -1456,12 +1473,42 @@ class NavigationController : public rclcpp::Node {
         request_replan();
       }
     } else if (ready && fresh() && latest_packet_valid_) {
-      if (!safety_release_since_)
-        safety_release_since_ = now_s;
-      else if (now_s - safety_release_since_ >= .5) {
-        state_ = "MOVING";
+      bool can_release = true;
+      if (no_escape_latched) {
+        // Release from a fully blocked corridor only when scan_planner produces a
+        // genuinely new bypass revision OR the forward 1.0 m corridor actually clears.
+        const bool new_revision = (safety_hold_revision_ >= 0 && revision_ != safety_hold_revision_);
+        bool forward_clear = false;
+        if (!new_revision && curve_ && scene_snapshot_.valid()) {
+          const double s0 = curve_->nearest(x_, y_);
+          if (curve_->length - s0 >= 1.0) {
+            forward_clear = true;
+            const auto* fast_p = (fast_scene_.valid() && (now_s - fast_scene_rx_ <= 0.35)) ? &fast_scene_ : nullptr;
+            for (double cs = s0; cs <= s0 + 1.0 + 1e-6; cs += 0.12) {
+              const auto cp = curve_->at(cs);
+              if (!scene_snapshot_.clear(cp.x, cp.y, cp.yaw, 0.02) ||
+                  (fast_p && !fast_p->clear(cp.x, cp.y, cp.yaw, 0.02))) {
+                forward_clear = false;
+                break;
+              }
+            }
+          }
+        }
+        can_release = new_revision || forward_clear;
+      }
+      if (can_release) {
+        if (!safety_release_since_)
+          safety_release_since_ = now_s;
+        else if (now_s - safety_release_since_ >= .5) {
+          state_ = "MOVING";
+          safety_release_since_ = 0.;
+          safety_hold_reason_.clear();
+          safety_hold_revision_ = -1;
+          reason = "safety_hold_released";
+          request_replan();
+        }
+      } else {
         safety_release_since_ = 0.;
-        reason = "safety_hold_released";
         request_replan();
       }
     } else {
@@ -1861,8 +1908,12 @@ class NavigationController : public rclcpp::Node {
     return false;
   }
 
+  const std::vector<navigation::DynamicObstacleTrack>* fresh_dynamic_tracks(double now_s) const {
+    return !dynamic_tracks_.empty() && now_s - dynamic_tracks_rx_ <= 0.8 ? &dynamic_tracks_ : nullptr;
+  }
+
   void handle_cruise_moving(const navigation::Sample& p, double distance, double route_yaw,
-                            double align_tol, bool terminal, bool can_pivot, double dt, double now_s,
+                            double align_tol, bool terminal, bool can_pivot, bool oncoming_threat, double dt, double now_s,
                             double& v, double& w, double& v_before_scale, int& safety_reductions,
                             std::string& reason) {
     arrival_since_ = 0.;
@@ -1898,8 +1949,8 @@ class NavigationController : public rclcpp::Node {
 
     const double cruise_yaw_err = std::abs(wrap(route_yaw - yaw_));
     const double slow_pivot_thresh = kTune.cruise_pivot_yaw_rad * 0.90;  // ~60 deg
-    if (distance > final_approach_radius_ && command.v < min_moving_speed_ && std::abs(command.w) > .08 &&
-        cruise_yaw_err > slow_pivot_thresh) {
+    if (!oncoming_threat && distance > final_approach_radius_ && command.v < min_moving_speed_ &&
+        std::abs(command.w) > .08 && cruise_yaw_err > slow_pivot_thresh) {
       v = w = 0.;
       if (can_pivot) {
         handle_in_place_pivot(route_yaw, command.w, /*allow_reverse_on_blocked=*/true, 0., dt, now_s, w, reason);
@@ -1925,15 +1976,17 @@ class NavigationController : public rclcpp::Node {
       v = min_cruise_v;
     }
     w = (command.v > 0.015) ? v * (command.w / command.v) : 0.0;
+    const double tracking_v = v;
+    const double tracking_w = w;
+    const auto* dyn_ptr = fresh_dynamic_tracks(now_s);
+    bool certified_dynamic_escape = false;
     arc_rollout_active_ = false;
     dynamic_yield_active_ = false;
     fast_cloud_active_ = false;
     speed_yield_active_ = false;
-    const std::vector<navigation::DynamicObstacleTrack>* dyn_ptr =
-        (!dynamic_tracks_.empty() && (now_s - dynamic_tracks_rx_ <= 0.8)) ? &dynamic_tracks_ : nullptr;
     const navigation::SceneSnapshot* fast_ptr =
         (fast_scene_.valid() && (now_s - fast_scene_rx_ <= 0.35)) ? &fast_scene_ : nullptr;
-    if (scene_snapshot_.valid() && distance > final_approach_radius_ && v > 1e-4) {
+    if (scene_snapshot_.valid() && distance > final_approach_radius_ && (v > 1e-4 || oncoming_threat)) {
       // Planning/execution consistency (4.6.1): if the planned curve_ is already
       // collision-free over the next 1.4 m (on both slow & fast scenes) and no live
       // moving track threatens it, trust Pure-Pursuit + FourWsSmoothFilter to follow
@@ -1985,10 +2038,17 @@ class NavigationController : public rclcpp::Node {
         // on state transition / fresh /cloud update) so 50 Hz tick() stays < 1.5 ms!
         const bool need_lattice_refresh =
             !lattice_cache_valid_ || (now_s - lattice_cache_at_ >= 0.06) ||
+            dynamic_tracks_rx_ > lattice_cache_at_ ||
             (state_ != "MOVING") || (fast_ptr && fast_scene_rx_ > lattice_cache_at_);
         if (need_lattice_refresh) {
+          // A sharp replan can leave pure pursuit with almost no forward speed.
+          // Offer the acceleration-limited cruise speed to the oncoming search.
+          const double rollout_v = oncoming_threat ? std::min(vmax_, v_hi) : tracking_v;
+          const double rollout_w = oncoming_threat
+              ? navigation::limit(tracking_w * rollout_v / std::max(tracking_v, min_cruise_v), wmax_)
+              : tracking_w;
           lattice_cached_ro_ = lattice_planner_.select_command(
-              scene_snapshot_, x_, y_, yaw_, v, w, gx, gy,
+              scene_snapshot_, x_, y_, yaw_, rollout_v, rollout_w, gx, gy,
               min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr, fast_ptr);
           lattice_cache_at_ = now_s;
           lattice_cache_valid_ = true;
@@ -1999,11 +2059,12 @@ class NavigationController : public rclcpp::Node {
           w = ro.w;
           arc_rollout_active_ = true;
           dynamic_yield_active_ = ro.dynamic_triggered;
+          certified_dynamic_escape = ro.certified_dynamic_escape && dyn_ptr;
           fast_cloud_active_ = ro.fast_triggered;
           speed_yield_active_ = ro.speed_yielded;
           if (lattice_active_since_ <= 0.0) {
             lattice_active_since_ = now_s;
-          } else if (now_s - lattice_active_since_ >= 1.50) {
+          } else if (!oncoming_threat && now_s - lattice_active_since_ >= 1.50) {
             // Sync planner only on prolonged bypass (>= 1.5 s) so short pedestrian
             // dodges finish smoothly without SCAN flipping left/right mid-maneuver.
             request_replan();
@@ -2018,7 +2079,8 @@ class NavigationController : public rclcpp::Node {
     }
     cbf_active_ = false;
     if (cbf_enabled_ && scene_snapshot_.valid() && v > 1e-4) {
-      const auto cbf_res = cbf_filter_.filter(scene_snapshot_, x_, y_, yaw_, v, w, wmax_, dyn_ptr, fast_ptr);
+      const auto cbf_res = cbf_filter_.filter(
+          scene_snapshot_, x_, y_, yaw_, v, w, wmax_, dyn_ptr, fast_ptr, certified_dynamic_escape);
       if (cbf_res.active) {
         // Keep at least min_cruise_v so ForwardSafetyEvaluator always makes the
         // hard collision verdict (producing first_rejection / has_blocked_hit if
@@ -2058,7 +2120,12 @@ class NavigationController : public rclcpp::Node {
       const double target_k = std::clamp(w / v, -smooth_4ws_.cfg.max_curvature, smooth_4ws_.cfg.max_curvature);
       smooth_4ws_.reset(std::clamp(target_k, meas_k - 0.90, meas_k + 0.90));
     }
-    smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_);
+    const double escape_curvature_rate_scale = oncoming_threat && certified_dynamic_escape
+        ? std::clamp(packet_->max_steering_rate /
+                         (smooth_4ws_.cfg.wheel_base_x_m * smooth_4ws_.cfg.max_dkappa_dt),
+                     1.0, 2.0)
+        : 1.0;
+    smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_, escape_curvature_rate_scale);
     if (!from_standstill_escape) {
       w = std::clamp(w, w_ - kTune.w_slew_rate_radps2 * dt, w_ + kTune.w_slew_rate_radps2 * dt);
     }
@@ -2438,7 +2505,44 @@ class NavigationController : public rclcpp::Node {
           state_ = "SAFETY_HOLD"; safety_hold_reason_ = "alignment_timeout"; safety_release_since_ = 0.;
         }
 
+        const auto* tracks = fresh_dynamic_tracks(began);
+        const double goal_dist_now = (have_pose_ && packet_)
+            ? std::hypot(packet_->goal.x - x_, packet_->goal.y - y_) : 1e9;
+        const bool oncoming_now = tracks && have_pose_ && !arrival_zone_ && packet_ &&
+            goal_dist_now > final_approach_radius_ &&
+            navigation::nearest_oncoming_dynamic_threat(x_, y_, yaw_, *tracks, std::max(v_, 0.25));
+        bool close_moving_track = false;
+        if (tracks && have_pose_ && !arrival_zone_ && goal_dist_now > final_approach_radius_) {
+          for (const auto& tr : *tracks) {
+            if (std::hypot(tr.vx, tr.vy) >= 0.25 && std::hypot(tr.x - x_, tr.y - y_) <= 3.5) {
+              close_moving_track = true;
+              break;
+            }
+          }
+        }
+        if (oncoming_now) {
+          last_oncoming_threat_s_ = began;
+          pivot_dir_ = 0;
+        }
+        const bool oncoming_threat = oncoming_now;
+        const bool suppress_pivot_oncoming =
+            oncoming_now || close_moving_track ||
+            (last_oncoming_threat_s_ > 0. && began - last_oncoming_threat_s_ <= 0.55);
+
         const bool scene_fresh_for_reverse = sensors_and_scene_fresh() && !manual_ && !estop_ && dec_ == 0 && !finished_;
+        // When halted at a blocked corridor and scan_planner has produced zero new
+        // trajectory revisions (trajectory_monitor is only re-publishing the frozen
+        // pre-block revision), escalate cleanly to SAFETY_HOLD instead of reversing
+        // and driving back into the same barrier along the stale curve.
+        if (state_ == "WAITING_FOR_REPLAN" && scene_fresh_for_reverse &&
+            waiting_for_corridor_clearance_ &&
+            last_new_revision_rx_ > 0. && (began - last_new_revision_rx_ >= 2.5) &&
+            state_elapsed >= 1.5) {
+          state_ = "SAFETY_HOLD";
+          safety_hold_reason_ = "no_escape_route_operator";
+          safety_hold_revision_ = revision_;
+          safety_release_since_ = 0.;
+        }
         // Unified liveness anti-lock: previously anti_lock_recovery_reset only ran inside
         // SAFETY_HOLD, which was unreachable while WAITING_FOR_REPLAN kept receiving fresh
         // 4 Hz trajectory responses. Promote soft-lock clearing here (every 6.5 s of zero
@@ -2464,7 +2568,7 @@ class NavigationController : public rclcpp::Node {
           handle_reversing(legs_home(), began, v, w, reason);
         } else if (state_ == "REAR_LOOK_SCAN" && scene_fresh_for_reverse) {
           handle_rear_look_scan(legs_home(), began, v, w, reason);
-        } else if ((state_ == "ROTATING" || state_ == "ALIGN") && !ready &&
+        } else if ((state_ == "ROTATING" || state_ == "ALIGN") && !ready && !suppress_pivot_oncoming &&
                    scene_fresh_for_reverse && legs_home() && have_pose_ && packet_ &&
                    (curve_ || (arrival_zone_ && final_yaw_))) {
           // Keep in-place pivot uninterrupted when a transient candidate trajectory
@@ -2634,7 +2738,7 @@ class NavigationController : public rclcpp::Node {
             handle_reversing(can_pivot, began, v, w, reason);
           } else if (state_ == "REAR_LOOK_SCAN") {
             handle_rear_look_scan(can_pivot, began, v, w, reason);
-          } else if (state_ == "SETTLING") {
+          } else if (state_ == "SETTLING" && !suppress_pivot_oncoming) {
             handle_settling(can_pivot, at_goal, desired, align_tol, state_elapsed, began, v, w, reason);
           } else {
             const double projected_fwd =
@@ -2643,7 +2747,7 @@ class NavigationController : public rclcpp::Node {
                 state_ == "ALIGN" || state_ == "ROTATING",
                 can_pivot, at_goal, near_goal, goal_yaw_align, approach_pivot,
                 start_aligned_, progress_s_, yaw_error, align_tol,
-                projected_fwd, packet_->chassis_geometry[6]);
+                projected_fwd, packet_->chassis_geometry[6], suppress_pivot_oncoming);
             if (should_pivot_now) {
               handle_in_place_pivot(desired, std::nullopt, /*allow_reverse_on_blocked=*/true,
                                     state_elapsed, dt, began, w, reason,
@@ -2660,7 +2764,7 @@ class NavigationController : public rclcpp::Node {
               reason = "station position changed; SCAN trajectory required";
               request_replan();
             } else {
-              handle_cruise_moving(p, distance, route_yaw, align_tol, terminal, can_pivot, dt, began,
+              handle_cruise_moving(p, distance, route_yaw, align_tol, terminal, can_pivot, oncoming_threat, dt, began,
                                    v, w, v_before_scale, safety_reductions, reason);
             }
             if ((state_ == "ALIGN" || state_ == "ROTATING") && std::abs(wrap(desired - yaw_)) <= align_tol) {
@@ -2871,6 +2975,8 @@ class NavigationController : public rclcpp::Node {
   double state_since_ = 0.;
   double last_valid_trajectory_rx_ = 0.;
   int64_t last_valid_trajectory_stamp_ = 0;
+  double last_new_revision_rx_ = 0.;
+  int64_t safety_hold_revision_ = -1;
   double last_trajectory_response_rx_ = 0.;
   int64_t last_trajectory_response_stamp_ = 0;
   std::vector<std::string> leg_home_names_;
@@ -2894,6 +3000,7 @@ class NavigationController : public rclcpp::Node {
   std::optional<double> approach_pivot_target_yaw_;
   bool lattice_cache_valid_ = false;
   double lattice_cache_at_ = 0.;
+  double last_oncoming_threat_s_ = 0.;
   navigation::FourWsLatticeCmdResult lattice_cached_ro_{};
   navigation::ArrivalSettlePolicy arrival_settle_policy_;
   std::mutex state_mtx_;

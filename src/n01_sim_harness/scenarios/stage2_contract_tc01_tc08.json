@@ -152,17 +152,17 @@
     {
       "id": "TC-06b",
       "description": "Persistent full corridor block (SAFE-01)",
-      "start": [ 2.2, 7.725, 1.5708 ],
-      "goal": [ 2.2, 14.5, 1.5708 ],
+      "start": [ -1.8, 20.5, 1.5708 ],
+      "goal": [ -1.8, 26.2, 1.5708 ],
       "dynamic_obstacles": [
         {
           "kind": "temp_pallet",
           "name": "full_block",
-          "x": 2.2,
-          "y": 11.4,
-          "length_m": 4.6,
+          "x": -1.8,
+          "y": 23.6,
+          "length_m": 6.8,
           "width_m": 0.8,
-          "trigger_robot_y_min": 9.2
+          "trigger_robot_y_min": 22.0
         }
       ],
       "timeout_s": 40.0,

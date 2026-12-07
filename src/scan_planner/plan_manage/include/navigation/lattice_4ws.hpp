@@ -51,7 +51,8 @@ class FourWsSmoothFilter {
   // Preserves emergency stops (v == 0) immediately and never violates spin threshold.
   void filter_translating(double& v, double& w, double dt,
                           const std::array<double, 4>& measured_q,
-                          double min_start_v, double wmax) {
+                          double min_start_v, double wmax,
+                          double curvature_rate_scale = 1.0) {
     if (std::abs(v) < 1e-6) {
       w = 0.0;
       return;
@@ -68,9 +69,10 @@ class FourWsSmoothFilter {
     }
     const double alpha = safe_dt / (cfg.kappa_lpf_tau_s + safe_dt);
     const double lpf = kappa_ + alpha * (target_kappa - kappa_);
+    const double max_step = cfg.max_dkappa_dt * curvature_rate_scale * safe_dt;
     kappa_ = std::clamp(lpf,
-                        kappa_ - cfg.max_dkappa_dt * safe_dt,
-                        kappa_ + cfg.max_dkappa_dt * safe_dt);
+                        kappa_ - max_step,
+                        kappa_ + max_step);
     if (std::abs(kappa_) < 0.015 && target_kappa == 0.0) {
       kappa_ = 0.0;
     }
@@ -134,7 +136,56 @@ struct DynamicObstacleTrack {
   double vx = 0.0;       // velocity x in map frame (m/s)
   double vy = 0.0;       // velocity y in map frame (m/s)
   double radius = 0.25;  // half-extent radius (m)
+  int64_t id = -1;       // tracker identity, when available
 };
+
+// Signed perpendicular distance from the track's velocity line.
+inline double track_lateral_offset(double x, double y, const DynamicObstacleTrack& track) {
+  return (track.vx * (y - track.y) - track.vy * (x - track.x)) /
+         std::hypot(track.vx, track.vy);
+}
+
+inline const DynamicObstacleTrack* nearest_oncoming_dynamic_threat(
+    double x, double y, double yaw, const std::vector<DynamicObstacleTrack>& tracks,
+    double forward_speed = 0.0) {
+  const DynamicObstacleTrack* nearest = nullptr;
+  double nearest_dist = 5.8;
+  const double c = std::cos(yaw);
+  const double s = std::sin(yaw);
+  for (const auto& track : tracks) {
+    const double speed = std::hypot(track.vx, track.vy);
+    const double dx = track.x - x, dy = track.y - y;
+    const double dist = std::hypot(dx, dy);
+    if (!(speed >= 0.20 && dist > 1e-6 && dist <= nearest_dist)) continue;
+    const double closing = -(dx * track.vx + dy * track.vy) / dist;
+    const double track_forward = track.vx * c + track.vy * s;
+    const double forward_along_ray = -forward_speed * track_forward / speed;
+    const double t_closest = (closing * dist / speed) / (speed + std::max(0.0, forward_along_ray));
+    if (closing >= 0.18 && t_closest <= 7.0 &&
+        std::abs(track_lateral_offset(x, y, track)) <= 1.25) {
+      nearest = &track;
+      nearest_dist = dist;
+    }
+  }
+  return nearest;
+}
+
+inline bool has_oncoming_dynamic_threat(
+    double x, double y, double yaw, const std::vector<DynamicObstacleTrack>& tracks) {
+  return nearest_oncoming_dynamic_threat(x, y, yaw, tracks) != nullptr;
+}
+
+// Look a short distance along the commanded arc so an initial turn from the
+// velocity line can qualify even when the instantaneous lateral velocity is zero.
+inline bool increases_track_lateral_separation(double x, double y, double yaw, double v, double w,
+                                               const DynamicObstacleTrack& track) {
+  if (std::hypot(track.vx, track.vy) < 0.20) return false;
+  const double offset = track_lateral_offset(x, y, track);
+  const double heading = yaw + 0.25 * w;
+  const double next_offset = track_lateral_offset(
+      x + 0.5 * v * std::cos(heading), y + 0.5 * v * std::sin(heading), track);
+  return offset * next_offset >= 0.0 && std::abs(next_offset) > std::abs(offset) + 0.005;
+}
 
 // Evaluate clearance between robot hull at (x, y, yaw) and moving tracks predicted to future time t_s.
 // Returns false if any predicted moving obstacle intersects hull + env_margin + r_eff; also outputs
@@ -142,12 +193,13 @@ struct DynamicObstacleTrack {
 inline bool dynamic_tracks_clear_at(const SceneSnapshot& scene,
                                     double x, double y, double yaw, double t_s,
                                     const std::vector<DynamicObstacleTrack>& tracks,
-                                    double* min_extra_sep_out = nullptr) {
+                                    double* min_extra_sep_out = nullptr,
+                                    double prediction_horizon_s = 3.0) {
   if (tracks.empty() || !scene.valid()) {
     if (min_extra_sep_out) *min_extra_sep_out = 1e9;
     return true;
   }
-  const double tc = std::clamp(t_s, 0.0, 3.0);
+  const double tc = std::clamp(t_s, 0.0, prediction_horizon_s);
   const double c = std::cos(yaw);
   const double s = std::sin(yaw);
   const auto& hull = scene.hull();
@@ -201,15 +253,38 @@ class PlanarCbfFilter {
   PlanarCbfResult filter(const SceneSnapshot& scene, double x, double y, double yaw,
                          double v_ref, double w_ref, double wmax,
                          const std::vector<DynamicObstacleTrack>* dynamic_tracks = nullptr,
-                         const SceneSnapshot* fast_scene = nullptr) const {
+                         const SceneSnapshot* fast_scene = nullptr,
+                         bool certified_dynamic_escape = false) const {
     PlanarCbfResult res{v_ref, w_ref, false, 1e9};
     if (!scene.valid() || v_ref <= 1e-4) return res;
-    auto nearby = scene.nearest_obstacles(x, y, yaw, cfg.influence_dist_m);
+    const bool has_dyn = (dynamic_tracks != nullptr && !dynamic_tracks->empty());
+    const double c = std::cos(yaw);
+    const double s = std::sin(yaw);
+    std::function<bool(const SceneSnapshot::NearbyObstacle&)> exclude_track_point;
+    if (certified_dynamic_escape && has_dyn) {
+      exclude_track_point = [&](const SceneSnapshot::NearbyObstacle& obs) {
+        if (obs.clearance < 0.22) return false;
+        const double ox = x + c * obs.bx - s * obs.by;
+        const double oy = y + s * obs.bx + c * obs.by;
+        for (const auto& tr : *dynamic_tracks) {
+          const double r_eff = std::clamp(tr.radius, 0.14, 0.70);
+          if (std::hypot(ox - tr.x, oy - tr.y) <= r_eff + 0.40 &&
+              increases_track_lateral_separation(x, y, yaw, v_ref, w_ref, tr)) {
+            res.min_clearance_m = std::min(res.min_clearance_m, obs.clearance);
+            return true;
+          }
+        }
+        return false;
+      };
+    }
+    // Exclude duplicate track returns before selecting the closest point in each
+    // sector so a wall behind those returns still contributes its own constraint.
+    auto nearby = scene.nearest_obstacles(x, y, yaw, cfg.influence_dist_m, exclude_track_point);
     if (fast_scene != nullptr && fast_scene->valid()) {
-      const auto fast_nearby = fast_scene->nearest_obstacles(x, y, yaw, cfg.influence_dist_m);
+      const auto fast_nearby =
+          fast_scene->nearest_obstacles(x, y, yaw, cfg.influence_dist_m, exclude_track_point);
       nearby.insert(nearby.end(), fast_nearby.begin(), fast_nearby.end());
     }
-    const bool has_dyn = (dynamic_tracks != nullptr && !dynamic_tracks->empty());
     if (nearby.empty() && !has_dyn) return res;
 
     const double d_safe = scene.environment_margin() + cfg.extra_safe_m;
@@ -241,8 +316,6 @@ class PlanarCbfFilter {
     //   h_dot = -nx*(v - bvx) - (cx*ny - cy*nx)*w + ny*bvy >= -gamma*h
     //   <=> nx*v + (cx*ny - cy*nx)*w <= gamma*h + (nx*bvx + ny*bvy).
     if (has_dyn) {
-      const double c = std::cos(yaw);
-      const double s = std::sin(yaw);
       const double rho = scene.footprint_radius();
       const double dyn_influence = cfg.influence_dist_m + 0.90;  // 1.35 m early dynamic CBF
       for (const auto& tr : *dynamic_tracks) {
@@ -267,6 +340,13 @@ class PlanarCbfFilter {
         const double aw = (nx > 0.0 ? (0.35 * ny) : (cx * ny - cy * nx));
         const double h = clearance - d_safe;
         const double obs_recede = nx * bvx + ny * bvy;  // negative when approaching robot!
+        // Use exact rectangular hull clearance (not circumscribed circle rho) so a
+        // certified lateral escape at 0.5..0.9 m real clearance isn't falsely choked.
+        const bool hull_critical =
+            navigation::hits(bx, by, scene.hull(), d_safe + r_eff + 0.20);
+        const bool critically_closing = hull_critical && (av * v_ref + aw * w_ref > 0.05);
+        if (certified_dynamic_escape && !critically_closing &&
+            increases_track_lateral_separation(x, y, yaw, v_ref, w_ref, tr)) continue;
         const double rhs = cfg.gamma * h + obs_recede;
         if (av * v_ref + aw * w_ref > rhs + 1e-6) {
           any_violated = true;
@@ -346,6 +426,7 @@ struct FourWsLatticeCmdResult {
   double selected_clear_m = 0.0;
   double k1 = 0.0;
   double k2 = 0.0;
+  bool certified_dynamic_escape = false;
 };
 
 // Phase B Unified 4WS Two-Stage Kinematic S-Curve Lattice Planner.
@@ -528,13 +609,23 @@ class FourWsLatticePlanner {
     if (!scene.valid() || v_nom <= 1e-3 || wmax <= 1e-3) return out;
 
     const bool has_dyn = (dynamic_tracks != nullptr && !dynamic_tracks->empty());
+    const auto* oncoming = has_dyn
+        ? nearest_oncoming_dynamic_threat(x, y, yaw, *dynamic_tracks, std::max(v_nom, 0.25)) : nullptr;
+    const double desired_lat_clear = oncoming
+        ? scene.footprint_radius() + std::clamp(oncoming->radius, 0.25, 0.70) + 0.55 : 0.0;
+    const double cur_lat = oncoming ? track_lateral_offset(x, y, *oncoming) : 0.0;
+    const bool needs_sidestep = oncoming && std::abs(cur_lat) < desired_lat_clear;
+    const double prediction_horizon_s = oncoming ? 6.0 : 3.0;
     const bool has_fast = (fast_scene != nullptr && fast_scene->valid());
     const double ds = cfg.step_m;
     // Extend rollout horizon to 2.6 m when live moving tracks exist so oncoming
     // pedestrians are proactively sidestepped 2.5..3.0 m in advance (matching 4WS wmax physics).
-    const double l1 = has_dyn ? std::max(cfg.stage1_len_m, 1.30) : cfg.stage1_len_m;
-    const double l2 = has_dyn ? std::max(cfg.stage2_len_m, 1.30) : cfg.stage2_len_m;
-    const double horizon = l1 + l2;
+    const double dynamic_l1 = std::max(cfg.stage1_len_m, 1.30);
+    const double l1 = needs_sidestep ? std::max(cfg.stage1_len_m, 0.84)
+                                    : (has_dyn ? dynamic_l1 : cfg.stage1_len_m);
+    const double horizon = has_dyn ? dynamic_l1 + std::max(cfg.stage2_len_m, 1.30)
+                                   : cfg.stage1_len_m + cfg.stage2_len_m;
+    const double l2 = horizon - l1;
     const double safe_decel = std::max(0.10, decel);
 
     auto pose_clear = [&](double px, double py, double pyaw, double t_s,
@@ -547,7 +638,7 @@ class FourWsLatticePlanner {
       }
       if (has_dyn) {
         double sep = 1e9;
-        if (!dynamic_tracks_clear_at(scene, px, py, pyaw, t_s, *dynamic_tracks, &sep)) {
+        if (!dynamic_tracks_clear_at(scene, px, py, pyaw, t_s, *dynamic_tracks, &sep, prediction_horizon_s)) {
           if (hit_dyn) *hit_dyn = true;
           return false;
         }
@@ -580,13 +671,20 @@ class FourWsLatticePlanner {
     out.selected_clear_m = nom_clear;
 
     // Fast path: full nominal horizon is clear of static, fast-stream & predicted dynamic obstacles!
-    if (nom_clear >= horizon - 1e-3) {
-      if (++clear_nominal_streak_ >= 20) committed_side_ = 0;
-      return out;
+    if (!needs_sidestep && nom_clear >= horizon - 1e-3) {
+      if (!oncoming) {
+        if (++clear_nominal_streak_ >= 20) committed_side_ = 0;
+        return out;
+      }
+      if (increases_track_lateral_separation(x, y, yaw, v_nom, w_nom, *oncoming)) {
+        out.active = out.dynamic_triggered = out.certified_dynamic_escape = true;
+        return out;
+      }
     }
     clear_nominal_streak_ = 0;
 
     const double kappa_nom = std::clamp(w_nom / std::max(0.03, v_nom), -cfg.max_curvature, cfg.max_curvature);
+    const double goal_weight = needs_sidestep ? 0.35 * cfg.goal_weight : cfg.goal_weight;
     static constexpr double kOffsets1[9] = {
         0.0, +0.28, -0.28, +0.62, -0.62, +1.05, -1.05, +1.65, -1.65,
     };
@@ -618,35 +716,145 @@ class FourWsLatticePlanner {
       speed_tiers[0] = std::max(min_v, std::min(v_nom, 0.14));
       speed_tiers[1] = v_nom;
       num_tiers = 2;
-    } else if ((nom_hit_dyn || nom_hit_fast) && v_nom > min_v + 0.04) {
+    } else if (!needs_sidestep && (nom_hit_dyn || nom_hit_fast) && v_nom > min_v + 0.04) {
       speed_tiers[1] = std::max(min_v, 0.52 * v_nom);
       num_tiers = 2;
     }
+
+    double side_clearance_bias = 0.0;
+    if (needs_sidestep && committed_side_ == 0) {
+      const double speed = std::hypot(oncoming->vx, oncoming->vy);
+      const double nx = -oncoming->vy / speed;
+      const double ny = oncoming->vx / speed;
+      const double offset = std::min(desired_lat_clear, 1.0);
+      const double positive_clear = scene.min_signed_clearance(x + offset * nx, y + offset * ny, yaw, 2.0);
+      const double negative_clear = scene.min_signed_clearance(x - offset * nx, y - offset * ny, yaw, 2.0);
+      // Only bias by corridor wall width when at least one side is actually tight;
+      // otherwise prefer moving away from the oncoming obstacle's centerline instead
+      // of crossing across its bow.
+      if (std::min(positive_clear, negative_clear) < 1.2) {
+        side_clearance_bias = std::clamp(positive_clear - negative_clear, -1.0, 1.0);
+      }
+      // Project robot offset from obstacle onto the track's lateral normal (nx, ny)
+      // AND check direct body-frame lateral bearing to avoid crossing an offset AGV/ped.
+      const double obs_by = -std::sin(yaw) * (oncoming->x - x) + std::cos(yaw) * (oncoming->y - y);
+      const double heading_cross = nx * (-std::sin(yaw)) + ny * std::cos(yaw);
+      if (std::abs(obs_by) >= 0.03 && std::abs(heading_cross) > 0.3) {
+        // Obstacle is at obs_by in robot frame -> away direction in robot frame is -sign(obs_by).
+        const double away_side = (obs_by > 0.0 ? -1.0 : 1.0) * (heading_cross > 0.0 ? 1.0 : -1.0);
+        const double away_clear = (away_side > 0.0) ? positive_clear : negative_clear;
+        if (away_clear >= 0.85) {
+          side_clearance_bias += 1.8 * away_side;
+        }
+      }
+    }
+
+    const auto oncoming_score = [&](double mx, double my, double ex, double ey,
+                                    double first_heading, double vc) {
+      if (!oncoming) return 0.0;
+      const double mid_lat = track_lateral_offset(mx, my, *oncoming);
+      const double end_lat = track_lateral_offset(ex, ey, *oncoming);
+      const double lateral_travel = mid_lat - cur_lat;
+      // Do NOT let std::copysign(1.0, +0.0) treat a straight head-on arc (lateral_travel ~ 0)
+      // as escaping onto the positive side!
+      const double side = std::abs(lateral_travel) >= 0.04 ? (lateral_travel > 0.0 ? 1.0 : -1.0) : 0.0;
+      // Score movement in the chosen direction even if the measured track line shifts,
+      // and penalize stalling head-on (lateral_travel ~ 0) once a sidestep side is committed.
+      const double side_penalty =
+          needs_sidestep && committed_side_ != 0 && committed_side_ * lateral_travel <= 0.03 ? 5.5 : 0.0;
+      // Reward pointing into the escape early enough for the steering-rate
+      // limiter to take effect before the two footprints draw close.
+      const double lat_heading =
+          (oncoming->vx * std::sin(first_heading) - oncoming->vy * std::cos(first_heading)) /
+          std::hypot(oncoming->vx, oncoming->vy);
+      const double escape_heading =
+          (needs_sidestep ? (side != 0.0 ? side : static_cast<double>(committed_side_))
+                          : std::copysign(1.0, mid_lat)) *
+          lat_heading;
+      const double steady_v = std::max(vc, std::min(0.35, wmax / std::max(0.50, std::abs(first_heading - yaw) / 0.48)));
+      const double lat_escape_vel = std::max(0.0, escape_heading) * steady_v;
+      return side_penalty - 4.5 * std::min(desired_lat_clear, std::abs(end_lat))
+             - 2.0 * std::min(desired_lat_clear, std::abs(mid_lat))
+             - 14.0 * lat_escape_vel - side_clearance_bias * side + 8.0 * (v_nom - vc);
+    };
 
     double best_score = 1e18;
     double best_v = v_nom, best_w = w_nom, best_clear = nom_clear;
     double best_k1 = kappa_nom, best_k2 = kappa_nom, best_dk = 0.0;
     bool found = false;
+    int best_side = 0;
+
+    // Fallback escape candidate when an oncoming obstacle is already close enough
+    // that predicted dynamic clearance dips below min_safe_m: never hand control
+    // back to straight Pure-Pursuit (which steers back into the lane) while static
+    // & fast-cloud space ahead is still open!
+    double fb_score = 1e18;
+    double fb_v = v_nom, fb_w = w_nom, fb_clear = 0.0;
+    double fb_k1 = kappa_nom;
+    int fb_side = 0;
+    bool fb_found = false;
+
+    // Three-phase oncoming sidestep curvature limit:
+    // - Phase 1 (< 33 deg sideways): allow full curvature (cfg.max_curvature) so w
+    //   ramps to wmax immediately even at low starting speed (0.12..0.20 m/s).
+    // - Phase 2 (33..70 deg sideways): cap |k1| <= 0.95 m^-1 so FourWsSmoothFilter
+    //   lets v accelerate to 0.36..0.40 m/s while achieving full lateral clearance.
+    // - Phase 3 (>= 70 deg sideways): cap |k1| <= 0.28 m^-1 so the robot does not
+    //   over-rotate past 80 deg (preventing rear-corner swing-back).
+    double k1_limit = cfg.max_curvature;
+    if (needs_sidestep && !start_in_close) {
+      const double spd = std::hypot(oncoming->vx, oncoming->vy);
+      const double cur_lat_sin =
+          std::abs(oncoming->vx * std::sin(yaw) - oncoming->vy * std::cos(yaw)) /
+          std::max(1e-6, spd);
+      if (cur_lat_sin >= 0.94) {
+        k1_limit = std::min(cfg.max_curvature, 0.28);
+      } else if (cur_lat_sin >= 0.55) {
+        k1_limit = std::min(cfg.max_curvature, 0.95);
+      }
+    }
 
     for (int tier = 0; tier < num_tiers; ++tier) {
+      if (tier > 0 && needs_sidestep && !start_in_close &&
+          found && best_clear >= std::min(horizon, 0.85) &&
+          increases_track_lateral_separation(x, y, yaw, best_v, best_w, *oncoming)) break;
       const double tier_v = speed_tiers[tier];
       for (double dk1 : kOffsets1) {
-        const double k1 = std::clamp(kappa_nom + dk1, -cfg.max_curvature, cfg.max_curvature);
+        const double k1 = std::clamp((needs_sidestep ? 0.0 : kappa_nom) + dk1,
+                                     -k1_limit, k1_limit);
         double vc = tier_v;
-        if (std::abs(vc * k1) > wmax) {
+        if (!oncoming && std::abs(vc * k1) > wmax) {
           vc = std::max(min_v, wmax / std::max(1e-6, std::abs(k1)));
         }
         vc = std::min(vc, tier_v);
         const double wc = std::clamp(vc * k1, -wmax, wmax);
         const double eff_k1 = wc / std::max(0.03, vc);
-        const double dt_step = eff_ds / std::max(0.05, vc);
+        // During an oncoming sidestep, the robot accelerates at safe_decel up to
+        // cruise speed (limited by wmax / |eff_k1|) rather than crawling at vc
+        // forever; use real kinematic time-stepping so low starting speed never
+        // falsely disqualifies every escape arc.
+        const double v_ramp_cap = needs_sidestep
+            ? std::max(vc, std::min(0.40, wmax / std::max(0.25, std::abs(eff_k1))))
+            : vc;
+        auto advance_step_time = [&](double& t_acc, double& v_sim) {
+          if (needs_sidestep && v_sim < v_ramp_cap) {
+            const double v_next = std::min(v_ramp_cap, std::sqrt(v_sim * v_sim + 2.0 * safe_decel * eff_ds));
+            t_acc += eff_ds / std::max(0.05, 0.5 * (v_sim + v_next));
+            v_sim = v_next;
+          } else {
+            t_acc += eff_ds / std::max(0.05, v_sim);
+          }
+        };
 
         // Roll out Stage 1 (0..l1) with time-indexed dynamic obstacle prediction
         // + directional monotonic close-escape verification when start_in_close.
         double px = x, py = y, pyaw = yaw;
         double s1_clear = 0.0;
+        double s1_static_fast_clear = 0.0;
         double s1_min_dyn_sep = 1e9;
         bool s1_full = true;
+        double t_acc = 0.0;
+        double v_sim = vc;
         bool escaping_slow = !start_slow_clear;
         bool escaping_fast = !start_fast_clear;
         double prev_slow_c = start_slow_c0;
@@ -658,7 +866,8 @@ class FourWsLatticePlanner {
           px += eff_ds * std::cos(pyaw + 0.5 * dth);
           py += eff_ds * std::sin(pyaw + 0.5 * dth);
           pyaw = wrap_angle(pyaw + dth);
-          const double t_step = i * dt_step;
+          advance_step_time(t_acc, v_sim);
+          const double t_step = t_acc;
           if (escaping_slow || escaping_fast) {
             if (i * eff_ds > 0.32) { s1_full = false; s1_clear = 0.0; break; }
             const bool cur_slow_ok = scene.clear(px, py, pyaw, 0.0);
@@ -681,18 +890,41 @@ class FourWsLatticePlanner {
             }
             if (has_dyn) {
               double sep = 1e9;
-              if (!dynamic_tracks_clear_at(scene, px, py, pyaw, t_step, *dynamic_tracks, &sep)) {
+              if (!dynamic_tracks_clear_at(scene, px, py, pyaw, t_step, *dynamic_tracks, &sep, prediction_horizon_s)) {
                 s1_full = false;
                 break;
               }
               s1_min_dyn_sep = std::min(s1_min_dyn_sep, sep);
             }
             s1_clear = i * eff_ds;
+            s1_static_fast_clear = i * eff_ds;
             continue;
           }
-          if (!pose_clear(px, py, pyaw, t_step, nullptr, nullptr, &s1_min_dyn_sep)) {
+          if (!scene.clear(px, py, pyaw, 0.0) || (has_fast && !fast_scene->clear(px, py, pyaw, 0.0))) {
             s1_full = false;
             break;
+          }
+          s1_static_fast_clear = i * eff_ds;
+          if (has_dyn) {
+            double sep = 1e9;
+            if (!dynamic_tracks_clear_at(scene, px, py, pyaw, t_step, *dynamic_tracks, &sep, prediction_horizon_s)) {
+              s1_full = false;
+              // Continue verifying static+fast clearance for oncoming fallback scoring only.
+              if (needs_sidestep && !start_in_close && tier == 0) {
+                double fx = px, fy = py, fyaw = pyaw;
+                for (int j = i + 1; j <= n1; ++j) {
+                  fx += eff_ds * std::cos(fyaw + 0.5 * dth);
+                  fy += eff_ds * std::sin(fyaw + 0.5 * dth);
+                  fyaw = wrap_angle(fyaw + dth);
+                  if (!scene.clear(fx, fy, fyaw, 0.0) || (has_fast && !fast_scene->clear(fx, fy, fyaw, 0.0))) {
+                    break;
+                  }
+                  s1_static_fast_clear = j * eff_ds;
+                }
+              }
+              break;
+            }
+            s1_min_dyn_sep = std::min(s1_min_dyn_sep, sep);
           }
           s1_clear = i * eff_ds;
         }
@@ -702,17 +934,34 @@ class FourWsLatticePlanner {
         const double min_safe_m = (nom_hit_dyn || nom_hit_fast) ? std::max(0.35, stop_dist + 0.12)
                                                                 : std::max(0.55, stop_dist + 0.22);
         if (!s1_full) {
+          if (needs_sidestep && !start_in_close && tier == 0 && s1_static_fast_clear >= 0.48 &&
+              increases_track_lateral_separation(x, y, yaw, vc, wc, *oncoming)) {
+            const double ex = x + 0.60 * std::cos(yaw + 0.30 * eff_k1);
+            const double ey = y + 0.60 * std::sin(yaw + 0.30 * eff_k1);
+            const double cand_fb_score =
+                -2.5 * s1_clear - 1.5 * s1_static_fast_clear
+                + oncoming_score(ex, ey, ex, ey, yaw + eff_k1 * 0.48, vc);
+            if (cand_fb_score < fb_score) {
+              fb_score = cand_fb_score;
+              fb_v = vc;
+              fb_w = wc;
+              fb_clear = s1_static_fast_clear;
+              fb_k1 = eff_k1;
+              fb_side = track_lateral_offset(ex, ey, *oncoming) > cur_lat ? 1 : -1;
+              fb_found = true;
+            }
+          }
           if (s1_clear < min_safe_m) continue;
-          if (!nom_hit_dyn && s1_clear <= nom_clear + 0.15) continue;
-          if (nom_hit_dyn && s1_clear + 1e-3 < nom_clear) continue;
+          if (!needs_sidestep && !nom_hit_dyn && s1_clear <= nom_clear + 0.15) continue;
+          if (!needs_sidestep && nom_hit_dyn && s1_clear + 1e-3 < nom_clear) continue;
           const double dist_goal = std::hypot(px - goal_x, py - goal_y);
           const double eff_dk = eff_k1 - kappa_nom;
           double side_pen = 0.0;
-          if (committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
+          if (!oncoming && committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
             if (((eff_dk > 0.0) ? 1 : -1) != committed_side_) side_pen = cfg.side_hysteresis;
           }
           double ray_lat_sep = 0.0;
-          if (nom_hit_dyn) {
+          if (nom_hit_dyn && !oncoming) {
             double min_ray = 1e9;
             for (const auto& tr : *dynamic_tracks) {
               const double spd = std::hypot(tr.vx, tr.vy);
@@ -727,14 +976,17 @@ class FourWsLatticePlanner {
           const double dyn_pen =
               has_dyn ? (0.65 * std::max(0.0, 0.45 - s1_min_dyn_sep) - 2.20 * std::min(1.0, ray_lat_sep)) : 0.0;
           const double score =
-              cfg.goal_weight * dist_goal
+              goal_weight * dist_goal
               - cfg.clear_bonus * (s1_clear / horizon)
               + cfg.smooth_weight * std::abs(eff_dk)
               + side_pen + dyn_pen
+              + oncoming_score(px, py, px, py, yaw + eff_k1 * std::min(0.48, s1_clear), vc)
+              + (oncoming ? 5.0 : 0.0)
               + cfg.speed_weight * std::max(0.0, v_nom - vc);
           if (score < best_score) {
             best_score = score; best_v = vc; best_w = wc;
             best_clear = s1_clear; best_k1 = eff_k1; best_k2 = eff_k1; best_dk = eff_dk;
+            if (oncoming) best_side = track_lateral_offset(px, py, *oncoming) > cur_lat ? 1 : -1;
             found = true;
           }
           continue;
@@ -753,13 +1005,16 @@ class FourWsLatticePlanner {
             2.0 * std::sin(aim_err) / std::max(0.35, rem_d),
             -cfg.max_curvature, cfg.max_curvature);
 
-        std::array<double, 4> k2_cands{k2_aim, kStage2[0], kStage2[1], kStage2[2]};
+        std::array<double, 5> k2_cands{k2_aim, kStage2[0], kStage2[1], kStage2[2], eff_k1};
         for (double k2_raw : k2_cands) {
           const double k2 = std::clamp(k2_raw, -cfg.max_curvature, cfg.max_curvature);
           if (std::abs(k2 - eff_k1) > cfg.max_delta_kappa) continue;
           double qx = mx, qy = my, qyaw = myaw;
           double total_clear = s1_clear;
           double min_dyn_sep = s1_min_dyn_sep;
+          double end_x = mx, end_y = my;
+          double t_s2 = t_acc;
+          double v_s2 = v_sim;
           for (int i = 1; i <= n2; ++i) {
             const double alpha = std::min(1.0, static_cast<double>(i) / static_cast<double>(n_blend));
             const double k_cur = (1.0 - alpha) * eff_k1 + alpha * k2;
@@ -767,43 +1022,69 @@ class FourWsLatticePlanner {
             qx += eff_ds * std::cos(qyaw + 0.5 * dth);
             qy += eff_ds * std::sin(qyaw + 0.5 * dth);
             qyaw = wrap_angle(qyaw + dth);
-            if (!pose_clear(qx, qy, qyaw, (n1 + i) * dt_step, nullptr, nullptr, &min_dyn_sep)) break;
+            advance_step_time(t_s2, v_s2);
+            if (!pose_clear(qx, qy, qyaw, t_s2, nullptr, nullptr, &min_dyn_sep)) break;
             total_clear = s1_clear + i * eff_ds;
+            end_x = qx;
+            end_y = qy;
           }
           if (total_clear < min_safe_m) continue;
-          if (total_clear <= nom_clear + 0.15 && total_clear < horizon - 1e-3) continue;
+          if (!needs_sidestep && total_clear <= nom_clear + 0.15 && total_clear < horizon - 1e-3) continue;
 
           const double dist_goal = std::hypot(qx - goal_x, qy - goal_y);
           const double end_aim = std::abs(wrap_angle(std::atan2(goal_y - qy, goal_x - qx) - qyaw));
           const double eff_dk = eff_k1 - kappa_nom;
           double side_pen = 0.0;
-          if (committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
+          if (!oncoming && committed_side_ != 0 && std::abs(eff_dk) > 0.08) {
             if (((eff_dk > 0.0) ? 1 : -1) != committed_side_) side_pen = cfg.side_hysteresis;
           }
           const double dyn_pen = has_dyn ? 0.65 * std::max(0.0, 0.45 - min_dyn_sep) : 0.0;
           const double score =
-              cfg.goal_weight * dist_goal
+              goal_weight * dist_goal
               + cfg.heading_weight * (dist_goal > 0.25 ? end_aim : 0.0)
               - cfg.clear_bonus * (total_clear / horizon)
               + cfg.smooth_weight * (std::abs(eff_dk) + 0.30 * std::abs(k2 - eff_k1))
               + cfg.cross_track_weight * s1_cross_track
               + side_pen + dyn_pen
+              + oncoming_score(mx, my, end_x, end_y, yaw + eff_k1 * std::min(0.48, s1_clear), vc)
+              + (oncoming && total_clear < std::min(horizon, 1.20) ? 5.0 : 0.0)
               + cfg.speed_weight * std::max(0.0, v_nom - vc);
           if (score < best_score) {
             best_score = score; best_v = vc; best_w = wc;
             best_clear = total_clear; best_k1 = eff_k1; best_k2 = k2; best_dk = eff_dk;
+            if (oncoming) best_side = track_lateral_offset(mx, my, *oncoming) > cur_lat ? 1 : -1;
             found = true;
           }
         }
       }
     }
 
-    if (found && (std::abs(best_w - w_nom) > 1e-3 || std::abs(best_v - v_nom) > 1e-3)) {
-      if (std::abs(best_dk) > 0.08) committed_side_ = (best_dk > 0.0) ? 1 : -1;
+    if (!found && fb_found) {
+      found = true;
+      best_v = fb_v;
+      best_w = fb_w;
+      best_clear = fb_clear;
+      best_k1 = fb_k1;
+      best_k2 = fb_k1;
+      best_dk = fb_k1 - kappa_nom;
+      best_side = fb_side;
+    }
+
+    if (found && (needs_sidestep || std::abs(best_w - w_nom) > 1e-3 ||
+                  std::abs(best_v - v_nom) > 1e-3)) {
+      if (oncoming) {
+        if (committed_side_ == 0 && best_side != 0 &&
+            (std::abs(best_k1) >= 0.45 || std::abs(cur_lat) >= 0.25)) {
+          committed_side_ = best_side;
+        }
+      } else if (std::abs(best_dk) > 0.08) {
+        committed_side_ = (best_dk > 0.0) ? 1 : -1;
+      }
       out.v = best_v;
       out.w = best_w;
       out.active = true;
-      out.dynamic_triggered = nom_hit_dyn;
+      out.dynamic_triggered = nom_hit_dyn || oncoming;
+      out.certified_dynamic_escape = out.dynamic_triggered && best_clear >= std::min(horizon, 0.72);
       out.fast_triggered = nom_hit_fast;
       out.speed_yielded = (best_v < v_nom - 0.02);
       out.selected_clear_m = best_clear;

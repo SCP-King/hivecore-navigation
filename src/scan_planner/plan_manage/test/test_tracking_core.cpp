@@ -30,6 +30,12 @@ int main(){
   std::vector<std::array<double,2>> hull={{{-.4,-.15}},{{.4,-.15}},{{.4,.15}},{{-.4,.15}}};
   assert(hits(0,.209,hull,.06));assert(!hits(0,.211,hull,.06));
   assert(!hits(.45,.20,hull,.06)); // no double inflation or square corner expansion
+  // Clamped B-spline heading North (+y, pi/2) with repeated start/end control points
+  // (zero endpoint derivative): endpoint yaw MUST inherit pi/2, NEVER atan2(0,0)==0.0!
+  Curve north;north.degree=3;north.knots={0,0,0,0,1,2,2,2,2};
+  north.control={{{0,0,0}},{{0,0,0}},{{0,1,0}},{{0,2,0}},{{0,2,0}}};north.build();
+  assert(std::abs(wrap(north.samples.front().yaw-M_PI/2.0))<1e-3);
+  assert(std::abs(wrap(north.samples.back().yaw-M_PI/2.0))<1e-3);
   curve.control[0][0]=std::numeric_limits<double>::quiet_NaN();rejected=false;
   try{curve.build();}catch(...){rejected=true;}assert(rejected);
 }

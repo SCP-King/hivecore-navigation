@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -197,8 +198,9 @@ class SceneSnapshot {
 
   // Allocation-light O(local_cells) query returning at most 1 closest obstacle
   // per 30-deg angular sector within influence_dist_m of the robot hull.
-  std::vector<NearbyObstacle> nearest_obstacles(double x, double y, double yaw,
-                                                double influence_dist_m) const {
+  std::vector<NearbyObstacle> nearest_obstacles(
+      double x, double y, double yaw, double influence_dist_m,
+      const std::function<bool(const NearbyObstacle&)>& exclude = {}) const {
     std::vector<NearbyObstacle> out;
     if (!valid_ || hull_.size() < 3 || grid_w_ <= 0 || grid_h_ <= 0) return out;
     constexpr int kSectors = 12;
@@ -279,6 +281,7 @@ class SceneSnapshot {
               obs.ny = inside_ny;
             }
           }
+          if (exclude && exclude(obs)) continue;
           double ang = std::atan2(by, bx);
           if (ang < 0.0) ang += 2.0 * M_PI;
           const int sec = std::clamp(static_cast<int>(ang / (2.0 * M_PI / kSectors)), 0, kSectors - 1);

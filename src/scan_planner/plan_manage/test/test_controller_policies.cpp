@@ -396,6 +396,98 @@ void test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake() {
   std::cout << "PASS DynamicPrediction 4.5C: proactive oncoming yield, receding no-brake, rel-vel CBF\n";
 }
 
+void test_oncoming_dynamic_threat_suppresses_midroute_pivot() {
+  const std::vector<navigation::DynamicObstacleTrack> tracks{{3.6, 0.2, -0.55, 0.0, 0.25}};
+  const bool threat = navigation::has_oncoming_dynamic_threat(0., 0., 0., tracks);
+  assert(threat);
+  assert(!navigation::has_oncoming_dynamic_threat(0., 0., 0., {{3.6, 1.3, -0.55, 0., .25}}));
+  assert(!navigation::has_oncoming_dynamic_threat(0., 0., 0., {{3.6, 0., 0.55, 0., .25}}));
+  assert(!navigation::has_oncoming_dynamic_threat(0., 0., 0., {{4.9, 0., -0.55, 0., .25}}));
+
+  const double sidestep_yaw = std::acos(-1.0) / 3.0;
+  const std::vector<navigation::DynamicObstacleTrack> approaching{{.75, -.90, -.45, .32, .25}};
+  const auto& track = approaching.front();
+  assert(track.x * std::cos(sidestep_yaw) + track.y * std::sin(sidestep_yaw) < 0.0);
+  assert(navigation::has_oncoming_dynamic_threat(0., 0., 0., approaching));
+  assert(navigation::has_oncoming_dynamic_threat(0., 0., sidestep_yaw, approaching));
+  assert(!navigation::has_oncoming_dynamic_threat(
+      0., 0., sidestep_yaw, {{-.75, .90, -.45, .32, .25}}));
+
+  navigation::PivotHysteresisPolicy pivot;
+  for (const bool already_pivoting : {false, true}) {
+    assert(pivot.should_pivot(already_pivoting, true, false, false, false, false,
+                              true, 1., 1.3, .1, .1, .05));
+    assert(!pivot.should_pivot(already_pivoting, true, false, false, false, false,
+                               true, 1., 1.3, .1, .1, .05, threat));
+  }
+  assert(pivot.should_pivot(true, true, true, false, true, false,
+                            true, 1., 1.3, .1, .1, .05, threat));
+  assert(pivot.should_pivot(false, true, false, true, false, true,
+                            true, 1., 1.3, .1, .1, .05, threat));
+}
+
+void test_lattice_oncoming_sidestep_preserves_escape_speed() {
+  navigation::SceneSnapshot scene;
+  scene.build(make_box_hull(.40, .24), {-5., -5., 8., 5.}, {0., 0.}, 6., .03, {});
+  for (const auto& track : {navigation::DynamicObstacleTrack{3.8, .12, -.55, 0., .25},
+                            navigation::DynamicObstacleTrack{4.2, .12, -.45, 0., .28}}) {
+    navigation::FourWsLatticePlanner lattice;
+    const std::vector<navigation::DynamicObstacleTrack> tracks{track};
+    const auto escape = lattice.select_command(scene, 0., 0., 0., .36, 0., 2.6, 0.,
+                                                .10, .34, .25, &tracks);
+    assert(escape.active && escape.dynamic_triggered && escape.certified_dynamic_escape);
+    assert(escape.v >= .34 && escape.w < -.05);
+    assert(escape.selected_clear_m >= 2.6);
+    assert(navigation::dynamic_tracks_clear_at(scene, 0., 0., 0., 5., tracks));
+    assert(!navigation::dynamic_tracks_clear_at(scene, 1.4, 0., 0., 5., tracks, nullptr, 6.));
+    auto perturbed_tracks = tracks;
+    perturbed_tracks.front().y = -.02;
+    const auto continued = lattice.select_command(scene, .2, -.12, -.24, .36, 0., 2.6, 0.,
+                                                   .10, .34, .25, &perturbed_tracks);
+    assert(continued.active && continued.certified_dynamic_escape);
+    assert(continued.v >= .34 && continued.w <= 0.);
+  }
+
+  const std::vector<navigation::DynamicObstacleTrack> tracks{{3.8, .80, -.55, 0., .25}};
+  navigation::FourWsLatticePlanner lattice;
+  const auto escape = lattice.select_command(scene, 0., 0., -.05, .36, -.015, 2.6, 0.,
+                                              .10, .34, .25, &tracks);
+  assert(escape.nominal_clear_m >= 2.6);
+  assert(escape.certified_dynamic_escape && escape.v >= .34 && escape.w < -.08);
+}
+
+void test_cbf_does_not_choke_certified_lateral_escape() {
+  navigation::SceneSnapshot scene;
+  navigation::SceneSnapshot fast_scene;
+  const auto hull = make_box_hull(.40, .24);
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {});
+  navigation::PlanarCbfFilter cbf;
+  std::vector<navigation::DynamicObstacleTrack> tracks{{1.30, .12, -1., 0., .25}};
+  const auto run_filter = [&](double yaw, double w, bool certified,
+                              const navigation::SceneSnapshot* fast = nullptr) {
+    return cbf.filter(scene, 0., 0., yaw, .32, w, .34, &tracks, fast, certified);
+  };
+  assert(run_filter(-.50, -.15, false).v < .25);
+  assert(run_filter(-.50, -.15, true).v == .32);
+  assert(run_filter(.50, .15, true).v < .25);
+
+  tracks.front().x = .90;
+  assert(run_filter(-.50, -.15, true).v < .25);
+  tracks.front().x = 1.30;
+  fast_scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.40, -.24}});
+  assert(run_filter(-.50, -.15, true, &fast_scene).active);
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.40, -.24}});
+  assert(run_filter(-.50, -.15, true).active);
+
+  tracks.front().radius = .32;
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.625, 0.}});
+  fast_scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.625, 0.}});
+  assert(!run_filter(0., -.20, true, &fast_scene).active);
+  assert(run_filter(0., -.20, false, &fast_scene).active);
+  fast_scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.61, 0.}});
+  assert(run_filter(0., -.20, true, &fast_scene).active);
+}
+
 void test_fast_stream_cloud_and_crossing_speed_yield_46() {
   navigation::SceneSnapshot slow_scene;
   navigation::SceneSnapshot fast_scene;
@@ -629,6 +721,9 @@ int main() {
   test_planar_cbf_filter_deflects_smoothly_and_never_accelerates();
   test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller();
   test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake();
+  test_oncoming_dynamic_threat_suppresses_midroute_pivot();
+  test_lattice_oncoming_sidestep_preserves_escape_speed();
+  test_cbf_does_not_choke_certified_lateral_escape();
   test_fast_stream_cloud_and_crossing_speed_yield_46();
   test_close_proximity_monotonic_escape_and_standstill_seed_462();
   test_observed_free_realtime_budget_464();

@@ -34,14 +34,27 @@ class Curve {
     for(auto p:control)for(auto v:p)if(!std::isfinite(v))throw std::invalid_argument("invalid control point");
     begin=knots[degree];end=knots[n];if(end<=begin)throw std::invalid_argument("empty spline");
     samples.clear();length=0.;
+    std::vector<bool> valid_yaw;
+    valid_yaw.reserve(501);
     for(int i=0;i<=500;i++){
       double u=begin+(end-begin)*i/500.;auto p=evaluate(u);
       auto a=evaluate(std::max(begin,u-1e-4)),b=evaluate(std::min(end,u+1e-4));
-      double yaw=std::atan2(b[1]-a[1],b[0]-a[0]);
+      const double dx=b[0]-a[0],dy=b[1]-a[1];
+      const bool ok=std::hypot(dx,dy)>1e-6;
+      double yaw=ok?std::atan2(dy,dx):0.;
       if(!samples.empty())length+=std::hypot(p[0]-samples.back().x,p[1]-samples.back().y);
       samples.push_back({p[0],p[1],p[2],yaw,length,u-begin});
+      valid_yaw.push_back(ok);
     }
     if(length<1e-6)throw std::invalid_argument("zero spline length");
+    // Propagate valid tangents across degenerate zero-velocity clamped endpoints
+    // (where b == a would otherwise produce atan2(0,0) == 0.0 rad due East!).
+    for(size_t i=1;i<samples.size();i++){
+      if(!valid_yaw[i]&&valid_yaw[i-1]){samples[i].yaw=samples[i-1].yaw;valid_yaw[i]=true;}
+    }
+    for(size_t i=samples.size()-1;i>0;i--){
+      if(!valid_yaw[i-1]&&valid_yaw[i]){samples[i-1].yaw=samples[i].yaw;valid_yaw[i-1]=true;}
+    }
   }
   Sample at(double s) const {
     s=std::clamp(s,0.,length);
