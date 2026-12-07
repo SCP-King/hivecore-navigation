@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, NamedTuple, Optional
 
 import numpy as np
 from PIL import Image
@@ -23,28 +23,56 @@ class DynamicObstacle:
     appear_s: float = 0.0
     disappear_s: float = float("inf")
     name: str = ""
+    length_m: Optional[float] = None
+    width_m: Optional[float] = None
+    trigger_robot_y_min: Optional[float] = None
+    max_travel_s: Optional[float] = None
+    triggered_at_s: Optional[float] = field(default=None, init=False)
+
+    @property
+    def activation_s(self):
+        if self.trigger_robot_y_min is None:
+            return self.appear_s
+        return self.triggered_at_s
 
     def active(self, elapsed_s: float) -> bool:
-        return self.appear_s <= elapsed_s < self.disappear_s
+        activation = self.activation_s
+        return (activation is not None and activation <= elapsed_s < self.disappear_s
+                and (self.max_travel_s is None or elapsed_s - activation < self.max_travel_s))
 
     def pose_at(self, elapsed_s: float):
-        dt = max(0.0, elapsed_s - self.appear_s)
+        activation = self.activation_s
+        dt = max(0.0, elapsed_s - activation) if activation is not None else 0.0
+        if self.max_travel_s is not None:
+            dt = min(dt, self.max_travel_s)
         return self.x + self.vx * dt, self.y + self.vy * dt, self.yaw
 
     @property
     def dimensions(self):
-        if self.kind == "pedestrian":
-            return 0.50, 0.50
-        if self.kind == "agv":
-            return 1.16, 0.57
-        if self.kind == "temp_pallet":
-            return 1.20, 0.80
-        raise ValueError("unsupported dynamic obstacle kind: " + self.kind)
+        length, width = {"pedestrian": (0.50, 0.50), "agv": (1.16, 0.57),
+                         "temp_pallet": (1.20, 0.80)}[self.kind]
+        return (length if self.length_m is None else self.length_m,
+                width if self.width_m is None else self.width_m)
+
+    @property
+    def circular(self):
+        length, width = self.dimensions
+        return self.kind == "pedestrian" and length == width
 
     @classmethod
     def from_dict(cls, value):
-        allowed = {f.name for f in cls.__dataclass_fields__.values()}
+        allowed = {f.name for f in cls.__dataclass_fields__.values() if f.init}
         return cls(**{k: v for k, v in value.items() if k in allowed})
+
+
+class RobotState(NamedTuple):
+    collision_static: bool
+    collision_dynamic: bool
+    out_of_boundary: bool
+    min_clearance_m: float
+    min_dynamic_dist_m: float
+    dynamic_clearance_m: float
+    triggered_obstacle_nearby: bool
 
 
 class MapWorld:
@@ -76,6 +104,17 @@ class MapWorld:
         self.clearance = distance_transform_edt(self.free) * self.resolution
         self.footprint = self._load_footprint(footprint_path)
         self.obstacles = list(obstacles or [])
+
+    def update_triggers(self, robot_x, robot_y, elapsed_s):
+        """Latch each robot-relative trigger once and report new activations."""
+        activated = False
+        for obstacle in self.obstacles:
+            threshold = obstacle.trigger_robot_y_min
+            if (threshold is not None and obstacle.triggered_at_s is None
+                    and robot_y >= threshold and obstacle.appear_s <= elapsed_s < obstacle.disappear_s):
+                obstacle.triggered_at_s = elapsed_s
+                activated = True
+        return activated
 
     def _load_footprint(self, path):
         if not path:
@@ -135,16 +174,65 @@ class MapWorld:
         q = np.column_stack((xx.ravel(), yy.ravel()))
         return np.vstack((q[self._points_in_polygon(q, polygon)], polygon))
 
-    def _dynamic_contains(self, points, obstacle, elapsed_s, padding=0.0):
+    @staticmethod
+    def _obstacle_local(points, obstacle, elapsed_s):
         x, y, yaw = obstacle.pose_at(elapsed_s)
         p = np.asarray(points) - np.array([x, y])
         c, s = math.cos(yaw), math.sin(yaw)
-        local = p @ np.array([[c, -s], [s, c]])
-        if obstacle.kind == "pedestrian":
-            return np.sum(local * local, axis=1) <= (0.25 + padding) ** 2
+        return p @ np.array([[c, -s], [s, c]])
+
+    def _dynamic_contains(self, points, obstacle, elapsed_s):
+        x, y, yaw = obstacle.pose_at(elapsed_s)
+        dx, dy = points[..., 0] - x, points[..., 1] - y
         length, width = obstacle.dimensions
-        return ((np.abs(local[:, 0]) <= length / 2 + padding) &
-                (np.abs(local[:, 1]) <= width / 2 + padding))
+        if obstacle.circular:
+            return dx * dx + dy * dy <= (width / 2) ** 2
+        c, s = math.cos(yaw), math.sin(yaw)
+        return (np.abs(c * dx + s * dy) <= length / 2) & (np.abs(c * dy - s * dx) <= width / 2)
+
+    @staticmethod
+    def _point_polygon_edge_distance(points, polygon):
+        edges = np.roll(polygon, -1, axis=0) - polygon
+        delta = points[:, None, :] - polygon
+        lengths_squared = np.sum(edges * edges, axis=1)
+        fraction = np.divide(np.sum(delta * edges, axis=2), lengths_squared,
+                             out=np.zeros(delta.shape[:2]), where=lengths_squared > 0)
+        return float(np.min(np.linalg.norm(
+            delta - np.clip(fraction, 0, 1)[..., None] * edges, axis=2)))
+
+    def _dynamic_surface_distances(self, centre, polygon, obstacle, elapsed_s):
+        """Return robot-centre and footprint distances to the obstacle surface."""
+        local = self._obstacle_local(np.vstack((centre, polygon)), obstacle, elapsed_s)
+        centre, polygon = local[0], local[1:]
+        length, width = obstacle.dimensions
+        if obstacle.circular:
+            origin = np.zeros((1, 2))
+            distance = (0.0 if self._points_in_polygon(origin, polygon)[0]
+                        else self._point_polygon_edge_distance(origin, polygon))
+            return max(0.0, np.linalg.norm(centre) - width / 2), max(0.0, distance - width / 2)
+
+        half = np.array([length, width]) / 2
+        centre_distance = float(np.linalg.norm(np.maximum(np.abs(centre) - half, 0.0)))
+        corners = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * half
+        vertex_distances = np.linalg.norm(np.maximum(np.abs(polygon) - half, 0.0), axis=1)
+        if np.any(vertex_distances == 0.0) or np.any(self._points_in_polygon(corners, polygon)):
+            return centre_distance, 0.0
+        # Detect crossing edges even when neither polygon contains a vertex of the other.
+        ends = np.roll(polygon, -1, axis=0)
+        for axis in (0, 1):
+            other = 1 - axis
+            for side in (-half[axis], half[axis]):
+                crossing = ((polygon[:, axis] <= side) & (ends[:, axis] >= side) |
+                            (polygon[:, axis] >= side) & (ends[:, axis] <= side))
+                start, end = polygon[crossing], ends[crossing]
+                span = end[:, axis] - start[:, axis]
+                fraction = np.divide(side - start[:, axis], span,
+                                     out=np.zeros_like(span), where=span != 0)
+                if np.any(np.abs(start[:, other] + fraction * (end[:, other] - start[:, other]))
+                          <= half[other]):
+                    return centre_distance, 0.0
+        return centre_distance, min(float(np.min(vertex_distances)),
+                                    self._point_polygon_edge_distance(corners, polygon))
 
     def check_robot_state(self, x, y, yaw, elapsed_s=0.0):
         polygon = self.footprint_polygon(x, y, yaw)
@@ -152,9 +240,6 @@ class MapWorld:
         values, inside, ix, iy = self._cell_values(samples[:, 0], samples[:, 1])
         collision_static = bool(np.any(values <= 50))
         out_of_boundary = bool(np.any(~inside) or np.any((values > 50) & (values < 250)))
-        collision_dynamic = any(
-            obstacle.active(elapsed_s) and np.any(self._dynamic_contains(samples, obstacle, elapsed_s))
-            for obstacle in self.obstacles)
         valid = inside & (values >= 250)
         map_clearance = 0.0
         if np.any(valid):
@@ -162,17 +247,18 @@ class MapWorld:
         if not np.all(valid):
             map_clearance = 0.0
         dynamic_clearance = float("inf")
-        centre = np.array([[x, y]])
-        robot_radius = float(np.max(np.linalg.norm(self.footprint, axis=1)))
+        min_dynamic_dist = float("inf")
+        triggered_nearby = False
         for obstacle in self.obstacles:
             if not obstacle.active(elapsed_s):
                 continue
-            ox, oy, _ = obstacle.pose_at(elapsed_s)
-            length, width = obstacle.dimensions
-            dynamic_clearance = min(dynamic_clearance,
-                math.hypot(x - ox, y - oy) - robot_radius - 0.5 * math.hypot(length, width))
-        return collision_static, collision_dynamic, out_of_boundary, max(
-            0.0, min(map_clearance, dynamic_clearance))
+            distance, clearance = self._dynamic_surface_distances([x, y], polygon, obstacle, elapsed_s)
+            dynamic_clearance = min(dynamic_clearance, clearance)
+            min_dynamic_dist = min(min_dynamic_dist, distance)
+            triggered_nearby |= bool(obstacle.triggered_at_s is not None and distance < 3.0)
+        return RobotState(collision_static, dynamic_clearance <= 1e-9, out_of_boundary,
+                          min(map_clearance, dynamic_clearance), min_dynamic_dist,
+                          dynamic_clearance, triggered_nearby)
 
     def raycast(self, x, y, yaw=0.0, elapsed_s=0.0, rays=360, max_range=15.0,
                 include_floor=True):
@@ -184,10 +270,12 @@ class MapWorld:
         yy = y + np.sin(angles)[:, None] * distances[None, :]
         values, inside, _, _ = self._cell_values(xx, yy)
         hits = inside & (values <= 50)
+        ray_points = None
         for obstacle in self.obstacles:
             if obstacle.active(elapsed_s):
-                flat = np.column_stack((xx.ravel(), yy.ravel()))
-                hits |= self._dynamic_contains(flat, obstacle, elapsed_s).reshape(xx.shape)
+                if ray_points is None:
+                    ray_points = np.stack((xx, yy), axis=-1)
+                hits |= self._dynamic_contains(ray_points, obstacle, elapsed_s)
         any_hit = hits.any(axis=1)
         first = np.argmax(hits, axis=1)
         hit_d = distances[first[any_hit]]

@@ -3,9 +3,11 @@ import math
 
 import numpy as np
 from PIL import Image
+import pytest
 
 from n01_sim_harness.kinematics_4ws import FourWSKinematics
 from n01_sim_harness.map_world import DynamicObstacle, MapWorld
+from n01_sim_harness.run_metrics import MotionMetrics
 
 
 def make_world(tmp_path, obstacle=None):
@@ -80,3 +82,87 @@ def test_timed_pallet_activation(tmp_path):
     world = make_world(tmp_path, pallet)
     assert not world.check_robot_state(3.0, 3.0, 0.0, elapsed_s=1.0)[1]
     assert world.check_robot_state(3.0, 3.0, 0.0, elapsed_s=2.1)[1]
+
+
+def test_robot_y_trigger_starts_trajectory_and_cloud_at_threshold(tmp_path):
+    pedestrian = DynamicObstacle.from_dict({
+        "kind": "pedestrian", "x": 4.0, "y": 5.0, "vx": 0.5,
+        "trigger_robot_y_min": 4.5, "max_travel_s": 5.0,
+    })
+    world = make_world(tmp_path, pedestrian)
+    assert not world.update_triggers(2.0, 4.49, 100.0)
+    before = world.raycast(2.0, 5.0, elapsed_s=100.0, rays=4, include_floor=False)
+    assert before[0, 0] == pytest.approx(7.0, abs=0.05)
+    assert world.update_triggers(2.0, 4.5, 101.0)
+    assert pedestrian.triggered_at_s == 101.0
+    assert pedestrian.pose_at(101.0) == (4.0, 5.0, 0.0)
+    after = world.raycast(2.0, 5.0, elapsed_s=101.0, rays=4, include_floor=False)
+    assert after[0, 0] == pytest.approx(3.75, abs=0.05)
+    assert not world.update_triggers(2.0, 4.0, 104.0)
+    assert pedestrian.pose_at(104.0) == (5.5, 5.0, 0.0)
+    assert pedestrian.active(105.99)
+    assert not pedestrian.active(106.0)
+    assert pedestrian.pose_at(110.0) == (6.5, 5.0, 0.0)
+    assert world.check_robot_state(2.0, 5.0, 0.0, 101.0).triggered_obstacle_nearby
+    assert not world.check_robot_state(2.0, 5.0, 0.0, 104.0).triggered_obstacle_nearby
+
+
+def test_custom_box_dimensions_used_for_cloud_and_contact(tmp_path):
+    pallet = DynamicObstacle("temp_pallet", 4.0, 4.0, yaw=math.pi / 2,
+                             length_m=4.6, width_m=0.4)
+    assert pallet.dimensions == (4.6, 0.4)
+    assert DynamicObstacle("agv", 0, 0, width_m=0.4).dimensions == (1.16, 0.4)
+    world = make_world(tmp_path, pallet)
+    points = world.raycast(4.0, 1.0, yaw=math.pi / 2, rays=4, include_floor=False)
+    assert points[0, :2] == pytest.approx([4.0, 1.7], abs=0.05)
+    assert world.check_robot_state(4.0, 2.0, 0.0).collision_dynamic
+    assert not world.check_robot_state(4.8, 2.0, 0.0).collision_dynamic
+
+
+def test_exact_footprint_surface_clearance(tmp_path):
+    world = make_world(tmp_path, DynamicObstacle("agv", 4.0, 4.0))
+    separated = world.check_robot_state(4.0, 5.0, 0.0)
+    assert separated.min_dynamic_dist_m == pytest.approx(0.715)
+    assert separated.dynamic_clearance_m == pytest.approx(0.43)
+    assert separated.min_clearance_m == pytest.approx(0.43)
+    assert not separated.collision_dynamic
+    # Thin rectangle crosses the footprint even though neither shape contains a vertex.
+    world.obstacles[:] = [DynamicObstacle("temp_pallet", 4.0, 4.0, yaw=math.pi / 2,
+                                         length_m=2.0, width_m=0.02)]
+    crossing = world.check_robot_state(4.0, 4.0, 0.0)
+    assert crossing.collision_dynamic
+    assert crossing.dynamic_clearance_m == 0.0
+    world.obstacles[:] = [DynamicObstacle("pedestrian", 4.0, 4.0)]
+    circle = world.check_robot_state(4.0, 5.0, 0.0)
+    assert circle.min_dynamic_dist_m == pytest.approx(0.75)
+    assert circle.dynamic_clearance_m == pytest.approx(0.465)
+
+
+def test_cruise_accel_and_brake_decel_use_separate_step_peaks():
+    motion = MotionMetrics()
+    motion.update_speed(0.02, 0.02)
+    motion.update_speed(0.10, 0.02)  # Previous speed is exactly the cruise threshold.
+    assert motion.max_cruise_accel_mps2 == 0.0
+    motion.update_speed(0.12, 0.02)
+    motion.update_speed(0.12, 0.02)
+    motion.update_speed(0.0, 0.02)
+    assert motion.max_speed_mps == pytest.approx(0.12)
+    assert motion.max_cruise_accel_mps2 == pytest.approx(1.0)
+    assert motion.max_brake_decel_mps2 == pytest.approx(6.0)
+    assert motion.max_accel_mps2 == pytest.approx(6.0)
+
+
+def test_safe_hold_requires_continuous_stationarity_near_safe_block():
+    motion = MotionMetrics()
+    motion.update_hold(5.0, False, 0.0)
+    assert motion.hold_started_s is None
+    motion.update_hold(6.0, True, 0.0)
+    motion.update_hold(16.0, True, 0.0)
+    assert motion.safe_hold_s == 10.0
+    motion.update_hold(17.0, True, 0.1)
+    assert motion.safe_hold_s == 0.0
+    motion.update_hold(18.0, True, 0.0)
+    motion.update_hold(38.0, True, 0.0)
+    assert motion.safe_hold_s == 20.0
+    motion.update_hold(39.0, False, 0.0)
+    assert motion.safe_hold_s == 0.0

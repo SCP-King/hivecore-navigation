@@ -25,6 +25,7 @@ from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
 from .kinematics_4ws import FourWSKinematics
 from .map_world import DynamicObstacle, MapWorld
+from .run_metrics import MotionMetrics
 
 
 def _quaternion(yaw):
@@ -79,8 +80,8 @@ class SimWorldNode(Node):
         self.case = json.loads(base64.b64decode(str(get("case_json_b64"))).decode("utf-8"))
         obstacles = [DynamicObstacle.from_dict(v) for v in self.case.get("dynamic_obstacles", [])]
         self.world = MapWorld(get("pgm_path"), get("metadata_path"), get("footprint_path"), obstacles)
-        start = self.case.get("start", [0.0, 0.0, 0.0])
-        self.plant = FourWSKinematics(*start[:3], steering_tau_s=get("steering_tau_s"),
+        self.start_pose = self.case.get("start", [0.0, 0.0, 0.0])
+        self.plant = FourWSKinematics(*self.start_pose[:3], steering_tau_s=get("steering_tau_s"),
             pivot_eccentricity_x_m=get("pivot_eccentricity_x_m"),
             drift_std_m=get("drift_std_m"), seed=int(self.case.get("seed", 1)))
         self.rays = int(get("rays"))
@@ -88,10 +89,17 @@ class SimWorldNode(Node):
         self.command = np.zeros(2)
         self.started = time.monotonic()
         self.last_step = self.started
-        self.last_speed = 0.0
+        self.motion = MotionMetrics()
         self.acceleration = 0.0
         self.collision_events = 0
+        self.boundary_ticks = 0
         self.last_collision = False
+        self.min_clearance = float("inf")
+        self.min_dynamic_dist = float("inf")
+        self.min_dynamic_clearance = float("inf")
+        self.dynamic_interaction_confirmed = False
+        self.robot_state = None
+        self.elapsed = 0.0
 
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -189,8 +197,25 @@ class SimWorldNode(Node):
         self.last_step = now_mono
         pose, steering = self.plant.step(*self.command, dt)
         speed = abs(float(self.plant.last_twist[0]))
-        self.acceleration = (speed - self.last_speed) / dt
-        self.last_speed = speed
+        yaw_rate = float(self.plant.last_twist[1])
+        self.elapsed = now_mono - self.started
+        activated = self.world.update_triggers(pose[0], pose[1], self.elapsed)
+        state = self.world.check_robot_state(*pose, elapsed_s=self.elapsed)
+        self.robot_state = state
+        colliding = state.collision_static or state.collision_dynamic
+        new_collision = colliding and not self.last_collision
+        self.collision_events += int(new_collision)
+        self.last_collision = colliding
+        self.boundary_ticks += int(state.out_of_boundary)
+        self.min_clearance = min(self.min_clearance, state.min_clearance_m)
+        self.min_dynamic_dist = min(self.min_dynamic_dist, state.min_dynamic_dist_m)
+        self.min_dynamic_clearance = min(self.min_dynamic_clearance, state.dynamic_clearance_m)
+        self.dynamic_interaction_confirmed |= state.triggered_obstacle_nearby
+        self.acceleration = self.motion.update_speed(speed, dt)
+        self.motion.update_pose(self.start_pose, pose)
+        self.motion.update_hold(self.elapsed,
+            state.triggered_obstacle_nearby and self.motion.max_speed_mps > 0.02
+            and self.collision_events == 0 and self.boundary_ticks == 0, yaw_rate)
         stamp = self.get_clock().now().to_msg()
         localized = self.plant.localization_pose()
         self.body_pub.publish(self._odometry(stamp, localized, "map"))
@@ -249,9 +274,13 @@ class SimWorldNode(Node):
         # Refresh the retained description for late discovery implementations.
         if int(now_mono - self.started) % 2 == 0:
             self.description_pub.publish(String(data=self.description))
+        if activated:
+            self.publish_cloud_and_world()
+        elif new_collision:
+            self.publish_world()
 
     def publish_cloud_and_world(self):
-        elapsed = time.monotonic() - self.started
+        elapsed = self.elapsed
         pose = self.plant.pose
         points = self.world.raycast(*pose, elapsed_s=elapsed, rays=self.rays,
                                     max_range=self.max_range)
@@ -287,24 +316,37 @@ class SimWorldNode(Node):
             float(self.world.ground_z(*pose[:2])) + 0.775 + 0.146)
         self.raw_lidar_pub.publish(_cloud(raw_points, stamp, "lidar_link"))
         self.cloud_pub.publish(_cloud(points, stamp))
-        static, dynamic, outside, clearance = self.world.check_robot_state(*pose, elapsed_s=elapsed)
-        colliding = static or dynamic
-        if colliding and not self.last_collision:
-            self.collision_events += 1
-        self.last_collision = colliding
-        obstacles = []
-        for item in self.world.obstacles:
-            if item.active(elapsed):
-                ox, oy, oyaw = item.pose_at(elapsed)
-                obstacles.append({"name": item.name, "kind": item.kind,
-                                  "pose": [ox, oy, oyaw]})
-        state = {"schema": "n01.sim_world_state.v1", "elapsed_s": elapsed,
-            "pose": pose.tolist(), "speed_mps": abs(float(self.plant.last_twist[0])),
+        self.publish_world()
+
+    def publish_world(self):
+        if self.robot_state is None:
+            return
+        elapsed = self.elapsed
+        motion = self.motion
+        state = {"schema": "n01.sim_world_state.v2", "elapsed_s": elapsed,
+            "pose": self.plant.pose.tolist(), "speed_mps": motion.last_speed_mps,
             "yaw_rate_radps": float(self.plant.last_twist[1]),
-            "accel_mps2": float(self.acceleration), "min_clearance_m": clearance,
-            "collision_static": static, "collision_dynamic": dynamic,
-            "collision_count": self.collision_events, "out_of_boundary": outside,
-            "dynamic_obstacles": obstacles}
+            "accel_mps2": self.acceleration, "min_clearance_m": self.min_clearance,
+            "max_speed_mps": motion.max_speed_mps, "max_accel_mps2": motion.max_accel_mps2,
+            "max_cruise_accel_mps2": motion.max_cruise_accel_mps2,
+            "max_brake_decel_mps2": motion.max_brake_decel_mps2,
+            "max_displacement_m": motion.max_displacement_m,
+            "max_heading_change_deg": motion.max_heading_change_deg,
+            "safe_hold_s": motion.safe_hold_s,
+            "collision_static": self.robot_state.collision_static,
+            "collision_dynamic": self.robot_state.collision_dynamic,
+            "collision_count": self.collision_events,
+            "out_of_boundary": self.robot_state.out_of_boundary,
+            "out_of_boundary_count": self.boundary_ticks,
+            "min_dynamic_dist_m": self.min_dynamic_dist if math.isfinite(self.min_dynamic_dist) else None,
+            "min_dynamic_clearance_m": (self.min_dynamic_clearance
+                                        if math.isfinite(self.min_dynamic_clearance) else None),
+            "dynamic_interaction_confirmed": self.dynamic_interaction_confirmed,
+            "obstacle_triggers_s": {item.name: item.triggered_at_s for item in self.world.obstacles
+                                    if item.triggered_at_s is not None},
+            "dynamic_obstacles": [{"name": item.name, "kind": item.kind,
+                                   "pose": item.pose_at(elapsed)}
+                                  for item in self.world.obstacles if item.active(elapsed)]}
         self.world_pub.publish(String(data=json.dumps(state, sort_keys=True)))
 
 

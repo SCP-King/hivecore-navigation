@@ -1,4 +1,4 @@
-"""Run Stage-1 cases against isolated, real, unmodified navigation nodes."""
+"""Run client-contract cases against isolated, real navigation nodes."""
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -29,6 +30,12 @@ PCD = "/home/demo/lyy/slam_data/maps/mapping_lite_20261203_124615_248.pcd"
 PGM = "/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.pgm"
 META = "/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.json"
 REPORT_ROOT = Path("/home/demo/lyy/n01_runtime/sim_reports")
+CASE_GROUPS = {
+    "TC-01": ("TC-01b", "TC-01c"), "TC-02": ("TC-02",), "TC-03": ("TC-03",),
+    "TC-04": ("TC-04",), "TC-05": ("TC-05",), "TC-06": ("TC-06a", "TC-06b"),
+}
+ASTAR_LIMIT_MS = 500.0
+SPEED_LIMIT_MPS = 1.0
 
 
 class Observer(Node):
@@ -40,6 +47,7 @@ class Observer(Node):
         self.feasibility = {}
         self.world = {}
         self.world_samples = []
+        self.status_changes = []
         self.last_occupancy_mono = None
         self.create_subscription(String, "/n01/live_navigation/system_health",
                                  lambda m: self._set("health", m), 10)
@@ -62,9 +70,15 @@ class Observer(Node):
 
     def _set(self, field, msg):
         try:
-            setattr(self, field, json.loads(msg.data))
+            value = json.loads(msg.data)
         except (ValueError, TypeError):
-            setattr(self, field, {})
+            return
+        previous = getattr(self, field)
+        if field in ("gate", "execution", "feasibility") and any(
+                previous.get(key) != value.get(key)
+                for key in ("state", "reason", "goal_id", "last_goal_accepted")):
+            self.status_changes.append({"mono_s": time.monotonic(), "topic": field, "data": value})
+        setattr(self, field, value)
 
     def _world(self, msg):
         self._set("world", msg)
@@ -113,43 +127,32 @@ class ProcessSet:
             raise RuntimeError("ROS process exited early: " + repr(failed))
 
     def close(self):
-        for _, process, _ in reversed(self.items):
-            if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGINT)
-                except ProcessLookupError:
-                    pass
-        deadline = time.monotonic() + 8.0
-        for _, process, _ in reversed(self.items):
-            try:
-                process.wait(timeout=max(0.1, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-        deadline = time.monotonic() + 3.0
-        for _, process, stream in reversed(self.items):
-            try:
-                process.wait(timeout=max(0.1, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.wait(timeout=2.0)
-            stream.close()
+        try:
+            for sig, timeout in ((signal.SIGINT, 8), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
+                for _, process, _ in reversed(self.items):
+                    try:
+                        os.killpg(process.pid, sig)
+                    except ProcessLookupError:
+                        pass
+                deadline = time.monotonic() + timeout
+                while self.live_groups() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not self.live_groups():
+                    return
+        finally:
+            for _, _, stream in self.items:
+                stream.close()
 
-    def verify_gone(self):
+    def live_groups(self):
         leftovers = []
         for name, process, _ in self.items:
+            process.poll()
             try:
                 os.killpg(process.pid, 0)
                 leftovers.append((name, process.pid))
             except ProcessLookupError:
                 pass
-        if leftovers:
-            raise RuntimeError("leftover domain-216 process groups: " + repr(leftovers))
+        return leftovers
 
 
 def _spin_until(node, predicate, timeout, processes):
@@ -163,59 +166,108 @@ def _spin_until(node, predicate, timeout, processes):
 
 
 def _parse_planner_metrics(log_path):
-    text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
-    values = [float(v) for v in re.findall(r"astar_ms=([0-9]+(?:\.[0-9]+)?)", text)]
-    values += [float(v) for v in re.findall(r"\[timing\]\s+astar[^0-9]+([0-9]+(?:\.[0-9]+)?)\s*ms", text)]
-    return values, "Applied authoritative offline boundary mask" in text
+    log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    values = [float(v) for v in re.findall(r"Global PCD A\*:.*?\bastar_ms=([0-9.]+)", log)]
+    return values, "Applied authoritative offline boundary mask" in log
 
 
-def _case_result(case, samples, execution, feasibility, duration, planner_log, result):
+def _astar_stats(values):
+    ordered = sorted(values)
+    return {
+        "astar_calls": len(ordered),
+        "astar_p50_ms": round(statistics.median(ordered), 3) if ordered else None,
+        "astar_p95_ms": ordered[math.ceil(0.95 * len(ordered)) - 1] if ordered else None,
+        "astar_max_ms": ordered[-1] if ordered else None,
+    }
+
+
+def _case_result(case, observer, duration, goal_duration, planner_log, result, reason):
+    world = observer.world if observer else {}
+    samples = observer.world_samples if observer else []
+    execution = observer.execution if observer else {}
+    feasibility = observer.feasibility if observer else {}
     goal = case["goal"]
-    final_pose = samples[-1].get("pose", case["start"]) if samples else case["start"]
+    final_pose = world.get("pose", case["start"])
     pos_error = math.hypot(final_pose[0] - goal[0], final_pose[1] - goal[1])
-    yaw_error = abs(math.degrees(math.atan2(math.sin(final_pose[2] - goal[2]),
-                                            math.cos(final_pose[2] - goal[2]))))
+    yaw = final_pose[2] - goal[2]
+    yaw_error = abs(math.degrees(math.atan2(math.sin(yaw), math.cos(yaw))))
     astar, boundary = _parse_planner_metrics(planner_log)
-    speeds = [abs(float(s.get("speed_mps", 0.0))) for s in samples]
-    accels = [abs(float(s.get("accel_mps2", 0.0))) for s in samples]
-    clearances = [float(s.get("min_clearance_m", float("inf"))) for s in samples]
+    expect = case["expect"]
     metrics = {
-        "id": case["id"], "result": result, "duration_s": round(duration, 3),
+        "id": case["id"], "expected_result": expect["result"], "result": result,
+        "result_reason": reason, "duration_s": round(duration, 3),
+        "goal_duration_s": round(goal_duration, 3) if goal_duration is not None else None,
+        "world_samples": len(samples), "final_pose": final_pose,
         "final_pos_err_m": round(pos_error, 4), "final_yaw_err_deg": round(yaw_error, 3),
-        "collision_count": max([int(s.get("collision_count", 0)) for s in samples] or [0]),
-        "min_clearance_m": round(min(clearances or [0.0]), 4),
-        "out_of_boundary_count": sum(1 for s in samples if s.get("out_of_boundary") is True),
-        "max_speed_mps": round(max(speeds or [0.0]), 4),
-        "max_accel_mps2": round(max(accels or [0.0]), 4),
-        "astar_calls": len(astar),
-        "astar_p50_ms": round(float(sorted(astar)[len(astar) // 2]), 3) if astar else None,
-        "astar_max_ms": round(max(astar), 3) if astar else None,
-        "boundary_mask_applied": boundary,
+        "astar_samples_ms": astar, **_astar_stats(astar), "boundary_mask_applied": boundary,
         "execution_state": execution.get("state"),
         "execution_reason": execution.get("reason"),
         "feasibility_reason": feasibility.get("reason"),
+        "collision_count": world.get("collision_count"),
+        "out_of_boundary_count": world.get("out_of_boundary_count"),
+        "dynamic_interaction_confirmed": world.get("dynamic_interaction_confirmed"),
+        "obstacle_triggers_s": world.get("obstacle_triggers_s", {}),
     }
-    expect = case["expect"]
-    metrics["passed"] = bool(
-        result == expect["result"] and metrics["collision_count"] == 0
-        and metrics["out_of_boundary_count"] == 0
-        and metrics["max_speed_mps"] <= float(expect.get("max_speed_mps", 1.0)) + 1e-6
-        and (metrics["astar_max_ms"] is None or
-             metrics["astar_max_ms"] <= float(expect.get("astar_max_ms", 500.0)))
-        and metrics["boundary_mask_applied"])
+    for key in ("min_clearance_m", "min_dynamic_dist_m", "min_dynamic_clearance_m",
+                "max_speed_mps", "max_accel_mps2", "max_cruise_accel_mps2",
+                "max_brake_decel_mps2", "max_displacement_m", "max_heading_change_deg", "safe_hold_s"):
+        value = world.get(key)
+        metrics[key] = round(value, 4) if value is not None else None
+
+    failures = metrics["failures"] = []
+    if result != expect["result"]:
+        failures.append(f"expected {expect['result']}, observed {result} ({reason})")
+    if not samples:
+        failures.append("no world-state samples received")
+    else:
+        if world["collision_count"] != 0:
+            failures.append(f"collision_count={world['collision_count']}")
+        if world["out_of_boundary_count"] != 0:
+            failures.append(f"out_of_boundary_count={world['out_of_boundary_count']}")
+        if world["max_speed_mps"] > float(expect.get("max_speed_mps", SPEED_LIMIT_MPS)) + 1e-6:
+            failures.append("speed limit exceeded")
+        if expect.get("stationary") and (world["max_displacement_m"] > 1e-6
+                                        or world["max_heading_change_deg"] > 1e-6
+                                        or world["max_speed_mps"] > 1e-6):
+            failures.append("robot moved during the outside-map rejection")
+    if astar and max(astar) > float(expect.get("astar_max_ms", ASTAR_LIMIT_MS)):
+        failures.append("logged global A* exceeded its time limit")
+    if not boundary:
+        failures.append("authoritative offline boundary mask was not logged")
+    if expect.get("dynamic_interaction_confirmed") and not metrics["dynamic_interaction_confirmed"]:
+        failures.append("no triggered obstacle approached within 3.0 m robot-centre-to-surface")
+    metrics["passed"] = not failures
     return metrics
+
+
+def _observe_goal(case, observer, processes, planner_log, goal_start):
+    expect = case["expect"]
+    timeout = float(case.get("timeout_s", 90.0))
+    while time.monotonic() - goal_start < timeout:
+        rclpy.spin_once(observer, timeout_sec=0.05)
+        processes.assert_alive()
+        world = observer.world
+        if world.get("collision_count", 0):
+            kind = "dynamic" if world["collision_dynamic"] else "static" if world["collision_static"] else "latched"
+            return "COLLISION", f"{kind} footprint contact"
+        if world.get("out_of_boundary_count", 0):
+            return "OUT_OF_BOUNDARY", "footprint entered unknown or outside-map space"
+        if observer.execution.get("state") == "ARRIVED":
+            return "ARRIVED", "controller reported ARRIVED"
+        if expect["result"] == "SAFE_HOLD":
+            hold_s = float(expect.get("hold_observe_s", 20.0))
+            if world.get("safe_hold_s", 0) >= hold_s:
+                return "SAFE_HOLD", f"stationary near the active block for at least {hold_s:g} s"
+        if expect["result"] == "REJECTED" and time.monotonic() - goal_start >= float(
+                case.get("rejection_observe_s", 12.0)):
+            log = planner_log.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"Global PCD A\* start/goal blocked.*\bgoal=1\b", log):
+                return "REJECTED", "global planner rejected the blocked goal after boundary checking"
+    return "TIMEOUT", f"{timeout:g} s goal deadline expired"
 
 
 def run_case(case, env, run_dir):
     world = MapWorld(PGM, META, "/home/demo/lyy/hivecore-navigation/config/n01_latest_footprint.json")
-    if case.get("expect", {}).get("result") == "ARRIVED":
-        for label in ("start", "goal"):
-            check = world.verify_pose(case[label], 0.85)
-            if not check["safe"]:
-                raise ValueError(f"{case['id']} {label} is not safe: {check}")
-    elif world._cell_values([case["goal"][0]], [case["goal"][1]])[0][0] != 205:
-        raise ValueError(f"{case['id']} negative goal is not unknown=205")
-
     logs = run_dir / case["id"]
     logs.mkdir(parents=True, exist_ok=True)
     processes = ProcessSet(env, logs)
@@ -229,7 +281,17 @@ def run_case(case, env, run_dir):
         f"map_id:={Path(PCD).stem}"]
     observer = None
     started = time.monotonic()
+    goal_start = None
+    goal_duration = None
+    planner_log = logs / "real_stack.log"
     try:
+        if not world.verify_pose(case["start"], 0.85)["safe"]:
+            raise ValueError("invalid start pose")
+        if case["expect"]["result"] == "REJECTED":
+            if world._cell_values([case["goal"][0]], [case["goal"][1]])[0][0] != 205:
+                raise ValueError("negative goal is not unknown=205")
+        elif not world.verify_pose(case["goal"], 0.85)["safe"]:
+            raise ValueError("invalid goal pose")
         processes.start("real_stack", launch)
         time.sleep(1.0)
         encoded = base64.b64encode(json.dumps(case, separators=(",", ":")).encode()).decode()
@@ -244,7 +306,7 @@ def run_case(case, env, run_dir):
         ready = _spin_until(observer, lambda: observer.health.get("navigation_ready") is True,
                             float(case.get("startup_timeout_s", 90.0)), processes)
         if not ready:
-            result = "TIMEOUT"
+            result, reason = "TIMEOUT", "navigation readiness deadline expired"
         else:
             # /goal_gated is intentionally volatile. Do not publish the one-shot
             # goal until DDS has discovered both the gate publisher and monitor.
@@ -263,6 +325,7 @@ def run_case(case, env, run_dir):
             if not occupancy_ready:
                 raise RuntimeError("fresh /grid_map/occupancy not received; feasibility_reason="
                                    + repr(observer.feasibility.get("reason")))
+            goal_start = time.monotonic()
             goal_id = observer.publish_goal(case["goal"])
             gate_accepted = _spin_until(observer,
                 lambda: observer.gate.get("last_goal_accepted") is True,
@@ -279,69 +342,137 @@ def run_case(case, env, run_dir):
                     break
             if not monitor_accepted:
                 raise RuntimeError("trajectory monitor did not acknowledge approved goal ID")
-            goal_start = time.monotonic()
-            result = None
-            while time.monotonic() - goal_start < float(case.get("timeout_s", 90.0)):
-                rclpy.spin_once(observer, timeout_sec=0.05)
-                if observer.world.get("collision_static") or observer.world.get("collision_dynamic"):
-                    result = "COLLISION"
-                    break
-                if observer.execution.get("state") == "ARRIVED":
-                    result = "ARRIVED"
-                    break
-                processes.assert_alive()
-                if case["expect"]["result"] == "REJECTED":
-                    moved = math.hypot(observer.world.get("pose", case["start"])[0] - case["start"][0],
-                                       observer.world.get("pose", case["start"])[1] - case["start"][1])
-                    reason = str(observer.execution.get("reason", "")).lower()
-                    if moved < 0.03 and ("boundary" in reason or "blocked" in reason or
-                                         "invalid" in reason or "replan" in reason):
-                        result = "REJECTED"
-                        break
-                    if time.monotonic() - goal_start >= float(case.get("rejection_observe_s", 12.0)) and moved < 0.03:
-                        result = "REJECTED"
-                        break
-            result = result or "TIMEOUT"
-            if result != case["expect"]["result"]:
-                print(f"[n01_sim_run] {case['id']} result={result} "
-                      f"feasibility_reason={observer.feasibility.get('reason')!r} "
-                      f"execution_reason={observer.execution.get('reason')!r}",
-                      file=sys.stderr, flush=True)
-        duration = time.monotonic() - started
-        samples = list(observer.world_samples) if observer else []
-        execution = dict(observer.execution) if observer else {}
-        feasibility = dict(observer.feasibility) if observer else {}
+            result, reason = _observe_goal(case, observer, processes, planner_log, goal_start)
+    except (RuntimeError, OSError, ValueError) as exc:
+        result, reason = "HARNESS_ERROR", str(exc)
     finally:
+        duration = time.monotonic() - started
+        if goal_start is not None:
+            goal_duration = time.monotonic() - goal_start
+        try:
+            if observer is not None:
+                observer.destroy_node()
+        finally:
+            processes.close()
         if observer is not None:
-            observer.destroy_node()
-        processes.close()
-        processes.verify_gone()
-    return _case_result(case, samples, execution, feasibility, duration,
-                        logs / "real_stack.log", result)
+            for name, entries in (("world_state", observer.world_samples),
+                                  ("navigation_status", observer.status_changes)):
+                with (logs / (name + ".jsonl")).open("w", encoding="utf-8") as stream:
+                    for entry in entries:
+                        stream.write(json.dumps(entry, allow_nan=False) + "\n")
+    metrics = _case_result(case, observer, duration, goal_duration, planner_log, result, reason)
+    metrics["leftover_process_groups"] = processes.live_groups()
+    if metrics["leftover_process_groups"]:
+        metrics["failures"].append("domain-216 process groups remained after cleanup")
+        metrics["passed"] = False
+    return metrics
+
+
+def _readiness_matrix(results):
+    by_id = {row["id"]: row for row in results}
+    matrix = []
+    for contract, case_ids in CASE_GROUPS.items():
+        observed = [by_id[case_id] for case_id in case_ids if case_id in by_id]
+        status = ("FAIL" if any(not row["passed"] for row in observed) else
+                  "PASS" if len(observed) == len(case_ids) else "PARTIAL" if observed else "NOT_RUN")
+        matrix.append({"id": contract, "status": status, "case_ids": list(case_ids),
+                       "evidence": ", ".join(f"{r['id']} {r['result']}" for r in observed) or "—"})
+
+    expected = {case_id for case_ids in CASE_GROUPS.values() for case_id in case_ids}
+    complete = expected <= by_id.keys() and all(
+        row["world_samples"] and row["result"] != "HARNESS_ERROR" for row in results)
+    timing = _astar_stats([t for row in results for t in row["astar_samples_ms"]])
+    timing["limit_ms"] = ASTAR_LIMIT_MS
+    timing["cases_with_samples"] = [row["id"] for row in results if row["astar_calls"]]
+    timing["cases_without_samples"] = [row["id"] for row in results if not row["astar_calls"]]
+    p50, p95, peak = (timing[k] for k in ("astar_p50_ms", "astar_p95_ms", "astar_max_ms"))
+    timing_ok = peak is not None and p50 <= ASTAR_LIMIT_MS and p95 <= ASTAR_LIMIT_MS and peak <= ASTAR_LIMIT_MS
+    matrix.append({"id": "TC-07", "status": "FAIL" if peak is not None and not timing_ok else
+                   "PASS" if complete and timing_ok else "INCOMPLETE",
+                   "metrics": timing, "evidence": f"{timing['astar_calls']} logged global A* timings. "
+                   f"p50 / p95 / max = {p50} / {p95} / {peak} ms, each ≤ {ASTAR_LIMIT_MS:g} ms"})
+
+    motion = {}
+    for key in ("max_speed_mps", "max_cruise_accel_mps2", "max_brake_decel_mps2"):
+        motion[key] = max((row[key] for row in results if row[key] is not None), default=None)
+    motion["speed_limit_mps"] = SPEED_LIMIT_MPS
+    speed = motion["max_speed_mps"]
+    matrix.append({"id": "TC-08", "status": "FAIL" if speed is not None and speed > SPEED_LIMIT_MPS else
+                   "PASS" if complete and speed is not None else "INCOMPLETE",
+                   "metrics": motion, "evidence": f"Speed {speed} m/s, limit {SPEED_LIMIT_MPS:g} m/s. "
+                   f"Cruise accel {motion['max_cruise_accel_mps2']} m/s². "
+                   f"Brake decel magnitude {motion['max_brake_decel_mps2']} m/s²"})
+    return matrix
+
+
+def _markdown_cell(value):
+    if value is None:
+        return "—"
+    if isinstance(value, list):
+        value = "; ".join(value)
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def _table(rows, columns):
+    lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
+    lines.extend("| " + " | ".join(_markdown_cell(row.get(c)) for c in columns) + " |" for row in rows)
+    return lines
 
 
 def _write_reports(report, base):
-    (base.with_suffix(".json")).write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
-    columns = ["id", "result", "passed", "duration_s", "final_pos_err_m", "final_yaw_err_deg",
-               "collision_count", "min_clearance_m", "out_of_boundary_count", "max_speed_mps",
-               "max_accel_mps2", "astar_calls", "astar_p50_ms", "astar_max_ms", "boundary_mask_applied"]
-    lines = ["# N-01 Stage 1 simulation report", "", "| " + " | ".join(columns) + " |",
-             "|" + "---|" * len(columns)]
-    for row in report["cases"]:
-        lines.append("| " + " | ".join(str(row.get(c, "")) for c in columns) + " |")
-    lines += ["", f"Overall: **{'PASS' if report['passed'] else 'FAIL'}**", ""]
-    base.with_suffix(".md").write_text("\n".join(lines), encoding="utf-8")
+    base.with_suffix(".json").write_text(
+        json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    matrix = report.get("contract_readiness_matrix")
+    lines = ["# N-01 " + ("Stage 2 client contract benchmark" if matrix else "Stage 1 simulation report"), "",
+             f"Overall **{report['status']}**", "",
+             f"ROS domain {DOMAIN} · {RMW} · control speed configured at 0.4 m/s", "",
+             "Artifact directory for each case contains the real-stack, controller and simulator logs "
+             "plus world-state and navigation-status JSONL traces.", ""]
+    lines += _table(report["cases"], [
+        "id", "expected_result", "result", "passed", "duration_s", "goal_duration_s",
+        "final_pos_err_m", "final_yaw_err_deg", "max_displacement_m", "max_heading_change_deg",
+        "collision_count", "out_of_boundary_count", "min_clearance_m", "min_dynamic_dist_m",
+        "min_dynamic_clearance_m", "dynamic_interaction_confirmed", "safe_hold_s", "boundary_mask_applied"])
+    lines += [""] + _table(report["cases"], [
+        "id", "execution_state", "execution_reason", "feasibility_reason", "result_reason", "failures"])
+    lines += [""] + _table(report["cases"], [
+        "id", "max_speed_mps", "max_accel_mps2", "max_cruise_accel_mps2", "max_brake_decel_mps2",
+        "astar_calls", "astar_p50_ms", "astar_p95_ms", "astar_max_ms"])
+    if matrix:
+        lines += [
+            "", "`min_dynamic_dist_m` measures robot centre to obstacle surface. "
+            "`min_dynamic_clearance_m` measures footprint to obstacle surface. "
+            "Both are zero on overlap of the respective geometries. Boundary counts are plant ticks. "
+            "Collision counts are contact episodes.",
+            "", "Global A* timings are the stack's logged `astar_ms` from global planning start "
+            "to successful A* path output. Failed searches publish no duration in this log. "
+            "The p95 uses nearest rank. The TC-08 pass threshold is speed. Cruise acceleration "
+            "and braking magnitudes are reported because the benchmark specifies no client acceleration limit.",
+            "", "## Contract Readiness Matrix (TC-01 – TC-08)", ""]
+        lines += _table(matrix, ["id", "status", "evidence"])
+    base.with_suffix(".md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--scenario", required=True)
+    parser.add_argument("--cases", help="comma-separated case IDs or contract groups (e.g. TC-02,TC-03)")
     args = parser.parse_args(argv)
     env = os.environ.copy()
-    env["ROS_DOMAIN_ID"] = DOMAIN
-    env["RMW_IMPLEMENTATION"] = RMW
-    os.environ.update({"ROS_DOMAIN_ID": DOMAIN, "RMW_IMPLEMENTATION": RMW})
+    env.update(ROS_DOMAIN_ID=DOMAIN, RMW_IMPLEMENTATION=RMW)
+    os.environ.update(ROS_DOMAIN_ID=DOMAIN, RMW_IMPLEMENTATION=RMW)
     scenario = json.loads(Path(args.scenario).read_text(encoding="utf-8"))
+    cases = scenario["cases"]
+    is_contract = scenario.get("contract_benchmark", False)
+    if args.cases is not None:
+        requested = {item.strip().upper() for item in args.cases.split(",") if item.strip()}
+        selected = {case["id"].upper() for case in cases}
+        expanded = set()
+        for item in requested:
+            expanded.update([item] if item in selected else CASE_GROUPS.get(item, (item,)))
+        if not expanded or expanded - selected:
+            parser.error("unknown or empty case selection: " + args.cases)
+        cases = [case for case in cases if case["id"].upper() in expanded]
     REPORT_ROOT.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     run_dir = REPORT_ROOT / (scenario.get("name", "stage1") + "_" + stamp)
@@ -349,20 +480,31 @@ def main(argv=None):
     rclpy.init(args=None)
     results = []
     try:
-        for case in scenario["cases"]:
+        for case in cases:
             print(f"[n01_sim_run] starting {case['id']}", flush=True)
             result = run_case(case, env, run_dir)
             results.append(result)
             print(json.dumps(result, sort_keys=True), flush=True)
+            if result["leftover_process_groups"]:
+                break
     finally:
         if rclpy.ok():
             rclpy.shutdown()
-    report = {"schema": "n01.stage1_sim_report.v1", "scenario": scenario.get("name"),
-              "ros_domain_id": 216, "rmw_implementation": RMW, "cases": results,
-              "passed": bool(results and all(r["passed"] for r in results))}
+    report = {"schema": f"n01.stage{2 if is_contract else 1}_sim_report.v1",
+              "scenario": scenario.get("name"), "selected_case_ids": [case["id"] for case in cases],
+              "ros_domain_id": int(DOMAIN), "rmw_implementation": RMW, "cases": results}
+    status = "PASS" if results and len(results) == len(cases) and all(r["passed"] for r in results) else "FAIL"
+    if is_contract:
+        matrix = _readiness_matrix(results)
+        report["contract_readiness_matrix"] = matrix
+        if any(row["status"] == "FAIL" for row in matrix):
+            status = "FAIL"
+        elif status == "PASS" and any(row["status"] != "PASS" for row in matrix):
+            status = "PARTIAL"
+    report.update(status=status, passed=status == "PASS")
     _write_reports(report, run_dir / "report")
-    print(str(run_dir / "report.json"))
-    return 0 if report["passed"] else 1
+    print(str(run_dir / "report.json"), flush=True)
+    return 0 if status == "PASS" or (status == "PARTIAL" and args.cases is not None) else 1
 
 
 if __name__ == "__main__":
