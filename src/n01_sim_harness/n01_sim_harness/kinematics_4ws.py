@@ -1,0 +1,64 @@
+"""Deterministic 50 Hz 4WS kinematic plant with optional non-idealities."""
+from __future__ import annotations
+import math
+import numpy as np
+
+
+def _wrap(angle):
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+class FourWSKinematics:
+    def __init__(self, x=0.0, y=0.0, yaw=0.0, steering_tau_s=0.0,
+                 pivot_eccentricity_x_m=0.0, drift_std_m=0.0, seed=1):
+        self.pose = np.array([x, y, yaw], dtype=float)
+        self.steering = np.zeros(4, dtype=float)
+        self.steering_rates = np.zeros(4, dtype=float)
+        self.steering_tau_s = max(0.0, float(steering_tau_s))
+        self.pivot_eccentricity_x_m = float(pivot_eccentricity_x_m)
+        self.drift_std_m = max(0.0, float(drift_std_m))
+        self.rng = np.random.default_rng(seed)
+        self.localization_drift = np.zeros(2)
+        self.last_twist = np.zeros(2)
+
+    @staticmethod
+    def fallback_inverse(vx, wz):
+        xs = np.array([0.28, 0.28, -0.28, -0.28])
+        ys = np.array([0.135, -0.135, 0.135, -0.135])
+        return np.arctan2(wz * xs, vx - wz * ys)
+
+    def inverse(self, vx, wz):
+        try:
+            from n01_live_navigation.hive2_kinematics import inverse
+            return np.asarray(inverse((vx, 0.0, wz), self.steering, self.steering_rates)[0])
+        except (ImportError, OSError, ValueError):
+            return self.fallback_inverse(vx, wz)
+
+    def step(self, vx, wz, dt=0.02):
+        if not all(math.isfinite(v) for v in (vx, wz, dt)) or dt <= 0:
+            raise ValueError("invalid kinematic input")
+        target = self.inverse(vx, wz)
+        previous = self.steering.copy()
+        alpha = 1.0 if self.steering_tau_s <= 0 else 1.0 - math.exp(-dt / self.steering_tau_s)
+        self.steering += alpha * np.array([_wrap(a - b) for a, b in zip(target, self.steering)])
+        self.steering_rates = (self.steering - previous) / dt
+        # Steering lag attenuates yaw while preserving requested longitudinal speed.
+        demand = float(np.linalg.norm(target))
+        response = 1.0 if demand < 1e-7 else min(1.0, float(np.linalg.norm(self.steering)) / demand)
+        actual_wz = wz * response
+        yaw_mid = self.pose[2] + 0.5 * actual_wz * dt
+        # A body reference offset from the instantaneous pivot traces a small arc.
+        local_vx = vx
+        local_vy = self.pivot_eccentricity_x_m * actual_wz
+        self.pose[0] += (local_vx * math.cos(yaw_mid) - local_vy * math.sin(yaw_mid)) * dt
+        self.pose[1] += (local_vx * math.sin(yaw_mid) + local_vy * math.cos(yaw_mid)) * dt
+        self.pose[2] = _wrap(self.pose[2] + actual_wz * dt)
+        if self.drift_std_m:
+            self.localization_drift += self.rng.normal(0.0, self.drift_std_m * math.sqrt(dt), 2)
+        self.last_twist[:] = (vx, actual_wz)
+        return self.pose.copy(), self.steering.copy()
+
+    def localization_pose(self):
+        value = self.pose.copy()
+        value[:2] += self.localization_drift
+        return value

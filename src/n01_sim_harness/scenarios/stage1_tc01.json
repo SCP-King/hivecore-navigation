@@ -1,0 +1,34 @@
+{
+  "name": "stage1_tc01",
+  "map": "mapping_lite_20261203_124615_248",
+  "cases": [
+    {
+      "id": "TC-01a",
+      "description": "Static corridor point-to-point",
+      "start": [2.725, 7.725, 0.0],
+      "goal": [1.675, 14.825, 1.5707963267948966],
+      "dynamic_obstacles": [],
+      "timeout_s": 90.0,
+      "expect": {"result": "ARRIVED", "max_speed_mps": 1.0, "astar_max_ms": 500.0}
+    },
+    {
+      "id": "TC-01b",
+      "description": "Long turning route near the authoritative boundary",
+      "start": [-6.475, 2.425, 1.5707963267948966],
+      "goal": [-14.875, -0.425, -2.8143434188408563],
+      "dynamic_obstacles": [],
+      "timeout_s": 120.0,
+      "expect": {"result": "ARRIVED", "max_speed_mps": 1.0, "astar_max_ms": 500.0}
+    },
+    {
+      "id": "TC-01c",
+      "description": "Goal in authoritative unknown outside-map space",
+      "start": [-9.425, -10.625, -1.5707963267948966],
+      "goal": [-11.975, -16.875, -1.5707963267948966],
+      "dynamic_obstacles": [],
+      "timeout_s": 20.0,
+      "rejection_observe_s": 12.0,
+      "expect": {"result": "REJECTED", "max_speed_mps": 1.0, "astar_max_ms": 500.0}
+    }
+  ]
+}
