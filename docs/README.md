@@ -1,6 +1,6 @@
 # N-01 导航项目文档索引
 
-> 更新：2026-12-02。`docs/` 根目录只保留当前日常开发、实车运行、调参和验收所需的核心文档（以及被集成测试直接引用的参考文档）；历史架构草稿、重复总览和阶段性复盘统一归档至 `docs/archive/`。
+> 更新：2026-12-08。`docs/` 根目录保留当前日常开发、实车运行、调参和验收所需的核心文档、集成测试引用的参考文档与当前交付复盘。历史架构草稿、重复总览和早期复盘统一归档至 `docs/archive/`。
 
 ---
 
@@ -28,6 +28,8 @@
 | [acceptance_checklist_customer.md](acceptance_checklist_customer.md) | 按甲方需求规格书 V1.1 整理的验收清单 |
 | [navigation.md](navigation.md) | 导航算法与位姿连续性参考（被 `test_fast_lio2_integration_contract.py` 引用） |
 | [validation.md](validation.md) | 阶段性验证结果与契约记录（被 `test_four_stage_delivery.py` 引用） |
+| [甲方需求完成清单与仿真交付报告](acceptance_delivery_20261207/甲方需求完成清单与仿真交付报告.md) | 甲方需求逐项核对、仿真验收证据和现场待确认项 |
+| [工程复盘](LESSONS_LEARNED_20261207.md) | Stage 1–3、SLAM 升级与高帧率 3D 验收的工程经验 |
 
 ---
 

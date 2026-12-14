@@ -15,15 +15,6 @@ SCHEMA = 'n01.teach_route.v1'
 
 
 def map_identity(path, geometry_path=None):
-    session = str(path).startswith('session://')
-    if session:
-        value=str(path)
-        if len(value)!=42 or any(c not in '0123456789abcdef' for c in value[10:]):
-            raise ValueError('实时地图会话标识无效')
-        result={'path':value,'sha256':hashlib.sha256(value.encode()).hexdigest(),
-                'frame':'map','pose_child_frame':'base_link','scope':'live_session'}
-        if geometry_path is not None:result['geometry_sha256']=hashlib.sha256(Path(geometry_path).read_bytes()).hexdigest()
-        return result
     path = Path(path).resolve(strict=True)
     digest = hashlib.sha256()
     with path.open('rb') as stream:
@@ -64,7 +55,7 @@ def validate(route, current_map=None):
     if route['map'].get('pose_child_frame')!='base_link':
         raise ValueError('路线机身参考帧不匹配')
     identity=route['map']
-    if (not isinstance(identity.get('path'),str) or not (Path(identity['path']).is_absolute() or (identity.get('scope')=='live_session' and identity['path'].startswith('session://')))
+    if (not isinstance(identity.get('path'),str) or not Path(identity['path']).is_absolute()
             or not isinstance(identity.get('sha256'),str) or len(identity['sha256'])!=64
             or any(c not in '0123456789abcdef' for c in identity['sha256'])):
         raise ValueError('路线地图标识无效')
@@ -72,6 +63,8 @@ def validate(route, current_map=None):
         raise ValueError('路线绑定的地图路径/内容已变化，请在当前地图重新示教')
     if not isinstance(route.get('points'),list) or not 1<=len(route['points'])<=500:
         raise ValueError('路线需要1～500个有效目标点')
+    if route.get('source', 'measured') not in ('measured', 'map'):
+        raise ValueError('路线来源无效')
     for p in route['points']:
         try:
             waypoint(**p)
@@ -84,16 +77,25 @@ def validate(route, current_map=None):
     return route
 
 
+def route_data(name, identity, points, return_to_start=False,
+               orientation_timing='after_arrival', source='measured'):
+    now = datetime.now(timezone.utc)
+    prefix = '地图巡航' if source == 'map' else '手动路线'
+    return validate({
+        'schema': SCHEMA, 'name': str(name).strip()[:80] or f'{prefix}-{now.astimezone():%m%d-%H%M%S}',
+        'id': uuid.uuid4().hex, 'created_utc': now.isoformat(), 'source': source,
+        'map': dict(identity), 'points': [waypoint(**p) for p in points],
+        'return_to_start': bool(return_to_start), 'orientation_timing': orientation_timing,
+    })
+
+
 class RouteStore:
     def __init__(self, directory):
         self.directory=Path(directory)
 
-    def save(self, name, identity, points, return_to_start=False, orientation_timing="after_arrival"):
-        route={'schema':SCHEMA,'name':str(name).strip()[:80] or '示教路线',
-               'id':uuid.uuid4().hex,'created_utc':datetime.now(timezone.utc).isoformat(),
-               'map':dict(identity),'points':[waypoint(**p) for p in points],
-               'return_to_start':bool(return_to_start), 'orientation_timing':orientation_timing}
-        validate(route)
+    def save(self, name, identity, points, return_to_start=False,
+             orientation_timing="after_arrival", source='measured'):
+        route = route_data(name, identity, points, return_to_start, orientation_timing, source)
         self.directory.mkdir(parents=True,exist_ok=True)
         path=self.directory/(uuid.uuid4().hex+'.json')
         tmp=None
@@ -167,40 +169,63 @@ class TeachingSession:
         self.busy=False
         self.loaded=None
         self.loaded_path=None
+        self.source='measured'
 
     @property
     def active(self):
         return self.identity is not None
 
-    def begin(self, identity):
+    def begin(self, identity, source='measured'):
         if self.active:
             raise ValueError('已有未保存示教，请先保存或放弃')
         self.identity=dict(identity)
         self.points=[]
+        self.source=source
+
+    def add_map_point(self, x, y, yaw, name='', wait_s=0.):
+        if not self.active or self.source != 'map':
+            raise ValueError('请先新建地图巡航路线')
+        self._append(name, x, y, 0., yaw, wait_s)
+
+    def _append(self, name, x, y, z, yaw, wait_s, state=None):
+        if len(self.points) >= 500:
+            raise ValueError('每条路线最多500个站点')
+        name = str(name or '').strip() or f'站点{len(self.points)+1}'
+        self.points.append(waypoint(name, x, y, z, yaw, wait_s, state=state))
+
+    def temporary_route(self, name, return_to_start=False):
+        if not self.active or self.source != 'map' or len(self.points) < 2:
+            raise ValueError('请先在地图上设置至少两个巡航站点')
+        return route_data(name, self.identity, self.points, return_to_start, source=self.source)
 
     def record(self, identity, before, after, name, wait_s=0., state=None):
-        if not self.active:
+        if not self.active or self.source != 'measured':
             raise ValueError('请先开始示教')
         if identity!=self.identity:
             raise ValueError('地图或安装模型已改变，请重新示教')
-        if len(self.points)>=500:
-            raise ValueError('每条路线最多500个站点')
         if len(before)!=4 or len(after)!=4 or not all(math.isfinite(v) for v in (*before,*after)):
             raise ValueError('示教位姿无效')
         if (math.dist(before[:3],after[:3])>.02 or
                 abs(math.atan2(math.sin(after[3]-before[3]),math.cos(after[3]-before[3])))>math.radians(3)):
             raise ValueError('机器人或定位尚未稳定，请停车后重新记录')
-        self.points.append(waypoint(name,*after,wait_s,state=state))
+        self._append(name, *after, wait_s, state)
 
     def undo(self):
         if not self.active or not self.points:
             raise ValueError('没有可撤销的示教点')
         self.points.pop()
 
+    def rename_point(self, index, name):
+        if not self.active or not 0 <= index < len(self.points):
+            raise ValueError('请从草稿中选择一个站点')
+        self.points[index]['name'] = str(name or '').strip()[:80] or f'站点{index+1}'
+
     def save(self,store,name,identity,return_to_start=False):
         if not self.active or identity!=self.identity:
             raise ValueError('示教未开始或地图/安装模型已经变化')
-        path=store.save(name,self.identity,self.points,return_to_start)
+        if self.source == 'map' and len(self.points) < 2:
+            raise ValueError('请先在地图上设置至少两个巡航站点')
+        path=store.save(name,self.identity,self.points,return_to_start,source=self.source)
         self.discard()  # Only discard after an atomic save succeeded.
         return path
 

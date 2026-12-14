@@ -20,6 +20,8 @@ import struct
 
 import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.impl.implementation_singleton import rclpy_implementation
 from nav_msgs.msg import OccupancyGrid
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
@@ -266,9 +268,13 @@ class StaticMapNode(Node):
         if not self._pcd_path:
             return None
         pcd = Path(self._pcd_path)
+        stem = pcd.stem
         candidates = [
-            pcd.parent.parent / "occupancy_grid_maps" / f"{pcd.stem}.pgm",
-            pcd.parent / f"{pcd.stem}.pgm",
+            pcd.parent.parent.parent / "occupancy_grid_maps" / stem / f"{stem}.pgm",
+            pcd.parent.parent / "occupancy_grid_maps" / stem / f"{stem}.pgm",
+            pcd.parent.parent.parent / "occupancy_grid_maps" / f"{stem}.pgm",
+            pcd.parent.parent / "occupancy_grid_maps" / f"{stem}.pgm",
+            pcd.parent / f"{stem}.pgm",
         ]
         for c in candidates:
             if c.is_file() and c.with_suffix(".json").is_file():
@@ -346,18 +352,19 @@ class StaticMapNode(Node):
 
 def main(args=None):
     rclpy.init(args=args)
+    node = None
     try:
         node = StaticMapNode()
-        try:
-            rclpy.spin(node)
-        finally:
-            node.destroy_node()
-    except Exception as e:
-        import sys
-        print(f"[n01_static_map] fatal: {e}", file=sys.stderr)
-        raise
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    except rclpy_implementation.RCLError:
+        if rclpy.ok():
+            raise
     finally:
-        rclpy.shutdown()
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

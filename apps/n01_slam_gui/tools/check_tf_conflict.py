@@ -28,6 +28,7 @@ from rclpy.node import Node                      # noqa: E402
 from rclpy.qos import (DurabilityPolicy, QoSProfile,  # noqa: E402
                        ReliabilityPolicy)
 from tf2_msgs.msg import TFMessage               # noqa: E402
+from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
 WATCH = [
     ("base_footprint", "base_link"),
@@ -50,6 +51,8 @@ def main() -> int:
     seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 5.0
     rclpy.init()
     node = Node(f"n01_tf_probe_{os.getpid()}")
+    tf_buffer = Buffer(cache_time=Duration(seconds=max(10.0, seconds + 1.0)))
+    tf_listener = TransformListener(tf_buffer, node, spin_thread=False)
 
     seen = {}   # (topic, parent, child) -> {z: count}
 
@@ -111,6 +114,15 @@ def main() -> int:
                 continue
             detail = "、".join(f"z={z} × {n}" for z, n in sorted(zc.items()))
             print(f"  {p}→{c:12s} [{topic}] {detail}")
+
+    print("\n========== TF2 合成可达性 ==========")
+    try:
+        composed = tf_buffer.lookup_transform("imu_link", "base_link", rclpy.time.Time())
+        tr = composed.transform.translation
+        print("  ✓ base_link→imu_link 可经 TF 树合成 "
+              f"(imu<-base: x={tr.x:.4f}, y={tr.y:.4f}, z={tr.z:.4f})")
+    except TransformException as exc:
+        print(f"  ✗ base_link→imu_link 不可达: {exc}")
 
     node.destroy_node()
     rclpy.shutdown()

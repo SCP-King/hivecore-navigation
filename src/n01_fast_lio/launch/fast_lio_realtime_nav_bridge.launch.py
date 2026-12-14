@@ -6,6 +6,7 @@ navigation data from another map session.
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
@@ -59,22 +60,30 @@ def generate_launch_description():
             "odom_child_frame": "base_link", "map_frame": "map",
             "body_frame": "base_link", "planner_body_frame": "base_link",
         }],
+        condition=IfCondition(LaunchConfiguration("enable_nav_bridge")),
     )
     ground = Node(package="n01_live_navigation", executable="n01_ground_reference",
                   name="n01_ground_reference", output="screen",
                   parameters=[{"map_topics": ["/cloud"],
                                "fit_radius_m": 6.0,
-                               "latched_map_topics": ["/n01/fast_lio/reference_map"]}])
+                               "latched_map_topics": ["/n01/fast_lio/reference_map"]}],
+                  condition=IfCondition(LaunchConfiguration("enable_nav_bridge")))
     wheels = Node(package='n01_live_navigation', executable='n01_wheel_joint_state',
                   name='n01_wheel_joint_state', output='screen')
     return LaunchDescription([
         wheels,
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument(
+            "enable_nav_bridge", default_value="true",
+            description=("Start n01_live_scan_bridge and n01_ground_reference. "
+                         "Disable for low-CPU pure mapping; realtime remains "
+                         "backward compatible by default.")),
+        DeclareLaunchArgument(
             "map_file_path",
             default_value="/home/demo/lyy/n01_runtime/slam/fast_lio_realtime_map.pcd"),
         LogInfo(msg=(
             "[N-01 FAST-LIO2 realtime] live session origin is map; mapping, "
-            "normalized pose/status and SCAN cloud bridge are active together.")),
+            "normalized pose/status are active; navigation bridge is controlled "
+            "by enable_nav_bridge.")),
         mapping, pose_adapter, adapter, bridge, ground,
     ])

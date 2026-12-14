@@ -36,6 +36,8 @@ copy_clean() {
 copy_clean "${REPO_ROOT}/src/scan_planner" "${STAGE}/src/scan_planner"
 copy_clean "${REPO_ROOT}/src/n01_live_navigation" "${STAGE}/src/n01_live_navigation"
 copy_clean "${REPO_ROOT}/src/n01_static_map" "${STAGE}/src/n01_static_map"
+copy_clean "${REPO_ROOT}/src/n01_scan_dynacbf_bridge" "${STAGE}/src/n01_scan_dynacbf_bridge"
+copy_clean "${REPO_ROOT}/src/n01_command_observer" "${STAGE}/src/n01_command_observer"
 cp "${REPO_ROOT}/config/navigation.yaml" "${STAGE}/config/navigation.yaml"
 
 cat > "${STAGE}/build.sh" <<'EOF'

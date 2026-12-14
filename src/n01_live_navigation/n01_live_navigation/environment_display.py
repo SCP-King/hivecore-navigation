@@ -4,6 +4,7 @@ import json
 import time
 import numpy as np
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data
 from geometry_msgs.msg import Point
@@ -184,10 +185,4 @@ class EnvironmentDisplay(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node=EnvironmentDisplay()
-    try:rclpy.spin(node)
-    except KeyboardInterrupt:pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():rclpy.shutdown()
+    run_node_gracefully(EnvironmentDisplay, args)

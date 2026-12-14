@@ -54,6 +54,10 @@ class FastLio2IntegrationContract(unittest.TestCase):
         self.assertIn("tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);", patcher)
         self.assertIn("common.map_frame_id", patcher)
         self.assertIn("common.imu_frame_id", patcher)
+        self.assertIn("N01_LIVE_POINTCLOUD2_COMPAT_V1", patcher)
+        self.assertIn("double timestamp", patcher)
+        self.assertIn("std::stable_sort", patcher)
+        self.assertIn("bool save_to_pcd()", patcher)
 
     def test_build_reuses_hive2_livox_overlay_without_stale_setup_chain(self):
         build = self.read("scripts/build_n01_fast_lio2.sh")

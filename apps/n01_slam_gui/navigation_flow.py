@@ -57,7 +57,11 @@ REASONS={
  'reverse_native_model_rejected':'原生模型拒绝倒车',
  'safety_hold_released':'安全保持已解除',
  'feedback_timeout':'反馈等待超时',
- 'replan_timeout':'重规划等待超时',
+ 'replan_timeout':'重规划响应超时，保持零速',
+ 'no_escape_route_operator':'当前通道受阻且没有安全绕行路线，保持零速等待',
+ 'forward_corridor_blocked':'前方通道仍有障碍，正在重规划',
+ 'confirming_corridor_clearance':'正在连续确认前方通道已清空',
+ 'waiting_for_pose_convergence':'停车后等待定位收敛',
  'steering_timeout':'转向等待超时',
  'alignment_timeout':'对准等待超时',
  'settling_after_rotation':'旋转后停稳确认',
@@ -66,6 +70,11 @@ REASONS={
  'heading_changed_during_settle':'停稳期间朝向变化，重新对准',
  'final_approach_distance_increased':'最终进近距离变大，重新规划',
  'final_approach_no_safe_direct_command':'最终进近无安全直行指令',
+ 'waiting_for_recovered_scene':'定位已恢复，等待恢复后的新场景',
+ 'waiting_for_measured_arrival':'等待停车后的新定位和底盘反馈确认到达',
+ 'blocked_pivot_forward_detour_required':'旋转扫掠受阻，等待向前绕行轨迹',
+ 'waiting_for_replan':'正在根据最新场景等待重新规划安全轨迹',
+ 'static_pcd_drift_detected':'检测到静态底图漂移，导航已暂停；请先重定位',
  'native wheel model rejected rotation at all feasible rates':'原生模型拒绝所有可行旋转',
  'waiting for full-azimuth scan':'等待全向扫描覆盖',
  'rotation swept volume occupied; SCAN replan requested':'旋转扫掠体积被占用，请求重规划',
@@ -305,6 +314,24 @@ def describe(reason):
     return text
 
 
+def describe_execution_reason(state, reason):
+    """Describe execution holds, using the state when a reason is absent/unknown."""
+    state = str(state or "").strip().upper()
+    raw = str(reason or "").strip()
+    described = describe(raw) if raw else ""
+    state_fallbacks = {
+        "WAITING_FOR_REPLAN": "正在根据最新场景等待重新规划安全轨迹",
+        "FINAL_APPROACH": "正在低速完成终点进近",
+        "SAFETY_HOLD": "安全条件尚未恢复，保持零速等待",
+        "WAITING_FOR_FEEDBACK": "等待底盘反馈与场景就绪",
+        "WAITING_FOR_STEERING": "等待底盘转向模型给出可行解",
+    }
+    fallback_state = state or raw.upper()
+    if raw and raw.upper() != fallback_state and not described.startswith("未登记原因"):
+        return described
+    return state_fallbacks.get(fallback_state, described or "当前状态已说明等待原因")
+
+
 def build_flow(goal_id,planning=None,review=None,execution=None,scene=None,readiness=None,
                task=None,running=False,ages=None):
     planning=dict(planning or {});review=dict(review or {});execution=dict(execution or {})
@@ -353,12 +380,14 @@ def build_flow(goal_id,planning=None,review=None,execution=None,scene=None,readi
     es_zh=EXEC_STATE_LABELS.get(es, describe(es) if es else '')
     moving=es in ('MOVING','ROTATING','ALIGN_PATH','ALIGN','FINAL_APPROACH','REVERSING','SETTLING','VERIFYING_ARRIVAL')
     exec_reason=execution.get('reason','')
+    exec_reason_zh=describe_execution_reason(es,exec_reason)
     if moving:
-        exec_detail=f'{es_zh}（{describe(exec_reason)}）' if exec_reason else (es_zh or '正在执行当前轨迹')
+        exec_detail=f'{es_zh}（{exec_reason_zh}）' if exec_reason else (es_zh or '正在执行当前轨迹')
     elif es=='ARRIVED':
         exec_detail='已到达目标并停稳'
     elif execution:
-        exec_detail=f'{es_zh}：{describe(exec_reason)}' if (es_zh and exec_reason) else (describe(exec_reason) if exec_reason else es_zh)
+        exec_detail=(f'{es_zh}：{exec_reason_zh}' if (es_zh and exec_reason)
+                     else (exec_reason_zh if exec_reason else es_zh))
     else:
         exec_detail='执行器未运行或没有本次目标反馈'
     add('execution','跟踪执行','active'if moving else'done'if es=='ARRIVED'else'waiting'if execution else'idle',
@@ -374,7 +403,7 @@ def build_flow(goal_id,planning=None,review=None,execution=None,scene=None,readi
     if review.get('reason')and not admitted:causes.append(describe(review['reason']))
     if execution.get('reason')and not moving and es!='ARRIVED':
         prefix=(f'{es_zh}：' if es_zh else '')
-        causes.append(prefix+describe(execution['reason']))
+        causes.append(prefix+describe_execution_reason(es,execution['reason']))
     rejection=execution.get('trajectory_rejection',{})
     if rejection and not moving and es!='ARRIVED':
         src_r=rejection.get('source_reason','')

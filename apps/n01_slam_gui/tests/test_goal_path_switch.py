@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace as S
 from unittest.mock import Mock
 
+import pytest
+
 def test_waits_for_matching_endpoint_after_newly_stamped_previous_path():
  source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
  function=next(n for n in ast.parse(source).body if isinstance(n,ast.AsyncFunctionDef)and n.name=='send_goal')
@@ -13,6 +15,7 @@ def test_waits_for_matching_endpoint_after_newly_stamped_previous_path():
  calls=[]
  async def sleep(_):
   calls.append(1)
+  state.goal_status={"goal_id":999,"goal_received":True,"last_goal_accepted":False,"goal_event_age_s":.2}
   state.global_success_ns=2000
   state.global_goal_distance=.52 if len(calls)==1 else 0.
   state.plan_success_ns=3000
@@ -21,7 +24,7 @@ def test_waits_for_matching_endpoint_after_newly_stamped_previous_path():
  ui['goal_result']=S(set_text=Mock())
  scope={'TASK_STATE':S(active=False),'STATE':state,'UI':ui,'WORKER':S(request_goal=Mock()),
         'ui':S(notify=Mock()),'math':math,'time':time,'os':__import__('os'),
-        'asyncio':S(sleep=sleep),'_confirm':confirm,'push_log':Mock(),
+        'asyncio':S(sleep=sleep),'_goal_send_blocker':lambda:'','_confirm':confirm,'push_log':Mock(),
         'draw_grid':Mock()}
  exec(compile(ast.Module(body=[function],type_ignores=[]),'gui_goal','exec'),scope)
  asyncio.run(scope['send_goal']())
@@ -31,7 +34,9 @@ def test_waits_for_matching_endpoint_after_newly_stamped_previous_path():
  assert len(calls)>=3
 
 
-def test_backend_failure_is_reported_without_waiting_for_three_minute_timeout():
+@pytest.mark.parametrize("source", ["planner", "goal_gate"])
+def test_backend_failure_is_reported_without_waiting_for_three_minute_timeout(source):
+ failure_source = source
  source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
  function=next(n for n in ast.parse(source).body if isinstance(n,ast.AsyncFunctionDef)and n.name=='send_goal')
  state=S(lock=threading.Lock(),ros_ready=True,control_pose=(0.,0.,0.),plan_pending=False,global_pending=False,
@@ -40,18 +45,23 @@ def test_backend_failure_is_reported_without_waiting_for_three_minute_timeout():
  calls=[]
  async def sleep(_):
   calls.append(1)
-  state.planning_status={'goal_id':state.plan_goal_ns,'phase':'GLOBAL_FAILED','reason':'goal_occupied'}
+  if failure_source == 'goal_gate':
+   state.goal_status={'goal_id':state.plan_goal_ns,'last_goal_accepted':False,
+                      'goal_event_age_s':0.0,'reason':'system_health_missing_or_stale'}
+  else:
+   state.planning_status={'goal_id':state.plan_goal_ns,'phase':'GLOBAL_FAILED','reason':'goal_occupied'}
  async def confirm(*_):return True
  ui={k:S(value=v)for k,v in [('goal_x',1.),('goal_y',0.),('goal_yaw',0)]}
  ui['goal_result']=S(set_text=Mock())
  scope={'TASK_STATE':S(active=False),'STATE':state,'UI':ui,'WORKER':S(request_goal=Mock()),
         'math':math,'time':time,'os':__import__('os'),'asyncio':S(sleep=sleep),
-        '_confirm':confirm,'push_log':Mock(),'notify_user':Mock(),'draw_grid':Mock()}
+        '_goal_send_blocker':lambda:'','_confirm':confirm,'push_log':Mock(),'notify_user':Mock(),'draw_grid':Mock()}
  exec(compile(ast.Module(body=[function],type_ignores=[]),'gui_goal','exec'),scope)
  asyncio.run(scope['send_goal']())
  assert len(calls)==1 and state.goal_failed
  assert not state.plan_pending and not state.global_pending
- assert '终点在膨胀障碍内'in ui['goal_result'].set_text.call_args.args[0]
+ expected = 'Goal Gate 拒绝' if failure_source == 'goal_gate' else '终点在膨胀障碍内'
+ assert expected in ui['goal_result'].set_text.call_args.args[0]
 
 
 def test_accepted_rviz_goal_registers_position_and_heading_for_gui_execution():

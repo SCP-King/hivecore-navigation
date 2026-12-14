@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import rclpy
+from .lifecycle import spin_node_gracefully
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -1208,27 +1209,34 @@ class LiveScanBridge(Node):
         self.diag_pub.publish(String(data=json.dumps(data, sort_keys=True)))
 
 
+    def on_shutdown(self):
+        """Stop the dedicated TF executor while its ROS context is still valid."""
+        import signal
+        # Launch can forward a second signal while cleanup is in progress.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        listener = self.tf_listener
+        listener.executor.shutdown(timeout_sec=2.0)
+        listener.dedicated_listener_thread.join(timeout=2.0)
+        if listener.dedicated_listener_thread.is_alive():
+            self.get_logger().warning("TF executor did not stop within its cleanup deadline")
+
+
 def main(args=None):
     # Keep the context alive until the dedicated TF executor has stopped.
     # rclpy's default SIGINT handler shuts it down before Python cleanup runs.
     from rclpy.signals import SignalHandlerOptions
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
-    node = LiveScanBridge()
+    import signal
+    # SignalHandlerOptions.NO preserves the context for TF-thread cleanup. Make
+    # SIGTERM follow Python's clean KeyboardInterrupt path just like SIGINT.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        rclpy.spin(node)
+        node = LiveScanBridge()
     except KeyboardInterrupt:
-        pass
-    finally:
-        import signal
-        # A process-group interrupt followed by launch's forwarded interrupt
-        # must not interrupt destruction halfway through.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        listener = node.tf_listener
-        listener.executor.shutdown(timeout_sec=2.0)
-        listener.dedicated_listener_thread.join(timeout=2.0)
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
+        return
+    spin_node_gracefully(node)
 
 
 if __name__ == "__main__":

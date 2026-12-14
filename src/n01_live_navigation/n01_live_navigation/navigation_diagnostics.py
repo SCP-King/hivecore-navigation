@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import signal
 import time
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +19,8 @@ from nav_msgs.msg import OccupancyGrid, Odometry, Path as NavPath
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
+
+from .lifecycle import run_node_gracefully
 
 
 TERMINAL = {
@@ -129,9 +130,17 @@ class NavigationDiagnostics(Node):
     def _close_session(self, reason):
         if self.stream is None:
             return
+        stream = self.stream
         try:
-            self._write("session_end", {"reason": reason,
-                                        "duration_s": round(time.monotonic() - self.session_started, 3)})
+            try:
+                self._write("session_end", {
+                    "reason": reason,
+                    "duration_s": round(time.monotonic() - self.session_started, 3),
+                })
+            except Exception:
+                # Context shutdown can make get_clock().now() unavailable. The
+                # summary and stream closure must not depend on ROS still being valid.
+                pass
             summary = {
                 "map_path": self.map_path,
                 "started_wall": self.session_started,
@@ -142,9 +151,12 @@ class NavigationDiagnostics(Node):
             (self.session_dir / "summary.json").write_text(
                 json.dumps(summary, ensure_ascii=False, indent=2, default=str),
                 encoding="utf-8")
-            self.stream.close()
         finally:
-            self.stream = None
+            try:
+                stream.flush()
+                stream.close()
+            finally:
+                self.stream = None
 
     def on_json(self, kind, msg):
         try:
@@ -198,23 +210,13 @@ class NavigationDiagnostics(Node):
         self.last_grid = now
         self._write(kind, _grid_summary(msg))
 
+    def on_shutdown(self):
+        """Finalize events.jsonl and atomically close its summary on exit."""
+        self._close_session("shutdown")
+
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = NavigationDiagnostics()
-    stopping = [False]
-    def _stop(*_):
-        stopping[0] = True
-    signal.signal(signal.SIGINT, _stop)
-    signal.signal(signal.SIGTERM, _stop)
-    try:
-        while rclpy.ok() and not stopping[0]:
-            rclpy.spin_once(node, timeout_sec=0.2)
-    finally:
-        node._close_session("shutdown")
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_node_gracefully(NavigationDiagnostics, args)
 
 
 if __name__ == "__main__":

@@ -4,34 +4,22 @@ import math
 import yaml
 
 
-def is_realtime_backend(mode, running=True, map_mode=None):
-    return bool(running and mode in ('mapping', 'fast_lio_realtime')
-                and map_mode != 'offline')
-
-
-def slam_selection(fast_lio, task, realtime):
-    """Offline mapping/localization or one realtime SLAM session."""
+def slam_selection(fast_lio, task):
+    """Describe a mapping or PCD localization task."""
     if task not in ('建图', '定位'):
         raise ValueError('未知建图定位任务')
-    if realtime and task != '建图':
-        raise ValueError('实时模式统一启动SLAM（建图与位姿估计），不单独启动定位')
+    mapping = task == '建图'
     return dict(backend='fast_lio' if fast_lio else 'vendor', task=task,
-                map_mode='realtime' if realtime else 'offline',
-                engine_mode=('realtime' if fast_lio else 'mapping') if realtime
-                            else ('mapping' if task == '建图' else 'loc'),
-                record_bag=task == '建图', needs_pcd=not realtime and task == '定位',
-                navigation_allowed=realtime or task == '定位')
+                engine_mode='mapping' if mapping else 'loc',
+                record_bag=mapping, needs_pcd=not mapping, navigation_allowed=not mapping)
 
 
-def workflow_help(fast_lio, realtime):
+def workflow_help(fast_lio):
     backend = '自部署 FAST-LIO2' if fast_lio else '甲方 SLAM3D Lite'
-    if realtime:
-        return dict(summary=f'{backend} · 实时SLAM（建图＋位姿估计）',
-                    workflow='① 启动实时SLAM → 等待点云与位姿就绪、同步地面 → ② 手动启动导航 → 选点规划 → ③ 手动启动行驶。无需加载旧PCD或重定位。',
-                    map_action='实时模式无需加载历史地图', needs_pcd=False)
     return dict(summary=f'{backend} · 离线地图流程',
-                workflow='① 建图并结束保存PCD（已有地图可跳过）→ ② 加载地图定位并进入跟踪 → ③ 手动启动导航 → 选点规划后手动启动行驶。',
-                map_action='选择/加载 PCD 地图', needs_pcd=True)
+                workflow='① 选择 PCD → ② 启动定位并自动加载 PCD/重定位 → '
+                         '③ 启动导航并实时融合地图；停止导航时可保存更新后的地图。',
+                map_action=localization_help(fast_lio)['map_action'])
 
 
 def mapping_ready(status, receive_age):
@@ -48,29 +36,17 @@ def mapping_ready(status, receive_age):
                 and receive_age is not None and 0 <= receive_age <= 1.0)
 
 
-def localization_help(fast_lio=False, realtime=False):
-    if not fast_lio and realtime:
-        return {
-            'summary': '甲方 SLAM3D Lite · 实时建图导航，使用本次运行坐标系',
-            'workflow': '启动建图 → 等待位姿与实时点云就绪 → 同步地面 → 启动导航 → 地图选点规划；无需加载旧 PCD 或重定位。',
-            'map_action': '② 实时建图无需加载历史地图',
-        }
-    if fast_lio and realtime:
-        return {
-            'summary': '自部署 FAST-LIO2 · 实时建图定位，使用本次运行地图',
-            'workflow': '启动实时建图定位 → 数据链就绪 → 启动导航；无需加载历史 PCD 或 bag。',
-            'map_action': '② 历史地图不适用',
-        }
+def localization_help(fast_lio=False):
     if fast_lio:
         return {
             'summary': '自部署 FAST-LIO2 · 离线地图定位，PCD + 当前雷达 / IMU',
-            'workflow': '先选择 PCD → 启动定位 → RViz 设置初始位姿 → ICP 匹配后自动跟踪 → 启动导航。更换 PCD 需先停止后端。',
-            'map_action': '② 选择参考地图（启动时加载）',
+            'workflow': '先选择 PCD → 启动定位自动执行 3D-BBS/ICP → 设置初始位姿 → 自动跟踪 → 启动导航。运行中可“加载/切换地图”。',
+            'map_action': '加载/切换地图（自动重启 FAST-LIO2 定位 desk）',
         }
     return {
         'summary': '甲方 SLAM3D Lite · 离线地图定位，PCD + 当前雷达 / IMU',
-        'workflow': '启动定位 → 加载 PCD → RViz 设置初始位姿 → 匹配成功后进入跟踪 → 启动导航。',
-        'map_action': '② 加载 PCD 地图',
+        'workflow': '先选择 PCD → 启动定位自动加载 PCD 并激活重定位 → 设置初始位姿 → 匹配成功后进入跟踪 → 启动导航。',
+        'map_action': '加载/切换地图（load_map → activate_localization）',
     }
 
 

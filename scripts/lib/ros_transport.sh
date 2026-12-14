@@ -19,6 +19,12 @@ n01_configure_project_transport() {
   fi
   if [[ "$selected" != rmw_cyclonedds_cpp ]]; then
     export RMW_IMPLEMENTATION="$selected"
+    if [[ "$selected" == rmw_fastrtps_cpp || "$selected" == rmw_fastrtps_dynamic_cpp ]]; then
+      # Match the chassis stack (/opt/hivecore/hive2-motion/.../hivecore_ros_env.sh):
+      # disable FastDDS SHM transport so mixed SHM+UDPv4 subscribers never deadlock
+      # pure-UDPv4 TRANSIENT_LOCAL publishers (e.g. chassis robot_state_publisher).
+      export FASTDDS_BUILTIN_TRANSPORTS="${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}"
+    fi
     return 0
   fi
   if [[ ! -r "$prefix/lib/librmw_cyclonedds_cpp.so" || ! -r "$prefix/lib/x86_64-linux-gnu/libddsc.so.0" ]]; then

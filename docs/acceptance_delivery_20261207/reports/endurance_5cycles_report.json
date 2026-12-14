@@ -1,0 +1,967 @@
+{
+  "schema": "n01.endurance_report.v1",
+  "status": "PASS",
+  "reason": "",
+  "ros_domain_id": 216,
+  "requested_cycles": 5,
+  "arrived_cycles": 5,
+  "max_minutes": 15.0,
+  "duration_s": 411.971,
+  "map_pgm": "/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.pgm",
+  "map_meta": "/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.json",
+  "leftover_process_groups": [],
+  "cycles": [
+    {
+      "cycle": 1,
+      "result": "ARRIVED",
+      "arrived": true,
+      "duration_s": 74.984,
+      "final_pos_err_m": 0.0331,
+      "min_clearance_m": 0.3129354770570242,
+      "collision_count": 0,
+      "out_of_boundary_count": 0,
+      "obstacle_kind": "pedestrian",
+      "processes_alive": true,
+      "missing_process_pids": [],
+      "process_health": {
+        "real_stack": {
+          "alive": true,
+          "rss_mb": 2024.586,
+          "members": [
+            {
+              "pid": 317609,
+              "command": "ros2",
+              "rss_mb": 55.40234375
+            },
+            {
+              "pid": 317678,
+              "command": "n01_environment",
+              "rss_mb": 60.9765625
+            },
+            {
+              "pid": 317680,
+              "command": "n01_robot_footp",
+              "rss_mb": 538.05078125
+            },
+            {
+              "pid": 317682,
+              "command": "n01_perception_",
+              "rss_mb": 60.859375
+            },
+            {
+              "pid": 317684,
+              "command": "n01_trajectory_",
+              "rss_mb": 63.3203125
+            },
+            {
+              "pid": 317686,
+              "command": "static_map_node",
+              "rss_mb": 71.234375
+            },
+            {
+              "pid": 317688,
+              "command": "n01_live_runtim",
+              "rss_mb": 60.15625
+            },
+            {
+              "pid": 317690,
+              "command": "n01_live_safety",
+              "rss_mb": 56.609375
+            },
+            {
+              "pid": 317692,
+              "command": "n01_live_dynami",
+              "rss_mb": 64.328125
+            },
+            {
+              "pid": 317695,
+              "command": "n01_hive2_traje",
+              "rss_mb": 548.890625
+            },
+            {
+              "pid": 317699,
+              "command": "n01_live_goal_g",
+              "rss_mb": 57.734375
+            },
+            {
+              "pid": 317701,
+              "command": "n01_navigation_",
+              "rss_mb": 59.5
+            },
+            {
+              "pid": 317710,
+              "command": "n01_run_cmd_log",
+              "rss_mb": 57.43359375
+            },
+            {
+              "pid": 317712,
+              "command": "scan_planner_no",
+              "rss_mb": 270.08984375
+            }
+          ]
+        },
+        "sim_world": {
+          "alive": true,
+          "rss_mb": 144.309,
+          "members": [
+            {
+              "pid": 317610,
+              "command": "ros2",
+              "rss_mb": 31.44921875
+            },
+            {
+              "pid": 317618,
+              "command": "sim_world_node",
+              "rss_mb": 112.859375
+            }
+          ]
+        },
+        "controller": {
+          "alive": true,
+          "rss_mb": 60.855,
+          "members": [
+            {
+              "pid": 317611,
+              "command": "ros2",
+              "rss_mb": 31.078125
+            },
+            {
+              "pid": 317619,
+              "command": "n01_navigation_",
+              "rss_mb": 29.77734375
+            }
+          ]
+        }
+      },
+      "peak_rss_mb": {
+        "real_stack": 2025.125,
+        "sim_world": 144.309,
+        "controller": 60.855
+      },
+      "astar_calls": 14,
+      "astar_p50_ms": 17.0,
+      "astar_p95_ms": 31.1,
+      "astar_max_ms": 31.1,
+      "legs": [
+        {
+          "id": "cycle-01-north",
+          "direction": "north",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 40.534,
+          "final_pos_err_m": 0.0309,
+          "min_clearance_m": 0.3231330883736955,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": true,
+          "dynamic_obstacles": [
+            {
+              "kind": "pedestrian",
+              "name": "oncoming_pedestrian",
+              "x": 2.2,
+              "y": 13.8,
+              "yaw": -1.5707963267948966,
+              "vy": -0.55,
+              "trigger_robot_y_min": 8.8,
+              "max_travel_s": 10.0
+            }
+          ],
+          "astar_samples_ms": [
+            31.1,
+            21.2,
+            13.4,
+            14.2,
+            14.2,
+            16.6,
+            18.4,
+            13.7,
+            17.5,
+            27.8,
+            12.3,
+            17.4
+          ],
+          "astar_calls": 12,
+          "astar_p50_ms": 17.0,
+          "astar_p95_ms": 31.1,
+          "astar_max_ms": 31.1
+        },
+        {
+          "id": "cycle-01-south",
+          "direction": "south",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 34.45,
+          "final_pos_err_m": 0.0331,
+          "min_clearance_m": 0.3129354770570242,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": true,
+          "dynamic_obstacles": [
+            {
+              "kind": "pedestrian",
+              "name": "oncoming_pedestrian",
+              "x": 2.2,
+              "y": 8.425,
+              "yaw": 1.5707963267948966,
+              "vy": 0.55,
+              "trigger_robot_y_max": 13.425,
+              "max_travel_s": 10.0
+            }
+          ],
+          "astar_samples_ms": [
+            18.6,
+            13.1
+          ],
+          "astar_calls": 2,
+          "astar_p50_ms": 15.85,
+          "astar_p95_ms": 18.6,
+          "astar_max_ms": 18.6
+        }
+      ]
+    },
+    {
+      "cycle": 2,
+      "result": "ARRIVED",
+      "arrived": true,
+      "duration_s": 77.019,
+      "final_pos_err_m": 0.0341,
+      "min_clearance_m": 2.0,
+      "collision_count": 0,
+      "out_of_boundary_count": 0,
+      "obstacle_kind": null,
+      "processes_alive": true,
+      "missing_process_pids": [],
+      "process_health": {
+        "real_stack": {
+          "alive": true,
+          "rss_mb": 2026.156,
+          "members": [
+            {
+              "pid": 317609,
+              "command": "ros2",
+              "rss_mb": 55.65625
+            },
+            {
+              "pid": 317678,
+              "command": "n01_environment",
+              "rss_mb": 61.25390625
+            },
+            {
+              "pid": 317680,
+              "command": "n01_robot_footp",
+              "rss_mb": 538.05078125
+            },
+            {
+              "pid": 317682,
+              "command": "n01_perception_",
+              "rss_mb": 61.10546875
+            },
+            {
+              "pid": 317684,
+              "command": "n01_trajectory_",
+              "rss_mb": 63.3203125
+            },
+            {
+              "pid": 317686,
+              "command": "static_map_node",
+              "rss_mb": 71.234375
+            },
+            {
+              "pid": 317688,
+              "command": "n01_live_runtim",
+              "rss_mb": 60.15625
+            },
+            {
+              "pid": 317690,
+              "command": "n01_live_safety",
+              "rss_mb": 56.609375
+            },
+            {
+              "pid": 317692,
+              "command": "n01_live_dynami",
+              "rss_mb": 64.328125
+            },
+            {
+              "pid": 317695,
+              "command": "n01_hive2_traje",
+              "rss_mb": 549.1484375
+            },
+            {
+              "pid": 317699,
+              "command": "n01_live_goal_g",
+              "rss_mb": 57.734375
+            },
+            {
+              "pid": 317701,
+              "command": "n01_navigation_",
+              "rss_mb": 59.51953125
+            },
+            {
+              "pid": 317710,
+              "command": "n01_run_cmd_log",
+              "rss_mb": 57.43359375
+            },
+            {
+              "pid": 317712,
+              "command": "scan_planner_no",
+              "rss_mb": 270.60546875
+            }
+          ]
+        },
+        "sim_world": {
+          "alive": true,
+          "rss_mb": 144.309,
+          "members": [
+            {
+              "pid": 317610,
+              "command": "ros2",
+              "rss_mb": 31.44921875
+            },
+            {
+              "pid": 317618,
+              "command": "sim_world_node",
+              "rss_mb": 112.859375
+            }
+          ]
+        },
+        "controller": {
+          "alive": true,
+          "rss_mb": 61.238,
+          "members": [
+            {
+              "pid": 317611,
+              "command": "ros2",
+              "rss_mb": 31.078125
+            },
+            {
+              "pid": 317619,
+              "command": "n01_navigation_",
+              "rss_mb": 30.16015625
+            }
+          ]
+        }
+      },
+      "peak_rss_mb": {
+        "real_stack": 2026.469,
+        "sim_world": 144.309,
+        "controller": 61.238
+      },
+      "astar_calls": 2,
+      "astar_p50_ms": 15.4,
+      "astar_p95_ms": 16.4,
+      "astar_max_ms": 16.4,
+      "legs": [
+        {
+          "id": "cycle-02-north",
+          "direction": "north",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 36.551,
+          "final_pos_err_m": 0.0331,
+          "min_clearance_m": 2.15,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": false,
+          "dynamic_obstacles": [],
+          "astar_samples_ms": [
+            14.4
+          ],
+          "astar_calls": 1,
+          "astar_p50_ms": 14.4,
+          "astar_p95_ms": 14.4,
+          "astar_max_ms": 14.4
+        },
+        {
+          "id": "cycle-02-south",
+          "direction": "south",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 40.468,
+          "final_pos_err_m": 0.0341,
+          "min_clearance_m": 2.0,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": false,
+          "dynamic_obstacles": [],
+          "astar_samples_ms": [
+            16.4
+          ],
+          "astar_calls": 1,
+          "astar_p50_ms": 16.4,
+          "astar_p95_ms": 16.4,
+          "astar_max_ms": 16.4
+        }
+      ]
+    },
+    {
+      "cycle": 3,
+      "result": "ARRIVED",
+      "arrived": true,
+      "duration_s": 90.791,
+      "final_pos_err_m": 0.0349,
+      "min_clearance_m": 0.07694009092951203,
+      "collision_count": 0,
+      "out_of_boundary_count": 0,
+      "obstacle_kind": "agv",
+      "processes_alive": true,
+      "missing_process_pids": [],
+      "process_health": {
+        "real_stack": {
+          "alive": true,
+          "rss_mb": 2026.672,
+          "members": [
+            {
+              "pid": 317609,
+              "command": "ros2",
+              "rss_mb": 55.65625
+            },
+            {
+              "pid": 317678,
+              "command": "n01_environment",
+              "rss_mb": 61.25390625
+            },
+            {
+              "pid": 317680,
+              "command": "n01_robot_footp",
+              "rss_mb": 538.05078125
+            },
+            {
+              "pid": 317682,
+              "command": "n01_perception_",
+              "rss_mb": 60.84375
+            },
+            {
+              "pid": 317684,
+              "command": "n01_trajectory_",
+              "rss_mb": 63.3203125
+            },
+            {
+              "pid": 317686,
+              "command": "static_map_node",
+              "rss_mb": 71.234375
+            },
+            {
+              "pid": 317688,
+              "command": "n01_live_runtim",
+              "rss_mb": 60.15625
+            },
+            {
+              "pid": 317690,
+              "command": "n01_live_safety",
+              "rss_mb": 56.609375
+            },
+            {
+              "pid": 317692,
+              "command": "n01_live_dynami",
+              "rss_mb": 64.328125
+            },
+            {
+              "pid": 317695,
+              "command": "n01_hive2_traje",
+              "rss_mb": 549.1484375
+            },
+            {
+              "pid": 317699,
+              "command": "n01_live_goal_g",
+              "rss_mb": 57.734375
+            },
+            {
+              "pid": 317701,
+              "command": "n01_navigation_",
+              "rss_mb": 59.5234375
+            },
+            {
+              "pid": 317710,
+              "command": "n01_run_cmd_log",
+              "rss_mb": 57.43359375
+            },
+            {
+              "pid": 317712,
+              "command": "scan_planner_no",
+              "rss_mb": 271.37890625
+            }
+          ]
+        },
+        "sim_world": {
+          "alive": true,
+          "rss_mb": 144.309,
+          "members": [
+            {
+              "pid": 317610,
+              "command": "ros2",
+              "rss_mb": 31.44921875
+            },
+            {
+              "pid": 317618,
+              "command": "sim_world_node",
+              "rss_mb": 112.859375
+            }
+          ]
+        },
+        "controller": {
+          "alive": true,
+          "rss_mb": 61.238,
+          "members": [
+            {
+              "pid": 317611,
+              "command": "ros2",
+              "rss_mb": 31.078125
+            },
+            {
+              "pid": 317619,
+              "command": "n01_navigation_",
+              "rss_mb": 30.16015625
+            }
+          ]
+        }
+      },
+      "peak_rss_mb": {
+        "real_stack": 2027.129,
+        "sim_world": 144.309,
+        "controller": 61.238
+      },
+      "astar_calls": 4,
+      "astar_p50_ms": 12.8,
+      "astar_p95_ms": 20.6,
+      "astar_max_ms": 20.6,
+      "legs": [
+        {
+          "id": "cycle-03-north",
+          "direction": "north",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 47.417,
+          "final_pos_err_m": 0.0339,
+          "min_clearance_m": 0.07694009092951203,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": true,
+          "dynamic_obstacles": [
+            {
+              "kind": "agv",
+              "name": "oncoming_agv",
+              "x": 2.35,
+              "y": 13.8,
+              "yaw": -1.5707963267948966,
+              "vy": -0.45,
+              "trigger_robot_y_min": 8.8,
+              "max_travel_s": 13.0
+            }
+          ],
+          "astar_samples_ms": [
+            12.6,
+            13.0
+          ],
+          "astar_calls": 2,
+          "astar_p50_ms": 12.8,
+          "astar_p95_ms": 13.0,
+          "astar_max_ms": 13.0
+        },
+        {
+          "id": "cycle-03-south",
+          "direction": "south",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 43.374,
+          "final_pos_err_m": 0.0349,
+          "min_clearance_m": 0.38792726960513907,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": true,
+          "dynamic_obstacles": [
+            {
+              "kind": "agv",
+              "name": "oncoming_agv",
+              "x": 2.35,
+              "y": 8.425,
+              "yaw": 1.5707963267948966,
+              "vy": 0.45,
+              "trigger_robot_y_max": 13.425,
+              "max_travel_s": 13.0
+            }
+          ],
+          "astar_samples_ms": [
+            12.0,
+            20.6
+          ],
+          "astar_calls": 2,
+          "astar_p50_ms": 16.3,
+          "astar_p95_ms": 20.6,
+          "astar_max_ms": 20.6
+        }
+      ]
+    },
+    {
+      "cycle": 4,
+      "result": "ARRIVED",
+      "arrived": true,
+      "duration_s": 77.902,
+      "final_pos_err_m": 0.0336,
+      "min_clearance_m": 2.0500000000000003,
+      "collision_count": 0,
+      "out_of_boundary_count": 0,
+      "obstacle_kind": null,
+      "processes_alive": true,
+      "missing_process_pids": [],
+      "process_health": {
+        "real_stack": {
+          "alive": true,
+          "rss_mb": 2027.02,
+          "members": [
+            {
+              "pid": 317609,
+              "command": "ros2",
+              "rss_mb": 55.65625
+            },
+            {
+              "pid": 317678,
+              "command": "n01_environment",
+              "rss_mb": 61.25390625
+            },
+            {
+              "pid": 317680,
+              "command": "n01_robot_footp",
+              "rss_mb": 538.30859375
+            },
+            {
+              "pid": 317682,
+              "command": "n01_perception_",
+              "rss_mb": 60.9296875
+            },
+            {
+              "pid": 317684,
+              "command": "n01_trajectory_",
+              "rss_mb": 63.3203125
+            },
+            {
+              "pid": 317686,
+              "command": "static_map_node",
+              "rss_mb": 71.234375
+            },
+            {
+              "pid": 317688,
+              "command": "n01_live_runtim",
+              "rss_mb": 60.15625
+            },
+            {
+              "pid": 317690,
+              "command": "n01_live_safety",
+              "rss_mb": 56.609375
+            },
+            {
+              "pid": 317692,
+              "command": "n01_live_dynami",
+              "rss_mb": 64.328125
+            },
+            {
+              "pid": 317695,
+              "command": "n01_hive2_traje",
+              "rss_mb": 549.1484375
+            },
+            {
+              "pid": 317699,
+              "command": "n01_live_goal_g",
+              "rss_mb": 57.734375
+            },
+            {
+              "pid": 317701,
+              "command": "n01_navigation_",
+              "rss_mb": 59.52734375
+            },
+            {
+              "pid": 317710,
+              "command": "n01_run_cmd_log",
+              "rss_mb": 57.43359375
+            },
+            {
+              "pid": 317712,
+              "command": "scan_planner_no",
+              "rss_mb": 271.37890625
+            }
+          ]
+        },
+        "sim_world": {
+          "alive": true,
+          "rss_mb": 144.309,
+          "members": [
+            {
+              "pid": 317610,
+              "command": "ros2",
+              "rss_mb": 31.44921875
+            },
+            {
+              "pid": 317618,
+              "command": "sim_world_node",
+              "rss_mb": 112.859375
+            }
+          ]
+        },
+        "controller": {
+          "alive": true,
+          "rss_mb": 61.238,
+          "members": [
+            {
+              "pid": 317611,
+              "command": "ros2",
+              "rss_mb": 31.078125
+            },
+            {
+              "pid": 317619,
+              "command": "n01_navigation_",
+              "rss_mb": 30.16015625
+            }
+          ]
+        }
+      },
+      "peak_rss_mb": {
+        "real_stack": 2027.18,
+        "sim_world": 144.309,
+        "controller": 61.238
+      },
+      "astar_calls": 2,
+      "astar_p50_ms": 15.5,
+      "astar_p95_ms": 17.8,
+      "astar_max_ms": 17.8,
+      "legs": [
+        {
+          "id": "cycle-04-north",
+          "direction": "north",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 37.65,
+          "final_pos_err_m": 0.0243,
+          "min_clearance_m": 2.15,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": false,
+          "dynamic_obstacles": [],
+          "astar_samples_ms": [
+            13.2
+          ],
+          "astar_calls": 1,
+          "astar_p50_ms": 13.2,
+          "astar_p95_ms": 13.2,
+          "astar_max_ms": 13.2
+        },
+        {
+          "id": "cycle-04-south",
+          "direction": "south",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 40.252,
+          "final_pos_err_m": 0.0336,
+          "min_clearance_m": 2.0500000000000003,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": false,
+          "dynamic_obstacles": [],
+          "astar_samples_ms": [
+            17.8
+          ],
+          "astar_calls": 1,
+          "astar_p50_ms": 17.8,
+          "astar_p95_ms": 17.8,
+          "astar_max_ms": 17.8
+        }
+      ]
+    },
+    {
+      "cycle": 5,
+      "result": "ARRIVED",
+      "arrived": true,
+      "duration_s": 85.69,
+      "final_pos_err_m": 0.0302,
+      "min_clearance_m": 0.11430268781134295,
+      "collision_count": 0,
+      "out_of_boundary_count": 0,
+      "obstacle_kind": "pedestrian",
+      "processes_alive": true,
+      "missing_process_pids": [],
+      "process_health": {
+        "real_stack": {
+          "alive": true,
+          "rss_mb": 2027.016,
+          "members": [
+            {
+              "pid": 317609,
+              "command": "ros2",
+              "rss_mb": 55.65625
+            },
+            {
+              "pid": 317678,
+              "command": "n01_environment",
+              "rss_mb": 61.25390625
+            },
+            {
+              "pid": 317680,
+              "command": "n01_robot_footp",
+              "rss_mb": 538.30859375
+            },
+            {
+              "pid": 317682,
+              "command": "n01_perception_",
+              "rss_mb": 60.66015625
+            },
+            {
+              "pid": 317684,
+              "command": "n01_trajectory_",
+              "rss_mb": 63.3203125
+            },
+            {
+              "pid": 317686,
+              "command": "static_map_node",
+              "rss_mb": 71.234375
+            },
+            {
+              "pid": 317688,
+              "command": "n01_live_runtim",
+              "rss_mb": 60.15625
+            },
+            {
+              "pid": 317690,
+              "command": "n01_live_safety",
+              "rss_mb": 56.609375
+            },
+            {
+              "pid": 317692,
+              "command": "n01_live_dynami",
+              "rss_mb": 64.328125
+            },
+            {
+              "pid": 317695,
+              "command": "n01_hive2_traje",
+              "rss_mb": 549.1484375
+            },
+            {
+              "pid": 317699,
+              "command": "n01_live_goal_g",
+              "rss_mb": 57.734375
+            },
+            {
+              "pid": 317701,
+              "command": "n01_navigation_",
+              "rss_mb": 59.53515625
+            },
+            {
+              "pid": 317710,
+              "command": "n01_run_cmd_log",
+              "rss_mb": 57.43359375
+            },
+            {
+              "pid": 317712,
+              "command": "scan_planner_no",
+              "rss_mb": 271.63671875
+            }
+          ]
+        },
+        "sim_world": {
+          "alive": true,
+          "rss_mb": 144.309,
+          "members": [
+            {
+              "pid": 317610,
+              "command": "ros2",
+              "rss_mb": 31.44921875
+            },
+            {
+              "pid": 317618,
+              "command": "sim_world_node",
+              "rss_mb": 112.859375
+            }
+          ]
+        },
+        "controller": {
+          "alive": true,
+          "rss_mb": 61.238,
+          "members": [
+            {
+              "pid": 317611,
+              "command": "ros2",
+              "rss_mb": 31.078125
+            },
+            {
+              "pid": 317619,
+              "command": "n01_navigation_",
+              "rss_mb": 30.16015625
+            }
+          ]
+        }
+      },
+      "peak_rss_mb": {
+        "real_stack": 2027.527,
+        "sim_world": 144.309,
+        "controller": 61.238
+      },
+      "astar_calls": 4,
+      "astar_p50_ms": 16.65,
+      "astar_p95_ms": 18.4,
+      "astar_max_ms": 18.4,
+      "legs": [
+        {
+          "id": "cycle-05-north",
+          "direction": "north",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 44.316,
+          "final_pos_err_m": 0.0321,
+          "min_clearance_m": 0.11430268781134295,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": true,
+          "dynamic_obstacles": [
+            {
+              "kind": "pedestrian",
+              "name": "oncoming_pedestrian",
+              "x": 2.2,
+              "y": 13.8,
+              "yaw": -1.5707963267948966,
+              "vy": -0.55,
+              "trigger_robot_y_min": 8.8,
+              "max_travel_s": 10.0
+            }
+          ],
+          "astar_samples_ms": [
+            17.0,
+            15.2
+          ],
+          "astar_calls": 2,
+          "astar_p50_ms": 16.1,
+          "astar_p95_ms": 17.0,
+          "astar_max_ms": 17.0
+        },
+        {
+          "id": "cycle-05-south",
+          "direction": "south",
+          "result": "ARRIVED",
+          "reason": "controller reported ARRIVED",
+          "duration_s": 41.374,
+          "final_pos_err_m": 0.0302,
+          "min_clearance_m": 0.13422448720345875,
+          "collision_count": 0,
+          "out_of_boundary_count": 0,
+          "dynamic_interaction_confirmed": true,
+          "dynamic_obstacles": [
+            {
+              "kind": "pedestrian",
+              "name": "oncoming_pedestrian",
+              "x": 2.2,
+              "y": 8.425,
+              "yaw": 1.5707963267948966,
+              "vy": 0.55,
+              "trigger_robot_y_max": 13.425,
+              "max_travel_s": 10.0
+            }
+          ],
+          "astar_samples_ms": [
+            16.3,
+            18.4
+          ],
+          "astar_calls": 2,
+          "astar_p50_ms": 17.35,
+          "astar_p95_ms": 18.4,
+          "astar_max_ms": 18.4
+        }
+      ]
+    }
+  ]
+}

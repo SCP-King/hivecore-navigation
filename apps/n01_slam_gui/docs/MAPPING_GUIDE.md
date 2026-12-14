@@ -7,16 +7,16 @@
 - 确认定位工作流已停止，`localization_lite_node` 不在运行。
 - 确认 Livox 驱动及点云预处理链路已提供 `/livox/lidar/geo_filtered`。
 - 确认 IMU 等 desk 所需输入已准备好。
-- 确认使用的是 `/home/demo/lyy/slam3d_20261118` 环境。
+- 确认使用的是 `/home/demo/lyy/slam3d_20261207` 环境。
 
 ## 启动
 
 ```bash
-source /home/demo/lyy/slam3d_20261118/setup_runtime.sh
-ros2 launch hivecore_slam3d_lite_console mapping_lite_desk.launch.py
+cd /home/demo/lyy/hivecore-navigation
+bash scripts/runtime/start_localization_stack.sh slam_mode:=mapping
 ```
 
-也可以使用 GUI“操作台”中的节点管理，但必须先勾选启用，且不能重复启动已经运行的辅助节点。
+也可以使用 GUI“操作台”中的节点管理。启动前确认底盘 RSP 已就绪，且辅助组件没有重复运行。
 
 ## 建图期间
 

@@ -32,7 +32,6 @@ NAV_MARKERS = {
     "/n01_robot_footprint",
     "/n01_navigation_path",
     "/n01_static_map",
-    "/n01_realtime_reference",
     "/n01_environment_display",
     "/n01_live_runtime_supervisor",
     "/n01_live_safety_supervisor",

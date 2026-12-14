@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 import math
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, NamedTuple, Optional
+from typing import Any, Iterable, NamedTuple, Optional
 
 import numpy as np
 from PIL import Image
@@ -30,30 +31,98 @@ class DynamicObstacle:
     trigger_robot_y_min: Optional[float] = None
     max_travel_s: Optional[float] = None
     trigger_robot_y_max: Optional[float] = None
+    trigger_robot_x_min: Optional[float] = None
+    trigger_robot_x_max: Optional[float] = None
+    waypoints: tuple[tuple[float, float], ...] = ()
+    speed_mps: float = 0.0
+    loop: bool = False
+    urdf_model: str = ""
+    present_before_trigger: bool = False
+    yield_distance_m: float = 0.0
     triggered_at_s: Optional[float] = field(default=None, init=False)
+    paused_s: float = field(default=0.0, init=False)
+    yielding: bool = field(default=False, init=False)
+
+    def __post_init__(self) -> None:
+        if not self.urdf_model:
+            self.urdf_model = {"r3_agv": "r3", "pedestrian": "human_3d"}.get(self.kind, "")
 
     @property
-    def activation_s(self):
-        if self.trigger_robot_y_min is None and self.trigger_robot_y_max is None:
-            return self.appear_s
-        return self.triggered_at_s
+    def trigger_limits(self) -> tuple[tuple[Optional[float], Optional[float]], ...]:
+        return ((self.trigger_robot_x_min, self.trigger_robot_x_max),
+                (self.trigger_robot_y_min, self.trigger_robot_y_max))
+
+    @property
+    def has_trigger(self) -> bool:
+        return any(limit is not None for pair in self.trigger_limits for limit in pair)
+
+    @property
+    def activation_s(self) -> Optional[float]:
+        return self.triggered_at_s if self.has_trigger else self.appear_s
 
     def active(self, elapsed_s: float) -> bool:
         activation = self.activation_s
         return (activation is not None and activation <= elapsed_s < self.disappear_s
                 and (self.max_travel_s is None or elapsed_s - activation < self.max_travel_s))
 
-    def pose_at(self, elapsed_s: float):
+    def present(self, elapsed_s: float) -> bool:
+        waiting = (self.present_before_trigger and self.has_trigger
+                   and (self.triggered_at_s is None or elapsed_s < self.triggered_at_s)
+                   and self.appear_s <= elapsed_s < self.disappear_s)
+        return waiting or self.active(elapsed_s)
+
+    def kinematics_at(self, elapsed_s: float) -> tuple[float, float, float, float, float, float]:
+        """Return position, heading, world-frame velocity, and cumulative travel."""
         activation = self.activation_s
-        dt = max(0.0, elapsed_s - activation) if activation is not None else 0.0
+        travel_s = 0.0 if activation is None else max(0.0, elapsed_s - activation - self.paused_s)
+        moving = self.active(elapsed_s) and not self.yielding
         if self.max_travel_s is not None:
-            dt = min(dt, self.max_travel_s)
-        return self.x + self.vx * dt, self.y + self.vy * dt, self.yaw
+            travel_s = min(travel_s, self.max_travel_s)
+        if self.waypoints and self.speed_mps > 0:
+            if activation is not None:
+                travel_s = min(travel_s, max(0.0, self.disappear_s - activation))
+            return self._waypoint_kinematics(travel_s * self.speed_mps, moving)
+        return (self.x + self.vx * travel_s, self.y + self.vy * travel_s, self.yaw,
+                self.vx if moving else 0.0, self.vy if moving else 0.0,
+                math.hypot(self.vx, self.vy) * travel_s)
+
+    def _waypoint_kinematics(
+        self, distance: float, moving: bool,
+    ) -> tuple[float, float, float, float, float, float]:
+        points = self.waypoints + self.waypoints[:1] if self.loop else self.waypoints
+        segments = []
+        ends = []
+        for start, end in zip(points, points[1:]):
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            length = math.hypot(dx, dy)
+            if length > 0:
+                segments.append((start, dx / length, dy / length))
+                ends.append((ends[-1] if ends else 0.0) + length)
+        if not segments:
+            return (*points[0], self.yaw, 0.0, 0.0, 0.0)
+
+        path_length = ends[-1]
+        distance = distance if self.loop else min(distance, path_length)
+        offset = distance % path_length if self.loop else distance
+        index = min(bisect_right(ends, offset), len(segments) - 1)
+        start, ux, uy = segments[index]
+        yaw = math.atan2(uy, ux)
+        if not self.loop and distance == path_length:
+            return (*points[-1], yaw, 0.0, 0.0, distance)
+
+        offset -= ends[index - 1] if index else 0.0
+        speed = self.speed_mps if moving else 0.0
+        return (start[0] + ux * offset, start[1] + uy * offset, yaw,
+                ux * speed, uy * speed, distance)
+
+    def pose_at(self, elapsed_s: float) -> tuple[float, float, float]:
+        x, y, yaw, *_ = self.kinematics_at(elapsed_s)
+        return x, y, yaw
 
     @property
     def dimensions(self):
         length, width = {"pedestrian": (0.50, 0.50), "agv": (1.16, 0.57),
-                         "temp_pallet": (1.20, 0.80)}[self.kind]
+                         "r3_agv": (1.16, 0.57), "temp_pallet": (1.20, 0.80)}[self.kind]
         return (length if self.length_m is None else self.length_m,
                 width if self.width_m is None else self.width_m)
 
@@ -63,9 +132,16 @@ class DynamicObstacle:
         return self.kind == "pedestrian" and length == width
 
     @classmethod
-    def from_dict(cls, value):
+    def from_dict(cls, value: dict[str, Any]) -> DynamicObstacle:
         allowed = {f.name for f in cls.__dataclass_fields__.values() if f.init}
-        return cls(**{k: v for k, v in value.items() if k in allowed})
+        fields = {k: v for k, v in value.items() if k in allowed}
+        if "waypoints" in fields:
+            fields["waypoints"] = tuple((float(x), float(y)) for x, y in fields["waypoints"])
+            if fields["waypoints"]:
+                x, y = fields["waypoints"][0]
+                fields.setdefault("x", x)
+                fields.setdefault("y", y)
+        return cls(**fields)
 
 
 class RobotState(NamedTuple):
@@ -107,17 +183,49 @@ class MapWorld:
         self.footprint = self._load_footprint(footprint_path)
         self.obstacles = list(obstacles or [])
 
-    def update_triggers(self, robot_x, robot_y, elapsed_s):
-        """Latch each robot-relative trigger once and report new activations."""
+    def snapshot_obstacles(self, elapsed_s: float) -> list[dict[str, Any]]:
+        """Expose each actor's pose, footprint, and animation state."""
+        result = []
+        for item in self.obstacles:
+            x, y, yaw, vx, vy, distance = item.kinematics_at(elapsed_s)
+            length, width = item.dimensions
+            actor = {
+                "name": item.name, "kind": item.kind, "pose": (x, y, yaw),
+                "length_m": length, "width_m": width, "vx": vx, "vy": vy,
+                "speed_mps": math.hypot(vx, vy), "distance_travelled_m": distance,
+                "urdf_model": item.urdf_model, "active": item.present(elapsed_s),
+            }
+            if item.yielding:
+                actor["yielding"] = True
+            result.append(actor)
+        return result
+
+    def update_triggers(
+        self, robot_x: float, robot_y: float, elapsed_s: float, dt: float = 0.0,
+    ) -> bool:
+        """Latch robot-relative triggers, update yielding, and report new activations."""
         activated = False
         for obstacle in self.obstacles:
-            lower, upper = obstacle.trigger_robot_y_min, obstacle.trigger_robot_y_max
-            if (lower is None and upper is None) or obstacle.triggered_at_s is not None:
+            if not obstacle.has_trigger or obstacle.triggered_at_s is not None:
                 continue
-            if ((lower is None or robot_y >= lower) and (upper is None or robot_y <= upper)
-                    and obstacle.appear_s <= elapsed_s < obstacle.disappear_s):
+            inside = all((lower is None or coordinate >= lower)
+                         and (upper is None or coordinate <= upper)
+                         for coordinate, (lower, upper) in zip(
+                             (robot_x, robot_y), obstacle.trigger_limits))
+            if inside and obstacle.appear_s <= elapsed_s < obstacle.disappear_s:
                 obstacle.triggered_at_s = elapsed_s
                 activated = True
+        if dt > 0.0:
+            for obstacle in self.obstacles:
+                if obstacle.yield_distance_m <= 0.0 or not obstacle.active(elapsed_s):
+                    continue
+                ax, ay, ayaw, *_ = obstacle.kinematics_at(elapsed_s)
+                dx, dy = robot_x - ax, robot_y - ay
+                dist = math.hypot(dx, dy)
+                cos_ahead = (dx * math.cos(ayaw) + dy * math.sin(ayaw)) / max(dist, 1e-6)
+                obstacle.yielding = dist < obstacle.yield_distance_m and cos_ahead > 0.20
+                if obstacle.yielding:
+                    obstacle.paused_s += dt
         return activated
 
     @staticmethod
@@ -255,7 +363,7 @@ class MapWorld:
         min_dynamic_dist = float("inf")
         triggered_nearby = False
         for obstacle in self.obstacles:
-            if not obstacle.active(elapsed_s):
+            if not obstacle.present(elapsed_s):
                 continue
             distance, clearance = self._dynamic_surface_distances([x, y], polygon, obstacle, elapsed_s)
             dynamic_clearance = min(dynamic_clearance, clearance)
@@ -277,7 +385,7 @@ class MapWorld:
         hits = inside & (values <= 50)
         ray_points = None
         for obstacle in self.obstacles:
-            if obstacle.active(elapsed_s):
+            if obstacle.present(elapsed_s):
                 if ray_points is None:
                     ray_points = np.stack((xx, yy), axis=-1)
                 hits |= self._dynamic_contains(ray_points, obstacle, elapsed_s)

@@ -11,11 +11,13 @@ topics = [
     "/livox/lidar", "/livox/imu", "/livox/lidar/geo_filtered",
     "/imu/data", "/imu/rpy/filtered", "/odom",
     "/tf", "/tf_static", "/robot_pose", "/mapping_status", "/cloud_map",
+    "/n01/fast_lio/odometry",
+    "/n01/fast_lio/relocalization_status",
 ]
 checks = {
     "bag topic set": all(t in source for t in topics),
     "bag dir/path": "MAPPING_BAG_DIR" in source and 'bag_{stamp}' in source,
-    "start mapping starts bag": "if mode == \"mapping\":" in source
+    "start mapping starts bag": "if mode == \"mapping\" and record_bag:" in source
                                  and "if not self.start_bag():" in source,
     "bag failure blocks desk": "建图 bag 录制启动失败；不会继续启动建图 desk" in source,
     "desk failure stops bag": "建图 desk 启动失败，停止同时启动的 bag 录制" in source,
@@ -30,6 +32,10 @@ checks = {
                                             and 'PROCS.stop("bag")' in source,
     "bag env preserved in launcher": "N01_MAPPING_BAG_DIR N01_MAPPING_BAG_TOPICS" in launcher,
     "no actuator topic recorded": "/cmd_vel" not in bag_topic_block,
+    "no derived FAST-LIO point clouds recorded": all(
+        f'"{topic}"' not in bag_topic_block for topic in (
+            "/n01/fast_lio/map", "/n01/fast_lio/cloud_registered",
+            "/n01/fast_lio/cloud_registered_body")),
 }
 failed = []
 for name, ok in checks.items():

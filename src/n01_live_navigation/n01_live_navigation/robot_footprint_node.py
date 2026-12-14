@@ -2,6 +2,7 @@
 import time,json
 import numpy as np
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from rclpy.qos import QoSProfile,ReliabilityPolicy,DurabilityPolicy,qos_profile_sensor_data
 from geometry_msgs.msg import PolygonStamped,Point32
@@ -49,7 +50,4 @@ class RobotFootprintNode(Node):
         self.pub.publish(msg);m=String();m.data=json.dumps(status);self.status.publish(m)
 
 def main(args=None):
-    rclpy.init(args=args);node=RobotFootprintNode()
-    try:rclpy.spin(node)
-    except KeyboardInterrupt:pass
-    finally:node.destroy_node();rclpy.try_shutdown()
+    run_node_gracefully(RobotFootprintNode, args)

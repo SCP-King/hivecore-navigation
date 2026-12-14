@@ -11,7 +11,10 @@ import base64
 import io
 import json
 import math
+import threading
 import time
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -59,6 +62,45 @@ _GRID_BOTH = (255, 196, 87)
 _GRID_CLEARED = (60, 110, 90)
 _GRID_BASE_PTS: dict = {"pts": None, "base_grid": None, "base_boundary": None}
 _OCC_BASE_CACHE: dict = {"key": None, "grid": None, "boundary": None, "path": None}
+
+
+@dataclass(frozen=True)
+class DisplaySnapshotKey:
+    """Immutable contract for one process-shared 2-D display frame."""
+
+    render_revision_key: tuple
+    view_params: tuple
+
+
+class ProcessRenderCache:
+    """Small process-level cache; concurrent clients encode each frame once."""
+
+    def __init__(self, max_entries: int = 8) -> None:
+        self.max_entries = max(1, int(max_entries))
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[DisplaySnapshotKey, object] = OrderedDict()
+
+    def get_or_render(self, key: DisplaySnapshotKey, renderer):
+        # Rendering while holding this lock deliberately coalesces simultaneous
+        # misses from browser tabs. Rendering runs in a worker thread, never the
+        # NiceGUI event loop.
+        with self._lock:
+            if key in self._entries:
+                value = self._entries.pop(key)
+                self._entries[key] = value
+                return value
+            value = renderer()
+            self._entries[key] = value
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+            return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+PROCESS_RENDER_CACHE = ProcessRenderCache()
 
 
 def _points_to_grid_layer(points, res=0.1, max_cells=1_500_000):
@@ -115,8 +157,13 @@ def load_occupancy_base_for_pcd(pcd: str, grid_root: Path | None = None):
         return None, None
     stem = Path(pcd).stem
     root = grid_root if grid_root is not None else OCCUPANCY_GRID_DIR
-    pgm = root / f"{stem}.pgm"
-    meta = root / f"{stem}.json"
+    nested_pgm = root / stem / f"{stem}.pgm"
+    if nested_pgm.is_file():
+        pgm = nested_pgm
+        meta = root / stem / f"{stem}.json"
+    else:
+        pgm = root / f"{stem}.pgm"
+        meta = root / f"{stem}.json"
     if not pgm.is_file():
         return None, None
     try:
@@ -201,8 +248,28 @@ def rasterize_points(points, view, ground, dynamic_points, fitted=None, style=No
 
 def draw_grid_overlay(img, view, pose, trail, goal_xy, plan_xy=None,
                       plan_active=True, goal_failed=False, global_xy=None,
-                      global_active=True, trail_on=True, goal_yaw_rad=None):
+                      global_active=True, trail_on=True, goal_yaw_rad=None,
+                      missed_xy=None, lidar_range_m=15.0, blind_range_m=0.5):
     draw = ImageDraw.Draw(img)
+    if missed_xy is not None and len(missed_xy):
+        for mx, my in np.asarray(missed_xy, dtype=float)[:600, :2]:
+            if not (math.isfinite(mx) and math.isfinite(my)):
+                continue
+            px, py = _map_xy_to_pixel(mx, my, view)
+            if 0 <= px < GRID_IMAGE_PX and 0 <= py < GRID_IMAGE_PX:
+                draw.rectangle([px - 2, py - 2, px + 2, py + 2], fill=(249, 115, 22))
+    if pose is not None and view.get("size_m", 0) > 0:
+        rx, ry = float(pose[0]), float(pose[1])
+        px_r, py_r = _map_xy_to_pixel(rx, ry, view)
+        px_per_m = GRID_IMAGE_PX / float(view["size_m"])
+        if lidar_range_m and lidar_range_m > 0:
+            rr = max(2, int(round(float(lidar_range_m) * px_per_m)))
+            draw.ellipse([px_r - rr, py_r - rr, px_r + rr, py_r + rr],
+                         outline=(224, 64, 251), width=1)
+        if blind_range_m and blind_range_m > 0:
+            rb = max(2, int(round(float(blind_range_m) * px_per_m)))
+            draw.ellipse([px_r - rb, py_r - rb, px_r + rb, py_r + rb],
+                         outline=(251, 146, 60), width=1)
     if trail_on and trail:
         pts = [_map_xy_to_pixel(t[0], t[1], view) for t in trail]
         if len(pts) >= 2:
@@ -723,14 +790,15 @@ def save_posterior_map(
         erased_px = 0
         added_px = int((pdata == 100).sum())
 
-    out_dir = Path(grid_out_dir) if grid_out_dir is not None else OCCUPANCY_GRID_DIR
+    out_root = Path(grid_out_dir) if grid_out_dir is not None else OCCUPANCY_GRID_DIR
+    out_dir = out_root / stem
     out_dir.mkdir(parents=True, exist_ok=True)
     pgm_path = out_dir / f"{stem}.pgm"
     yaml_path = out_dir / f"{stem}.yaml"
     png_path = out_dir / f"{stem}.png"
     meta_path = out_dir / f"{stem}.json"
 
-    Image.fromarray(np.flipud(img), mode="L").save(pgm_path)
+    Image.fromarray(np.flipud(img)).save(pgm_path)
     yaml_path.write_text(
         f"image: {pgm_path.name}\nresolution: {res:.6f}\n"
         f"origin: [{x0:.6f}, {y0:.6f}, 0.0]\nnegate: 0\n"
@@ -742,7 +810,7 @@ def save_posterior_map(
     rgb[:] = _GRID_UNKNOWN
     rgb[img >= 250] = _GRID_REACHABLE
     rgb[img == 0] = (190, 150, 255)
-    pim = Image.fromarray(np.flipud(rgb), mode="RGB")
+    pim = Image.fromarray(np.flipud(rgb))
     if base_boundary and len(base_boundary) >= 3:
         pd = ImageDraw.Draw(pim)
         hull_px = [((px - x0) / res, h - 1 - (py - y0) / res) for px, py in base_boundary]
@@ -783,7 +851,7 @@ def save_posterior_map(
         else:
             out_xyz = kept
         kept_points = int(len(out_xyz))
-        target_pcd = Path(maps_out_dir) / f"{stem}.pcd"
+        target_pcd = Path(maps_out_dir) / stem / f"{stem}.pcd"
         _write_binary_pcd_xyz(target_pcd, out_xyz)
         pcd_out_path = str(target_pcd)
 

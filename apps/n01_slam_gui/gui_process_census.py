@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
+import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -44,30 +47,115 @@ def _safe_signal_record(record: dict, sig: int) -> bool:
 
 
 def _ps_snapshot() -> list[dict]:
-    """一次 ps 快照：(pid, ppid, pgid, etime, cmd)。失败返回空列表。"""
+    """一次 ps 快照，兼供节点归属普查与轻量性能日志。失败返回空列表。"""
     try:
         out = subprocess.run(
-            ["ps", "-eo", "pid=,ppid=,pgid=,etime=,cmd="],
+            ["ps", "-eo",
+             "pid=,ppid=,pgid=,etime=,pcpu=,pmem=,rss=,comm=,cmd="],
             capture_output=True, text=True, timeout=5,
         )
     except Exception:  # noqa: BLE001
         return []
     rows = []
     for line in out.stdout.splitlines():
-        parts = line.strip().split(None, 4)
-        if len(parts) < 5:
+        parts = line.strip().split(None, 8)
+        if len(parts) < 9:
             continue
         try:
             pid, ppid, pgid = int(parts[0]), int(parts[1]), int(parts[2])
+            pcpu, pmem, rss_kb = float(parts[4]), float(parts[5]), int(parts[6])
         except ValueError:
             continue
         start_ticks = _proc_start_ticks(pid)
         rows.append({
             "pid": pid, "ppid": ppid, "pgid": pgid,
-            "etime": parts[3], "cmd": parts[4],
+            "etime": parts[3], "pcpu": pcpu, "pmem": pmem,
+            "rss_kb": rss_kb, "comm": parts[7], "cmd": parts[8],
             "start_ticks": start_ticks,
         })
     return rows
+
+
+class RuntimePerfLogger:
+    """Rate-limited JSONL process telemetry, normally fed by the ROS census ps."""
+
+    PROCESS_NAMES = (
+        "mapping_lite", "localization_lite", "scan_planner",
+        "navigation_controller", "slam_lite_gui", "live_scan_bridge",
+        "static_map", "dynamic_obstacle_tracker", "fastlio_mapping",
+        "n01_fast_lio_loc", "ros2_bag", "ros2 bag", "rosbag2",
+    )
+
+    def __init__(self, logs_dir: str | Path, interval_s: float = 5.0) -> None:
+        self.logs_dir = Path(logs_dir)
+        self.interval_s = float(interval_s)
+        self.last_sample_mono = float("-inf")
+        self.path: Path | None = None
+        self._stream = None
+        self._lock = threading.Lock()
+
+    @classmethod
+    def _selected(cls, rows: list[dict]) -> list[dict]:
+        selected = []
+        for row in rows:
+            comm = str(row.get("comm", ""))
+            identity = f"{comm} {row.get('cmd', '')}".lower()
+            if not any(name in identity for name in cls.PROCESS_NAMES):
+                continue
+            try:
+                selected.append({
+                    "pid": int(row["pid"]),
+                    "comm": comm or Path(str(row.get("cmd", ""))).name,
+                    "pcpu": float(row.get("pcpu", 0.0)),
+                    "pmem": float(row.get("pmem", 0.0)),
+                    "rss_mb": round(float(row.get("rss_kb", 0.0)) / 1024.0, 3),
+                })
+            except (KeyError, TypeError, ValueError):
+                continue
+        return selected
+
+    def sample(self, *, desk_mode: str = "", nav_active: bool = False,
+               snapshot: list[dict] | None = None, force: bool = False,
+               now_mono: float | None = None, now_wall: float | None = None) -> bool:
+        """Write one snapshot; ``force`` is intended for explicit diagnostics/tests."""
+        if not force and not (desk_mode or nav_active):
+            return False
+        mono = time.monotonic() if now_mono is None else float(now_mono)
+        with self._lock:
+            if mono - self.last_sample_mono < self.interval_s:
+                return False
+            self.last_sample_mono = mono
+        rows = _ps_snapshot() if snapshot is None else snapshot
+        wall = time.time() if now_wall is None else float(now_wall)
+        record = {
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(wall)),
+            "mono_s": round(mono, 3),
+            "desk_mode": str(desk_mode),
+            "nav_active": bool(nav_active),
+            "procs": self._selected(rows),
+        }
+        try:
+            with self._lock:
+                if self._stream is None:
+                    self.logs_dir.mkdir(parents=True, exist_ok=True)
+                    stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(wall))
+                    self.path = self.logs_dir / f"perf_{stamp}.jsonl"
+                    self._stream = self.path.open("a", encoding="utf-8", buffering=1)
+                self._stream.write(json.dumps(record, ensure_ascii=False,
+                                              separators=(",", ":")) + "\n")
+                self._stream.flush()
+            return True
+        except OSError:
+            return False
+
+    def close(self) -> None:
+        with self._lock:
+            stream, self._stream = self._stream, None
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
 
 
 def _is_protected(cmd: str) -> bool:

@@ -1,4 +1,5 @@
 import importlib.util
+import signal
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -24,6 +25,13 @@ class ScopedN01CleanupTests(unittest.TestCase):
                 '/home/demo/lyy/hivecore-navigation/install/n01_live_navigation/lib/n01_live_navigation/'+name]):
                 self.assertEqual(MODULE.is_managed_process(1234), (True,name))
 
+    def test_matches_consistency_and_command_logger_orphans(self):
+        for name in ("n01_perception_consistency", "n01_run_cmd_logger"):
+            with self.subTest(name=name), patch.object(
+                MODULE, "process_cmdline", return_value=[f"/opt/n01/bin/{name}"]
+            ):
+                self.assertEqual(MODULE.is_managed_process(1234), (True, name))
+
     def test_matches_scan_planner_but_not_other_planners(self):
         with patch.object(MODULE, "process_cmdline", return_value=[
             "/home/demo/lyy/hivecore-navigation/install/scan_planner/lib/"
@@ -34,6 +42,29 @@ class ScopedN01CleanupTests(unittest.TestCase):
             "/opt/ros/humble/lib/nav2_controller/controller_server"
         ]):
             self.assertEqual(MODULE.is_managed_process(1234), (False, None))
+
+    def test_graceful_stop_signals_only_launch_parent(self):
+        with patch.object(MODULE, "proc_stat", return_value={"pgrp": 1234, "state": "S"}), \
+             patch.object(MODULE, "is_managed_process", return_value=(True, "n01 live launch parent")), \
+             patch.object(MODULE.os, "kill") as kill, \
+             patch.object(MODULE, "signal_group") as signal_group, \
+             patch.object(MODULE, "wait_group_gone", return_value=[]):
+            self.assertEqual(MODULE.stop_group(1234), [])
+            kill.assert_called_once_with(1234, signal.SIGINT)
+            signal_group.assert_not_called()
+
+    def test_parent_sigint_permission_error_returns_live_group(self):
+        with patch.object(MODULE, "proc_stat", return_value={"pgrp": 1234, "state": "S"}), \
+             patch.object(MODULE, "is_managed_process", return_value=(True, "n01 live launch parent")), \
+             patch.object(MODULE.os, "kill", side_effect=PermissionError), \
+             patch.object(MODULE, "group_members", return_value=[1234, 1235]), \
+             patch.object(MODULE, "wait_group_gone") as wait_group, \
+             patch("sys.stderr") as stderr:
+            self.assertEqual(MODULE.stop_group(1234), [1234, 1235])
+            wait_group.assert_not_called()
+            self.assertIn("permission denied signalling launch PID 1234", "".join(
+                call.args[0] for call in stderr.write.call_args_list
+            ))
 
     def test_matches_only_n01_ros2_launch_parent(self):
         with patch.object(MODULE, "process_cmdline", return_value=[

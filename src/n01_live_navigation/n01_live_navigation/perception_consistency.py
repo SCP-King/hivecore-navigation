@@ -2,6 +2,7 @@
 import json, math, time
 import numpy as np
 import rclpy
+from .lifecycle import spin_node_gracefully
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from nav_msgs.msg import Odometry, OccupancyGrid
@@ -84,8 +85,6 @@ class PerceptionConsistency(Node):
 
 def main(args=None):
     rclpy.init(args=args); n = PerceptionConsistency()
-    try: rclpy.spin(n)
-    except KeyboardInterrupt: pass
-    finally: n.destroy_node(); rclpy.try_shutdown()
+    spin_node_gracefully(n)
 
 if __name__ == '__main__': main()

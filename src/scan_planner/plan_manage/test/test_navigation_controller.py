@@ -44,6 +44,7 @@ def test_controller_route_and_authority(tmp_path):
        '-p','max_yaw_rate_radps:=0.4','-p','max_accel_mps2:=0.3','-p','require_final_yaw:=true',
        '-p','final_yaw_tolerance_rad:=0.035','-p','follow_goal_updates:=true'],stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
     last=time.monotonic();last_packet=0.;feedback_delay=0.;scene_delay=0.
+    drift = False
     def step(duration):
         nonlocal last,last_packet,joints
         end=time.monotonic()+duration
@@ -72,6 +73,7 @@ def test_controller_route_and_authority(tmp_path):
             pubs['/joint_states'].publish(j)
             health={'bridge':{'pose_prediction':{'fault':'','source_stamp_ns':ns,'source_age_s':0.,
                'source_pose':{'x':pose[0],'y':pose[1],'quaternion':[0.,0.,math.sin(pose[2]/2),math.cos(pose[2]/2)]}}}}
+            health.update(static_pcd_drift_detected=drift, static_pcd_drift_policy='block')
             pubs['/n01/live_navigation/system_health'].publish(String(data=json.dumps(health)))
             dec.publish(UInt8(data=0));emergency.publish(Bool(data=False))
             if packet is not None and now-last_packet>.08 and publish_scene:
@@ -161,6 +163,16 @@ def test_controller_route_and_authority(tmp_path):
         assert current['state']=='WAITING_FOR_FEEDBACK'
         publish_scene=True;until(lambda:current.get('state')=='MOVING')
         results.append({'case':'scene loss stops; fresh scene resumes same task','passed':True})
+        drift = True
+        until(lambda: current.get('reason') == 'static_pcd_drift_detected')
+        assert current['state'] == 'WAITING_FOR_FEEDBACK' and command == [0., 0.]
+        publish_scene = False
+        drift = False
+        until(lambda: current.get('reason') == 'waiting_for_recovered_scene')
+        assert command == [0., 0.]
+        publish_scene = True
+        until(lambda: current.get('state') == 'MOVING')
+        assert current['goal_id'] == goal_id
         old_revision=current['trajectory_id'];clock=current['execution_time_s']
         packet.revision=99;packet.spline.traj_id=99;packet.valid=False
         step(.85)

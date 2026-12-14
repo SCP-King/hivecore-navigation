@@ -21,7 +21,7 @@ colcon
 外部运行环境：
 
 ```text
-/home/demo/lyy/slam3d_20261118/setup_runtime.sh
+/home/demo/lyy/slam3d_20261207/setup_runtime.sh
 ```
 
 不要修改或重启厂商 SLAM、Livox、IMU、Hive2 Motion SDK。

@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from navigation_flow import build_flow,render_flow,fault_domains
+from navigation_flow import build_flow,render_flow,fault_domains,describe_execution_reason
 
 
 def test_missing_model_does_not_claim_a_measured_obstacle_at_start():
@@ -79,3 +79,11 @@ def test_fault_domain_attribution_prefers_evidence_domains():
     assert start['primary']=='map'
     assert any(c['domain']=='localization' for c in start['candidates'])
     assert start['action']
+
+
+def test_execution_reason_describes_final_approach_and_static_drift():
+    assert '最终进近' in describe_execution_reason(
+        'WAITING_FOR_REPLAN', 'final_approach_no_safe_direct_command')
+    drift = describe_execution_reason('WAITING_FOR_REPLAN', 'static_pcd_drift_detected')
+    assert '静态底图漂移' in drift and '重定位' in drift
+    assert '未登记原因' not in drift

@@ -1,5 +1,6 @@
 """Bound SLAM registration input; navigation continues using full-rate scans."""
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
@@ -53,12 +54,7 @@ class MappingScanSampler(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args);node=MappingScanSampler()
-    try:rclpy.spin(node)
-    except KeyboardInterrupt:pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():rclpy.shutdown()
+    run_node_gracefully(MappingScanSampler, args)
 
 
 if __name__ == "__main__":

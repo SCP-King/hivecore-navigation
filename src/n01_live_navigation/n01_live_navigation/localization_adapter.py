@@ -9,6 +9,7 @@ import time
 import copy
 
 import rclpy
+from .lifecycle import run_node_gracefully
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import TransformStamped, PoseWithCovarianceStamped
@@ -386,18 +387,7 @@ class N01LocalizationAdapter(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = N01LocalizationAdapter()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        # ROS signal handling may already have shut the default context down
-        # before KeyboardInterrupt reaches this finally block.
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_node_gracefully(N01LocalizationAdapter, args)
 
 
 if __name__ == "__main__":

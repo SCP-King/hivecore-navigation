@@ -2,6 +2,7 @@
 import json
 import time
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import String
@@ -85,6 +86,7 @@ class LiveGoalGate(Node):
             "event": "heartbeat",
             "goal_received": self.last_goal_status is not None,
             "goal_event_age_s": goal_age,
+            "goal_id": last.get("goal_id"),
             "accepted": False,
             "last_goal_accepted": last.get("last_goal_accepted", False),
             "reason": (
@@ -128,6 +130,7 @@ class LiveGoalGate(Node):
             "event": "goal_evaluated",
             "goal_received": True,
             "goal_event_age_s": 0.0,
+            "goal_id": stamp_ns,
             "accepted": bool(valid),
             "last_goal_accepted": bool(valid),
             "reason": reason,
@@ -156,16 +159,7 @@ class LiveGoalGate(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = LiveGoalGate()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_node_gracefully(LiveGoalGate, args)
 
 
 if __name__ == "__main__":

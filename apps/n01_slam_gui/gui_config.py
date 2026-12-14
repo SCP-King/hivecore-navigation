@@ -66,7 +66,7 @@ def detect_rosk() -> str:
     for p in os.environ.get("AMENT_PREFIX_PATH", "").split(":"):
         if p.endswith(tail):
             return p[: -len(tail)]
-    return str(WORKSPACE_DIR / "slam3d_20261118")
+    return str(WORKSPACE_DIR / "slam3d_20261207")
 
 
 ROSK = detect_rosk()
@@ -120,8 +120,6 @@ MAP_NODE = "/mapping_lite_node"
 BACKEND_VENDOR = "甲方 SLAM3D Lite"
 BACKEND_FAST_LIO = "自部署 FAST-LIO2"
 BACKEND_OPTIONS = [BACKEND_VENDOR, BACKEND_FAST_LIO]
-FAST_MODE_OFFLINE = "离线地图（建图 / 加载 PCD 定位）"
-FAST_MODE_REALTIME = "实时（边建图边导航）"
 DEFAULT_FAST_LIO_MAP = str(RUNTIME_DIR / "slam" / "fast_lio_map.pcd")
 DEFAULT_MAP_PATH = str(
     load_yaml_scalar(
@@ -146,6 +144,9 @@ _DEFAULT_BAG_TOPICS = (
     "/imu/data", "/imu/rpy/filtered", "/odom",
     "/tf", "/tf_static", "/robot_pose",
     "/mapping_status", "/cloud_map",
+    "/n01/fast_lio/odometry", "/n01/fast_lio/path",
+    "/n01/fast_lio/map_alignment",
+    "/n01/fast_lio/relocalization_status",
     "/n01/vendor_mapping/pose_raw", "/n01/localization/pose",
     "/n01/ground_reference/pose", "/n01/ground_reference/status", "/joint_states",
 )
@@ -239,7 +240,6 @@ NODE_EXEC_HINTS: dict[str, tuple[str, ...]] = {
     "n01_static_map": ("static_map_node",),
     "n01_robot_footprint": ("n01_robot_footprint",),
     "n01_environment_display": ("n01_environment_display",),
-    "n01_realtime_reference": ("n01_realtime_reference",),
     "n01_live_scan_bridge": ("live_scan_bridge",),
     "n01_localization_adapter": ("n01_localization_adapter",),
 }

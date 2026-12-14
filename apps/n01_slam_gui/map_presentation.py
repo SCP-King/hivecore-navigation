@@ -14,9 +14,13 @@ def scan_freshness(stamp_ns, now_s, limit_s=3.0):
                 scan_reason='ready' if ready else 'occupancy_stale')
 
 
-def choose_map(requested, navigation_live, mapping_live, localization_live):
+def choose_map(requested, navigation_live, mapping_live, localization_live,
+               localization_locked=False):
     if requested!='自动':return requested
     if navigation_live:return '导航栅格'
+    # A localization desk may also run a mapping-named LIO process internally.
+    # Its map heartbeat is not evidence that the operator started mapping.
+    if localization_locked:return '定位地图'
     if mapping_live:return '建图'
     if localization_live:return '定位地图'
     return '等待'

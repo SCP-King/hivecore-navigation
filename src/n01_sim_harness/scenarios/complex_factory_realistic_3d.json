@@ -1,0 +1,46 @@
+{
+  "name": "complex_factory_realistic_3d",
+  "stage": 3,
+  "map_spec": "src/n01_sim_harness/scenarios/complex_factory_realistic_70x48_map.json",
+  "lidar": {
+    "offset_x_m": 0.295, "offset_y_m": 0.0, "offset_z_m": 0.146366,
+    "pitch_deg": 10.33, "min_range_m": 0.50, "max_range_m": 15.0,
+    "vertical_fov_min_deg": -7.0, "vertical_fov_max_deg": 40.0,
+    "num_rings": 8, "rays": 360,
+    "range_noise_std_m": 0.015, "far_dropout_rate": 0.03
+  },
+  "cases": [
+    {
+      "id": "FACTORY-REALISTIC-01",
+      "description": "Drive r2 from receiving through the blind four-way crossroad to the high-bay storage aisle.",
+      "start": [6.0, 22.0, 0.0],
+      "goal": [58.0, 34.5, 0.0],
+      "drift_std_m": 0.010,
+      "deadline_s": 300,
+      "timeout_s": 300,
+      "expect": {"result": "ARRIVED"},
+      "dynamic_obstacles": [
+        {"name": "r3_spine_oncoming", "kind": "r3_agv", "yield_distance_m": 1.55, "urdf_model": "r3", "waypoints": [[30.0, 23.2], [19.8, 23.2]], "speed_mps": 0.45, "trigger_robot_x_min": 18.5},
+        {"name": "r3_crossroad_crossing", "kind": "r3_agv", "yield_distance_m": 1.55, "urdf_model": "r3", "waypoints": [[30.0, 39.0], [30.0, 10.0], [30.0, 39.0]], "speed_mps": 0.45, "loop": true, "trigger_robot_x_min": 20.0},
+        {"name": "r3_warehouse_patrol", "kind": "r3_agv", "yield_distance_m": 1.55, "urdf_model": "r3", "waypoints": [[66.5, 42.0], [66.5, 27.0], [52.0, 27.0], [66.5, 27.0], [66.5, 42.0]], "speed_mps": 0.45, "loop": true},
+        {"name": "human_blind_corner", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[20.5, 15.8], [20.5, 25.5]], "speed_mps": 0.60, "trigger_robot_x_min": 15.0, "present_before_trigger": true},
+        {"name": "human_crossroad_walk", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[34.5, 19.0], [34.5, 26.5], [34.5, 19.0]], "speed_mps": 0.55, "loop": true, "trigger_robot_x_min": 23.0},
+        {"name": "human_aisle_oncoming", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[55.5, 35.35], [43.0, 35.35]], "speed_mps": 0.55, "trigger_robot_x_min": 44.0},
+        {"name": "human_dock_patrol", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[10.0, 28.0], [15.5, 28.0], [15.5, 16.0], [10.0, 16.0], [10.0, 28.0]], "speed_mps": 0.50, "loop": true},
+        {"name": "human_south_workshop", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[44.0, 14.0], [56.0, 14.0], [44.0, 14.0]], "speed_mps": 0.50, "loop": true},
+        {"name": "human_dock_cross_south", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[11.6, 15.0], [11.6, 28.5], [11.6, 15.0]], "speed_mps": 0.55, "loop": true, "trigger_robot_x_min": 6.5},
+        {"name": "human_dock_oncoming", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[16.2, 20.4], [8.8, 20.4], [16.2, 20.4]], "speed_mps": 0.52, "loop": true, "trigger_robot_x_min": 7.0},
+        {"name": "human_spine_pair_north", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[27.2, 24.6], [20.2, 24.6], [27.2, 24.6]], "speed_mps": 0.50, "loop": true, "trigger_robot_x_min": 16.5},
+        {"name": "human_spine_cross_mid", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[22.8, 25.2], [22.8, 18.8], [22.8, 25.2]], "speed_mps": 0.58, "loop": true, "trigger_robot_x_min": 17.5},
+        {"name": "human_crossroad_counter", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[33.2, 27.2], [33.2, 18.8], [33.2, 27.2]], "speed_mps": 0.58, "loop": true, "trigger_robot_x_min": 25.0},
+        {"name": "human_east_turn_walk", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[42.6, 31.5], [42.6, 20.5], [42.6, 31.5]], "speed_mps": 0.55, "loop": true, "trigger_robot_x_min": 31.0},
+        {"name": "human_aisle_second_worker", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[62.5, 35.65], [50.5, 35.65]], "speed_mps": 0.55, "trigger_robot_x_min": 48.0},
+        {"name": "human_highbay_south_aisle", "kind": "pedestrian", "yield_distance_m": 1.35, "urdf_model": "human_3d", "waypoints": [[46.0, 28.8], [62.0, 28.8], [46.0, 28.8]], "speed_mps": 0.55, "loop": true},
+        {"name": "receiving_shoulder_pallet", "kind": "temp_pallet", "x": 13.0, "y": 24.9},
+        {"name": "spine_shoulder_pallet", "kind": "temp_pallet", "x": 25.0, "y": 18.65},
+        {"name": "high_bay_shoulder_pallet", "kind": "temp_pallet", "x": 50.0, "y": 32.75},
+        {"name": "workshop_shoulder_pallet", "kind": "temp_pallet", "x": 48.0, "y": 12.95}
+      ]
+    }
+  ]
+}

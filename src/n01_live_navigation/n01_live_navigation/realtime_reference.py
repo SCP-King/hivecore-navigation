@@ -1,5 +1,6 @@
 """Relay SLAM map snapshots as a retained global reference, never as live rays."""
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
@@ -46,13 +47,4 @@ class RealtimeReference(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = RealtimeReference()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_node_gracefully(RealtimeReference, args)

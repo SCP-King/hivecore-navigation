@@ -118,6 +118,17 @@ class LiveStackContractTests(unittest.TestCase):
         tracker = (ROOT / "src/n01_live_navigation/n01_live_navigation/dynamic_obstacle_tracker.py").read_text()
         self.assertIn("decode_pointcloud_xyz(msg, self.max_points, None)", tracker)
 
+    def test_observer_nodes_are_launch_gated_and_headless_script_disables_them(self):
+        launch = (ROOT / "src/n01_live_navigation/launch/live_scan.launch.py").read_text()
+        script = (ROOT / "scripts/n01_navigation.sh").read_text()
+        self.assertIn('DeclareLaunchArgument("enable_observer_nodes", default_value="true"', launch)
+        self.assertEqual(
+            launch.count("condition=IfCondition(LaunchConfiguration('enable_observer_nodes'))"),
+            2,
+        )
+        self.assertIn('"${N01_NAV_OBSERVERS:-false}" != "true"', script)
+        self.assertIn("launch_args+=(enable_observer_nodes:=false)", script)
+
     def test_rviz_goal_tool_targets_fail_closed_goal_gate_input(self):
         rviz = (ROOT / "src/n01_live_navigation/rviz/n01_live_navigation.rviz").read_text()
         gate = (ROOT / "src/n01_live_navigation/n01_live_navigation/goal_gate.py").read_text()
@@ -226,7 +237,8 @@ class LivePlanningAcceptanceContractTests(unittest.TestCase):
         self.assertIn('LIFECYCLE="$ROOT/scripts/n01_navigation.sh"', script)
         self.assertIn("trap cleanup_navigation EXIT", script)
         self.assertIn("n01_navigation_acceptance", script)
-        self.assertIn("setsid ros2 launch n01_live_navigation live_scan.launch.py", lifecycle)
+        self.assertIn("launcher=(nohup setsid env --default-signal=INT,QUIT)", lifecycle)
+        self.assertIn('"${launcher[@]}" ros2 launch n01_live_navigation live_scan.launch.py', lifecycle)
         self.assertIn('*) usage; exit 2 ;;', lifecycle)
         self.assertIn('case "${1:-}" in', lifecycle)
         self.assertIn('stop) stop_stack ;;', lifecycle)

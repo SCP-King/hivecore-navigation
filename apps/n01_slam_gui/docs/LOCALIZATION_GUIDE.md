@@ -7,11 +7,11 @@
 先确认建图节点未运行，再执行：
 
 ```bash
-source /home/demo/lyy/slam3d_20261118/setup_runtime.sh
-ros2 launch hivecore_slam3d_lite_console localization_lite_desk.launch.py
+cd /home/demo/lyy/hivecore-navigation
+bash scripts/runtime/start_localization_stack.sh
 ```
 
-定位 desk 会启动 Lite 定位及其 desk 所需辅助组件（包括 IMU 互补滤波、cloud_preprocessor；定位 desk 默认还启动 RSP）。如果这些辅助组件已在运行，不要重复启动 desk。
+N-01 启动入口使用 `slam3d_20261207`，启动 Lite 定位、IMU 互补滤波、点云预处理和导航适配器。底盘 RSP 提供机器人模型和安装 TF。启动前确认底盘 RSP 已就绪，且辅助组件没有重复运行。
 
 ## GUI 检查
 
@@ -23,14 +23,14 @@ ros2 launch hivecore_slam3d_lite_console localization_lite_desk.launch.py
 ## 地图与初始位姿
 
 - 更换地图时，先确保 `map_path` 参数正确，再调用 `load_map`。
-- 在“操作台”填写 x、y（米）、yaw（度），frame 选择 `map` 或 `base_footprint`，点击“发布”。
-- `/initialpose` 仅在 Relocalization 会话接受；Tracking/Idle 会忽略。
+- 在“操作台”填写地图坐标下的 x、y（米）、yaw（度），点击“发布”。
+- 适配器将 `/initialpose` 换算到 SLAM 的 LiDAR 跟踪帧。N-01 配置启用了 `initial_pose_force_relocalization_enable`，收到初始位姿后进入重定位。
 
 ## 重定位与 Tracking
 
-以 `reloc_ok=true` 且 `reloc_fitness` 满足当前实际配置阈值作为重定位通过条件。已核对的 `/home/demo/lyy/slam3d_20261118` 配置阈值为 `0.030`，但现场应以运行节点实际参数为准。
+以 `reloc_ok=true` 且 `reloc_fitness` 满足当前实际配置阈值作为重定位通过条件。已核对的 `/home/demo/lyy/slam3d_20261207` 配置阈值为 `0.030`，但现场应以运行节点实际参数为准。
 
-确认重定位通过后，点击 `enter_tracking`。随后检查：
+连续 3 帧重定位通过后自动进入 Tracking。随后检查：
 
 ```bash
 ros2 topic echo /loc_status --once

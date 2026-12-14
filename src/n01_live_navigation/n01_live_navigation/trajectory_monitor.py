@@ -6,6 +6,7 @@ import uuid
 import numpy as np
 
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from geometry_msgs.msg import PoseStamped
@@ -845,16 +846,7 @@ class Hive2TrajectoryMonitor(Node):
 def main(args=None):
     from .runtime_chassis_model import configure_chassis_transport
     configure_chassis_transport()
-    rclpy.init(args=args)
-    node = Hive2TrajectoryMonitor()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_node_gracefully(Hive2TrajectoryMonitor, args)
 
 
 if __name__ == "__main__":

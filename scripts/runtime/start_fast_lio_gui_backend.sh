@@ -8,6 +8,8 @@ shift || true
 
 source /opt/ros/humble/setup.bash
 N01_PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+source "$N01_PROJECT_ROOT/scripts/lib/ros_transport.sh"
+n01_configure_project_transport
 source "$N01_PROJECT_ROOT/scripts/lib/slam_runtime.sh"
 n01_source_slam_runtime
 source "$N01_PROJECT_ROOT/install/local_setup.bash"
@@ -23,7 +25,10 @@ case "${MODE}" in
     exec ros2 launch n01_fast_lio fast_lio_nav_bridge.launch.py "$@"
     ;;
   mapping)
-    exec ros2 launch n01_fast_lio fast_lio_mapping.launch.py "$@"
+    # Keep pose/status and wheel visualization for the GUI, but omit the two
+    # navigation-only point-cloud consumers during pure mapping.
+    exec ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py \
+      enable_nav_bridge:=false "$@"
     ;;
   realtime)
     exec ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py "$@"

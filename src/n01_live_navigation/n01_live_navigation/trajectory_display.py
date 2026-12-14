@@ -3,6 +3,7 @@ import copy
 import math
 import time
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from rclpy.qos import QoSProfile,DurabilityPolicy,ReliabilityPolicy
 from nav_msgs.msg import Path
@@ -111,9 +112,4 @@ class TrajectoryDisplay(Node):
         self.pub.publish(path)
 
 def main(args=None):
-    rclpy.init(args=args);node=TrajectoryDisplay()
-    try:rclpy.spin(node)
-    except KeyboardInterrupt:pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():rclpy.shutdown()
+    run_node_gracefully(TrajectoryDisplay, args)

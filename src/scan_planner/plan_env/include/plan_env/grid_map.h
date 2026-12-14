@@ -539,6 +539,11 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr static_status_pub_;
   sensor_msgs::msg::PointCloud2::ConstSharedPtr static_source_cloud_;
   pcl::PointCloud<pcl::PointXYZ> static_source_decoded_;
+  struct StaticExportSample {
+    float x, y;
+    int address;
+  };
+  std::vector<StaticExportSample> static_window_export_samples_;
   pcl::PointCloud<pcl::PointXYZ> effective_static_source_;
   plan_env_detail::StaticFreeEvidence static_free_evidence_;
   plan_env_detail::WorldChanges world_changes_;
@@ -702,6 +707,7 @@ private:
   FastScanToPriorAligner prior_aligner_{};
   PriorAlignmentResult last_prior_align_{};
   double last_prior_align_s_{-1.};
+  int64_t last_prior_align_scan_ns_{0};
   double aligned_recovery_since_s_{-1.};
   bool posterior_write_frozen_{false};
   std::string posterior_freeze_reason_{"ok"};

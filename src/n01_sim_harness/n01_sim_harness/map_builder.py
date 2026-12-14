@@ -1,7 +1,7 @@
 """Build a synthetic offline map. Rectangles use [xmin, ymin, xmax, ymax].
 
-Each rooms/corridors/walls/pillars/racks entry can also be an object with
-bounds_xy and an optional name. Occupied boxes may override height_m.
+Rooms, corridors, and solids also accept objects with bounds_xy.
+Racks and pillars additionally accept their architectural forms.
 """
 from __future__ import annotations
 
@@ -11,9 +11,12 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PIL import Image
+
+from .curved_geometry import occupied_wall_segments, rasterize_curved_corridors
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,17 @@ def _rectangle(value, label):
     if not (all(map(math.isfinite, (xmin, ymin, xmax, ymax))) and xmin < xmax and ymin < ymax):
         raise ValueError(f"invalid rectangle in {label}")
     return xmin, ymin, xmax, ymax
+
+
+def _geometry_entry(entry: Any, group: str) -> dict[str, Any]:
+    box = dict(entry) if isinstance(entry, dict) else {"bounds_xy": entry}
+    if "bounds_xy" not in box and group == "racks":
+        box["bounds_xy"] = [box[key] for key in ("x_min", "y_min", "x_max", "y_max")]
+    if "bounds_xy" not in box and group == "pillars":
+        x, y, size = (float(box[key]) for key in ("x", "y", "size_m"))
+        half = size / 2
+        box["bounds_xy"] = [x - half, y - half, x + half, y + half]
+    return box
 
 
 def ground_coefficients(metadata):
@@ -50,14 +64,24 @@ def _write_pcd(path, grid, heights, x, y, ground, resolution):
     iy, ix = np.nonzero(grid == 254)
     floor = np.column_stack((x[ix], y[iy], np.full(len(ix), ground))).astype("<f4")
     count = len(floor)
-    walls = []
-    # One vertical column per occupied raster cell, spaced densely enough
-    # for the live stack's 10 cm voxelization.
-    spacing = min(resolution, 0.10)
-    for height in np.unique(heights[heights > 0]):
-        iy, ix = np.nonzero(heights == height)
+    columns = []
+    # Compare occupied heights against all eight neighbors, with the map
+    # exterior and non-obstacle cells treated as zero height.
+    obstacle_heights = np.where(grid == 0, heights, 0.0)
+    padded = np.pad(obstacle_heights, 1)
+    rows, cols = heights.shape
+    surface = np.zeros(heights.shape, dtype=bool)
+    for dy in range(3):
+        for dx in range(3):
+            if (dy, dx) != (1, 1):
+                surface |= obstacle_heights > padded[dy:dy + rows, dx:dx + cols]
+    surface &= obstacle_heights > 0
+
+    spacing = max(resolution, 0.10)
+    for height in np.unique(obstacle_heights[surface]):
+        iy, ix = np.nonzero(surface & (obstacle_heights == height))
         z = ground + np.linspace(0, height, math.ceil(height / spacing) + 1)[1:]
-        walls.append((ix, iy, z))
+        columns.append((ix, iy, z))
         count += len(ix) * len(z)
     header = (
         "# .PCD v0.7 - Point Cloud Data file format\n"
@@ -69,7 +93,7 @@ def _write_pcd(path, grid, heights, x, y, ground, resolution):
         for payload in (header.encode("ascii"), memoryview(floor).cast("B")):
             stream.write(payload)
             digest.update(payload)
-        for ix, iy, z in walls:
+        for ix, iy, z in columns:
             for level in z:
                 points = np.column_stack((x[ix], y[iy], np.full(len(ix), level))).astype("<f4")
                 payload = memoryview(points).cast("B")
@@ -78,8 +102,10 @@ def _write_pcd(path, grid, heights, x, y, ground, resolution):
     return digest.hexdigest(), len(floor), floor[len(floor) // 2, :2].tolist()
 
 
-def build_map(spec_path, output_dir, name=None):
-    """Build the four map files and return the paths used by the run harness."""
+def build_map(
+    spec_path: str | Path, output_dir: str | Path, name: str | None = None,
+) -> MapFiles:
+    """Build the occupancy, PCD, and architecture files."""
     spec_path = Path(spec_path)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     name = name if name is not None else spec.get("name", spec_path.stem)
@@ -103,26 +129,37 @@ def build_map(spec_path, output_dir, name=None):
     y = ymin + (np.arange(height) + 0.5) * resolution
     grid = np.full((height, width), 205, dtype=np.uint8)
     heights = np.zeros(grid.shape)
-    for group in ("rooms", "corridors", "walls", "pillars", "racks"):
-        occupied = group in ("walls", "pillars", "racks")
+    def rectangles(group):
         for entry in spec.get(group, []):
-            box = entry if isinstance(entry, dict) else {"bounds_xy": entry}
+            box = _geometry_entry(entry, group)
             x0, y0, x1, y1 = _rectangle(box["bounds_xy"], group)
             if not (xmin <= x0 < x1 <= xmax and ymin <= y0 < y1 <= ymax):
                 raise ValueError(f"{group} rectangle falls outside bounds_xy")
-            if occupied:
-                # Include overlapping cells so thin obstacles survive rasterization.
-                epsilon = resolution * 1e-8
-                xs = (x + resolution / 2 > x0 + epsilon) & (x - resolution / 2 < x1 - epsilon)
-                ys = (y + resolution / 2 > y0 + epsilon) & (y - resolution / 2 < y1 - epsilon)
-                mask = np.ix_(ys, xs)
-                box_height = float(box.get("height_m", wall_height))
-                if not math.isfinite(box_height) or box_height <= 0:
-                    raise ValueError(f"invalid height_m in {group}")
-                grid[mask] = 0
-                heights[mask] = np.maximum(heights[mask], box_height)
-            else:
-                grid[np.ix_((y >= y0) & (y < y1), (x >= x0) & (x < x1))] = 254
+            yield box, (x0, y0, x1, y1)
+
+    for group in ("rooms", "corridors"):
+        for _, (x0, y0, x1, y1) in rectangles(group):
+            grid[np.ix_((y >= y0) & (y < y1), (x >= x0) & (x < x1))] = 254
+
+    curved_corridors = spec.get("curved_corridors")
+    if curved_corridors:
+        curved_walls, curved_lanes = rasterize_curved_corridors(
+            curved_corridors, grid, heights, x, y, wall_height, filter_walls=False)
+
+    solids = {group: [] for group in ("walls", "boxes", "pillars", "racks")}
+    for group, entries in solids.items():
+        for box, (x0, y0, x1, y1) in rectangles(group):
+            # Include overlapping cells so thin obstacles survive rasterization.
+            epsilon = resolution * 1e-8
+            xs = (x + resolution / 2 > x0 + epsilon) & (x - resolution / 2 < x1 - epsilon)
+            ys = (y + resolution / 2 > y0 + epsilon) & (y - resolution / 2 < y1 - epsilon)
+            mask = np.ix_(ys, xs)
+            box_height = float(box.get("height_m", wall_height))
+            if not math.isfinite(box_height) or box_height <= 0:
+                raise ValueError(f"invalid height_m in {group}")
+            entries.append(dict(box, bounds_xy=[x0, y0, x1, y1], height_m=box_height))
+            grid[mask] = 0
+            heights[mask] = np.maximum(heights[mask], box_height)
     if not np.any(grid == 254):
         raise ValueError("map requires at least one free cell after rasterization")
 
@@ -131,9 +168,19 @@ def build_map(spec_path, output_dir, name=None):
     files = MapFiles(directory / f"{name}.pcd", directory / f"{name}.pgm", directory / f"{name}.json")
     Image.fromarray(np.flipud(grid)).save(files.pgm)
     digest, support, reference_xy = _write_pcd(files.pcd, grid, heights, x, y, ground, resolution)
+    scene_path = directory / f"{name}_scene_3d.json"
+    scene = {
+        "bounds_xy": bounds, "floor_z": ground, "wall_height_m": wall_height,
+        **solids, "lanes": spec.get("lanes", []), "zones": spec.get("zones", []),
+    }
+    if curved_corridors:
+        scene["curved_walls"] = occupied_wall_segments(curved_walls, grid, x, y)
+        scene["lanes"] = [*scene["lanes"], *curved_lanes]
+    _write_json(scene_path, scene)
     # The real exporter declares thresholds in its companion map-server YAML.
     _write_json(files.meta, {
         "schema": "n01.occupancy_grid.v1", "pcd": str(files.pcd), "pgm": str(files.pgm),
+        "scene_3d_path": str(scene_path),
         "origin": [xmin, ymin, 0.0], "resolution_m": resolution, "size_px": [width, height],
         "width": width, "height": height, "ground_plane": [0, 0, 1, -ground],
         "occupied_thresh": 0.65, "free_thresh": 0.196, "boundary_is_obstacle": True,

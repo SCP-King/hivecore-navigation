@@ -63,7 +63,8 @@ def test_delayed_localization_keeps_arguments_and_isolates_only_its_tf(monkeypat
                        if kwargs.get('name') == 'n01_mapping_scan_sampler')
         assert sampler['parameters'][0]['max_rate_hz'] == 5.0
         mapping_config = yaml.safe_load(Path(loc['parameters'][0]).read_text())['/**']['ros__parameters']
-        assert mapping_config['enable_imu_fusion'] is False
+        assert mapping_config['enable_imu_fusion'] is True
+        assert mapping_config['imu_frame'] == 'livox_frame'
         assert config['status_mode'] == 'mapping'
         assert config['status_input_topic'] == '/mapping_status'
     assert sum(kwargs.get('name')=='n01_live_scan_bridge' for kwargs,_ in recorded)==1

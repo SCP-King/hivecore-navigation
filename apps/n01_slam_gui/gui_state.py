@@ -41,14 +41,16 @@ class AppState:
         self.pose_stamp_age_at_rx = None
         self.pose_stamp_ns = 0
         self.pose_revision = 0
+        self.render_rev = 0
         self.pose_snapshot = None
         self.odom_snapshot = None
         self.joint_snapshot = None
         self.recv_t: dict[str, float] = {
             k: 0.0 for k in
             ("loc_status", "mapping_status", "pose", "loc_map", "cloud_map",
-             "input_cloud", "nav_static", "nav_dynamic", "nav_ready",
-             "goal_status", "nav_health", "plan_path", "feasibility", "global_path")
+             "input_cloud", "input_cloud_vendor", "nav_static", "nav_dynamic", "nav_ready",
+             "goal_status", "nav_health", "plan_path", "feasibility", "global_path",
+             "scan_body_pose", "scene_status")
         }
         self.rate_win: dict[str, list[float]] = {}
         self.loc = {
@@ -56,7 +58,11 @@ class AppState:
             "reloc_fitness": None, "map_path": "—",
         }
         self.mapping = {"session": "—", "save_dir": "—"}
+        self.fast_lio_relocalization: dict = {}
+        self.input_cloud = None
+        self.input_cloud_source = ""
         self.pose = None
+        self.control_pose = None
         self.ground_model = None
         self.pose_z = None
         self.pose_frame = ""
@@ -65,6 +71,10 @@ class AppState:
         self.trail: deque[tuple[float, float, float]] = deque(maxlen=TRAIL_MAX)
         self.loc_pts: np.ndarray | None = None
         self.loc_seq = 0
+        self.loc_map_frame = ""
+        self.loc_map_revision = 0
+        self.loc_map_rejected_count = 0
+        self.loc_map_last_rejected_frame = ""
         self.cloud_pts: np.ndarray | None = None
         self.cloud_seq = 0
         self.robot_projection = None
@@ -75,9 +85,12 @@ class AppState:
         self.body_tilt = (0., 0.)
         self.nav_inflated_pts = None
         self.nav_inflated_seq = 0
-        self.ground_live_frames = deque(maxlen=30)
         self.live_pts = None
         self.live_seq = 0
+        self.scan_body_pose = None
+        self.scan_body_stamp_ns = 0
+        self.scan_stamp_ns = 0
+        self.scan_pose_skew_ms = None
         self.nav_static_pts: np.ndarray | None = None
         self.nav_dyn_pts: np.ndarray | None = None
         self.nav_scan_stamp_ns = 0
@@ -101,6 +114,9 @@ class AppState:
         self.readiness: dict = {}
         self.feasibility: dict = {}
         self.scene_status: dict = {}
+        self.scene_low_inlier_since = None
+        self.scene_drift_event_monotonic = None
+        self.scene_last_drift_events = 0
         self.external_goal_yaw = None
         self.goal_target: tuple[float, float] | None = None
         self.goal_failed = False
@@ -138,6 +154,16 @@ class AppState:
         self.topic_pubs: dict[str, list[str]] = {}
         self.census_at = 0.0
 
+    def mark_render_dirty(self) -> int:
+        """Advance the process-wide display revision after a visual change.
+
+        Callers already serialize state writes with ``lock``.  Keeping the
+        increment beside the mutation makes the display snapshot contract
+        explicit and avoids timer-driven redraws when nothing changed.
+        """
+        self.render_rev += 1
+        return self.render_rev
+
     def recv(self, key: str) -> None:
         now = time.monotonic()
         with self.lock:
@@ -170,6 +196,7 @@ class AppState:
         self.global_active = False
         self.global_stale = False
         self.global_seq += 1
+        self.mark_render_dirty()
 
     def clear_task_display(self) -> None:
         self.plan_xy = []
@@ -199,6 +226,7 @@ class AppState:
         self.motion_result = "尚未执行"
         if isinstance(getattr(self, "feasibility", None), dict):
             self.feasibility.pop("failure_context", None)
+        self.mark_render_dirty()
 
 
 def get_shared_state() -> AppState:

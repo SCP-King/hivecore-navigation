@@ -7,19 +7,10 @@
 - **自部署 FAST-LIO2**：使用 `n01_fast_lio` 的隔离话题、保存地图 ICP
   重定位、统一定位适配器和导航桥接。
 
-FAST-LIO2 是 N-01 自有建图定位后端，提供两种正式模式：
-
-- **离线模式**：建图并保存 PCD → 停止建图 → 加载 PCD/ICP 重定位 →
-  tracking → 导航，操作语义与甲方后端一致；
-- **实时模式**：本次 FAST-LIO2 会话原点定义为 `map`，建图、位姿适配、
-  SCAN 实时点云地图与导航同时运行；不加载旧 PCD 静态层，停止时保存本次地图和 bag。
-
-实时模式不能与历史 PCD/甲方地图坐标混用；切换回离线模式后必须重新加载并重定位。
-
-GUI 实时模式操作：选择“自部署 FAST-LIO2”与“实时（边建图边导航）” →
-“启动建图定位” → 等 `/robot_pose`、`/body_pose` 和适配链变绿 → “启动导航”。
-此模式下“任务”选择被忽略，“加载地图/初始位姿”不生效，导航直接使用 SCAN
-随实时点云更新的滑动三维占用图；顶栏 RViz 自动切换为实时地图视图。
+两套后端使用同一套 PCD 工作流：建图并同步录包，结束建图时保存 PCD；
+已有地图可直接选择 PCD，重定位成功并进入跟踪后启动导航。导航期间将实时观测
+融合到以该 PCD 为先验的地图中，停止导航时可保存更新后的地图。示教路线绑定
+定位所用的 PCD 及传感器安装配置。
 
 两套后端互斥，最终都归一为 `/robot_pose`、`/loc_status`，再经
 `n01_localization_adapter` 和 `n01_live_scan_bridge` 向导航提供
@@ -31,7 +22,7 @@ GUI 实时模式操作：选择“自部署 FAST-LIO2”与“实时（边建图
 ## 运行环境
 
 - Ubuntu + ROS 2 Humble
-- 已安装的 `/home/demo/lyy/slam3d_20261118` Lite 综合包
+- 已安装的 `/home/demo/lyy/slam3d_20261207` Lite 综合包
 - Python 依赖：`nicegui`、`numpy`、`Pillow`，以及 Lite 消息包和 ROS 2 Python 接口
 
 ## 启动与退出
@@ -70,7 +61,7 @@ TF与机器人模型、可视化与GUI、其他分类筛选，展示同名数、
 
 - 状态：定位进程、建图进程、导航、录包、RViz（SLAM/导航）。
 - **建图定位后端**：选择甲方 SLAM3D Lite 或自部署 FAST-LIO2；
-- **任务 + 启动建图定位 / 启动导航**：分阶段启动，便于确认适配器数据已经就绪；
+- **启动建图 / 启动定位 / 启动导航**：分阶段启动，便于确认适配器数据已经就绪；
 - **停止全部（保存建图）**：先保存建图 PCD、停录包，再停导航/desk/RViz。
 - **刷新状态**；**使用地盘 RSP** 开关。
 - “最近操作”显示服务调用/保存结果。
@@ -132,25 +123,12 @@ TF与机器人模型、可视化与GUI、其他分类筛选，展示同名数、
 - 关键话题年龄、节点/重名/孤儿摘要；
 - Foxglove 桥启停。
 
-## 坐标系统一（2026-11-09）
+## N-01 坐标系与 URDF 所有权
 
-详细记录：仓库 `docs/` 与 `config/reference/` 中的当前坐标系契约。
-
-```text
-map 原点 = 建图起始的初始 base_link（不是地面）
-base_footprint = 厂商虚拟跟踪帧，base_link 下方 0.90，不是地面
-base_link = 物理机体；/body_pose、SCAN 碰撞/目标都用它
-ground = base_link - body_to_ground（当前 0.778 = 腿高 0.683 + 轮半径 0.095）
-0.30 = 历史建图约定，只用于回放
-```
-
-GUI 启动定位/建图 desk 时自动传入：
-
-- `<N01_NAV_REPO>/config/n01_static_tf_params.yaml`：不等待 IMU 标定，直接发布 `lidar_link→imu_link→livox_frame`；
-- `config/n01_localization_lite.yaml` / `config/n01_mapping_lite.yaml`：`tracking_to_vehicle_xyz=[0,0,0.9]`，与厂商 RSP 的 `base_footprint→base_link=0.90` 一致；
-- `launch_robot_state_publisher:=false`：机体 TF 由地盘 Hive2 RSP 独占。
-
-N-01 导航侧 `/body_pose` 输出 `map→base_link`；动态障碍/SCAN 地面使用 `body_pose.z - 0.778`，不再使用历史 `-0.55`。
+- 实车和 GUI 的 N-01 建图/定位都使用底盘 Hive2 的 `robot_state_publisher`。底盘在 `/opt/hivecore` 侧提供 `/robot_description` 和 `base_link→lidar_link`。安装值见 `config/n01_sensor_geometry.json`，平移为 `[0.295, 0.0, 0.146366]` 米。
+- N-01 启动入口固定 `launch_robot_state_publisher:=false`。预处理链用仓库的 `config/n01_static_tf_params.yaml` 发布 `lidar_link→imu_link→livox_frame`，建图与定位也用此文件读取 LiDAR/IMU 外参。
+- 建图与定位都使用 `tracking_frame: lidar_link` 和 `mola_vehicle_frame: lidar_link`。SLAM 原始位姿为 `map→lidar_link`，适配器通过底盘的安装 TF 转为 `map→base_link`。地面参考由导航从地面平面动态估计。
+- 厂商独立 desk 默认启用其自带 RSP，使用 `base_footprint→base_link→lidar_link`。独立使用时按厂商 `howto_robot_description.md` 通过 `urdf_file` 指定自定义 xacro，并核对安装外参与预处理帧名。N-01 升级无需修改 xacro 或重做外参标定。
 
 ## 推荐操作顺序
 
@@ -218,7 +196,7 @@ GUI 退出、desk 异常退出或“停止全部 GUI 托管模块”都会先尝
 ## 检查
 
 ```bash
-source /home/demo/lyy/slam3d_20261118/setup_runtime.sh
+source /home/demo/lyy/slam3d_20261207/setup_runtime.sh
 python3 -m py_compile slam_lite_gui.py tools/*.py tests/*.py
 bash -n run_slam_lite_gui.sh tools/*.sh
 python3 tests/test_lifecycle.py

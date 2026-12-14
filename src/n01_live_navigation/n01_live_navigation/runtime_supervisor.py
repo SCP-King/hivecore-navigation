@@ -7,6 +7,7 @@ from collections import deque
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data
+from rcl_interfaces.msg import ParameterDescriptor
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, String
 from tf2_msgs.msg import TFMessage
@@ -15,6 +16,8 @@ from scan_planner_msgs.msg import Bspline
 
 from .core import stamped_data_is_fresh
 from .pose_policy import control_pose_fresh
+from .localization_health import OVERLAY_FRESH_S, active_static_pcd_drift
+from .lifecycle import run_node_gracefully
 
 
 class LiveRuntimeSupervisor(Node):
@@ -23,6 +26,14 @@ class LiveRuntimeSupervisor(Node):
         self.declare_parameter("max_body_pose_age_s", 3.0)
         self.declare_parameter("max_body_pose_rx_age_s", 3.0)
         self.declare_parameter("max_dynamic_diagnostic_age_s", 3.0)
+        self.declare_parameter(
+            "block_on_static_pcd_drift",
+            True,
+            ParameterDescriptor(description=(
+                "Block navigation while a fresh static-overlay status reports an active "
+                "posterior drift freeze with low inlier overlap. The block clears on the "
+                "first recovered status (freeze released or healthy overlap).")),
+        )
         self.declare_parameter("status_topic", "/n01/live_navigation/readiness")
         self.declare_parameter("static_ready_topic", "/grid_map/static_overlay_ready")
         self.declare_parameter("body_pose_topic", "/body_pose")
@@ -32,6 +43,9 @@ class LiveRuntimeSupervisor(Node):
         self.max_body_rx_age = float(self.get_parameter("max_body_pose_rx_age_s").value)
         self.max_dynamic_diagnostic_age = float(
             self.get_parameter("max_dynamic_diagnostic_age_s").value)
+        self.static_pcd_drift_active = False
+        self.block_on_static_pcd_drift = bool(
+            self.get_parameter("block_on_static_pcd_drift").value)
         if not (
             0.1 <= self.max_body_age <= 5.0
             and 0.1 <= self.max_body_rx_age <= 5.0
@@ -43,6 +57,7 @@ class LiveRuntimeSupervisor(Node):
         self.bridge_rx_monotonic = None
         self.static_ready = False
         self.static_overlay_status = {"status": "WAITING_FOR_STATIC_OVERLAY_STATUS"}
+        self.static_overlay_rx_monotonic = None
         self.body_stamp_ns = None
         self.body_rx_monotonic = None
         self.map_tf_stamp_ns = None
@@ -104,11 +119,15 @@ class LiveRuntimeSupervisor(Node):
         self.static_ready = bool(msg.data)
 
     def on_static_overlay_status(self, msg):
+        now = time.monotonic()
         try:
             self.static_overlay_status = json.loads(msg.data)
+            if not isinstance(self.static_overlay_status, dict):
+                raise ValueError("static overlay status must be object")
         except (ValueError, TypeError):
             self.static_overlay_status = {
                 "status": "INVALID_STATIC_OVERLAY_STATUS", "raw": msg.data}
+        self.static_overlay_rx_monotonic = now
 
     def on_body_pose(self, msg):
         self.body_stamp_ns = (
@@ -191,6 +210,19 @@ class LiveRuntimeSupervisor(Node):
             now_mono - self.planner_rx_monotonic
             if self.planner_rx_monotonic is not None else None)
         tf_seen = self.map_tf_stamp_ns is not None
+        overlay_for_health = dict(self.static_overlay_status)
+        overlay_for_health["_received_monotonic"] = self.static_overlay_rx_monotonic
+        if (self.static_overlay_rx_monotonic is not None
+                and now_mono - self.static_overlay_rx_monotonic <= OVERLAY_FRESH_S):
+            if (overlay_for_health.get("prior_alignment_fresh", True)
+                    and active_static_pcd_drift(overlay_for_health, now_mono, require_low_inlier=True)):
+                self.static_pcd_drift_active = True
+            elif (overlay_for_health.get("prior_alignment_fresh") is True
+                  and overlay_for_health.get("posterior_write_frozen") is False):
+                # GridMap owns recovery hysteresis. Improved overlap while the
+                # map remains frozen cannot release an existing motion hold.
+                self.static_pcd_drift_active = False
+        static_pcd_drift_detected = self.static_pcd_drift_active
         blockers = []
         if not bridge_status_fresh:
             blockers.append("bridge_status_missing_or_stale")
@@ -212,6 +244,8 @@ class LiveRuntimeSupervisor(Node):
             blockers.append("static_pcd_overlay_not_ready_in_current_window")
         if not body_fresh:
             blockers.append("body_pose_missing_or_stale")
+        if static_pcd_drift_detected and self.block_on_static_pcd_drift:
+            blockers.append("static_pcd_drift_detected")
         if not bridge_ready and not blockers:
             blockers.append("live_localization_or_scan_bridge_not_ready")
         # A direct map->base_link TF edge is optional: the vendor's
@@ -335,6 +369,9 @@ class LiveRuntimeSupervisor(Node):
             "bridge_summary": bridge_summary,
             "static_overlay_ready": bool(self.static_ready),
             "static_overlay_diagnostic": self.static_overlay_status,
+            "static_pcd_drift_detected": bool(static_pcd_drift_detected),
+            "static_pcd_drift_policy": (
+                "block" if self.block_on_static_pcd_drift else "report_only"),
             "body_pose_stamp_age_s": body_stamp_age,
             "body_pose_receive_age_s": body_rx_age,
             "map_base_tf_observed": bool(tf_seen),
@@ -379,10 +416,15 @@ class LiveRuntimeSupervisor(Node):
                 "body_pose_stamp_age_s": body_stamp_age,
                 "body_pose_receive_age_s": body_rx_age,
                 "static_overlay_ready": bool(self.static_ready),
+                "static_pcd_drift_detected": bool(static_pcd_drift_detected),
             }
             if blockers:
                 self.get_logger().warning(
                     "NAVIGATION BLOCKED " + json.dumps(diagnostic, sort_keys=True))
+            elif static_pcd_drift_detected:
+                self.get_logger().warning(
+                    "NAVIGATION READY WITH STATIC-PCD DRIFT WARNING "
+                    + json.dumps(diagnostic, sort_keys=True))
             else:
                 self.get_logger().info(
                     "NAVIGATION READY " + json.dumps(diagnostic, sort_keys=True))
@@ -395,16 +437,7 @@ class LiveRuntimeSupervisor(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = LiveRuntimeSupervisor()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_node_gracefully(LiveRuntimeSupervisor, args)
 
 
 if __name__ == "__main__":

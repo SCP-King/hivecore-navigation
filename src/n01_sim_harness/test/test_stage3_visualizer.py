@@ -11,6 +11,7 @@ from n01_sim_harness.map_builder import build_map
 from n01_sim_harness.visualizer import load_replays, render_mp4, render_report
 
 STAGE2_REPORT = Path("/home/demo/lyy/n01_runtime/sim_reports/stage2_contract_tc01_tc08_20261207_155838")
+pytestmark = pytest.mark.filterwarnings("error:Glyph .* missing from")
 
 
 def payload(path):
@@ -20,6 +21,12 @@ def payload(path):
     assert "<script src=" not in html
     for control in ('id="case"', 'id="play"', 'id="timeline"', 'value="0.5"', 'value="4"'):
         assert control in html
+    for label in (
+        '<html lang="zh-CN">', '<title>N-01 仿真 2D 交互回放</title>',
+        '<h1>N-01 仿真 2D 交互回放</h1>', '<label>用例 ', '<label>倍速 ',
+        '>播放</button>', '"暂停"', '时间 ', '线速度 ', '角速度 ', '最小净空 ', '碰撞 ', '越界 ',
+    ):
+        assert label in html
     return json.loads(raw.group(1))
 
 
@@ -72,6 +79,8 @@ def test_synthetic_png_html_and_mp4(synthetic_report):
     assert len(cases) == 1
     case = cases[0]
     assert case["id"] == "synthetic"
+    assert case["result"] == "ARRIVED"
+    assert case["resultLabel"] == "已到达 (ARRIVED)"
     assert case["map"].startswith("data:image/png;base64,")
     assert case["samples"][0]["t"] == 0
     assert case["samples"][-1]["t"] == pytest.approx(1.0)

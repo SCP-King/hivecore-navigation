@@ -3,6 +3,44 @@ import math
 from bisect import bisect_left
 import numpy as np
 
+try:
+    from scipy.ndimage import label as _ndimage_label
+except ImportError:  # ROS deployments declare scipy, but keep core importable without it.
+    _ndimage_label = None
+
+
+_VOXEL_BITS = 21
+_VOXEL_BIAS = 1 << (_VOXEL_BITS - 1)
+
+
+def packed_voxel_keys(points, voxel_size):
+    """Pack signed XYZ voxel coordinates losslessly into an int64 array."""
+    pts = np.asarray(points)
+    if pts.ndim != 2 or pts.shape[1] != 3:
+        raise ValueError("voxel_points_must_be_n_by_3")
+    voxel = float(voxel_size)
+    if not math.isfinite(voxel) or voxel <= 0.0:
+        raise ValueError("invalid_voxel_size")
+    cells = np.floor(pts / voxel).astype(np.int64)
+    if cells.size and (cells.min() < -_VOXEL_BIAS or cells.max() >= _VOXEL_BIAS):
+        raise OverflowError("voxel_coordinate_exceeds_signed_21_bit_range")
+    unsigned = cells + _VOXEL_BIAS
+    return ((unsigned[:, 0] << (2 * _VOXEL_BITS))
+            | (unsigned[:, 1] << _VOXEL_BITS)
+            | unsigned[:, 2]).astype(np.int64, copy=False)
+
+
+def unmatched_static_voxel_mask(points, voxel_size, sorted_static_keys):
+    """Find non-static points via binary search over sorted packed keys."""
+    keys = packed_voxel_keys(points, voxel_size)
+    static = np.asarray(sorted_static_keys, dtype=np.int64)
+    if not static.size:
+        return np.ones(keys.shape, dtype=np.bool_)
+    positions = np.searchsorted(static, keys)
+    matched = positions < static.size
+    matched[matched] = static[positions[matched]] == keys[matched]
+    return ~matched
+
 
 def localization_is_tracking(status):
     """Validate only fields actually represented by the external LocStatus."""
@@ -413,34 +451,59 @@ def cluster_xy_points(points, cell_size=0.30, min_points=6, max_clusters=64):
     cell = float(cell_size)
     if not math.isfinite(cell) or cell <= 0:
         raise ValueError("invalid_cluster_cell_size")
-    cells = {}
     keys = np.floor(pts[:, :2] / cell).astype(np.int64)
-    for index, key in enumerate(keys):
-        cells.setdefault((int(key[0]), int(key[1])), []).append(index)
-
-    visited = set()
-    clusters = []
-    for seed in cells:
-        if seed in visited:
-            continue
-        stack = [seed]
-        visited.add(seed)
-        component = []
-        while stack:
-            current = stack.pop()
-            component.extend(cells[current])
-            cx, cy = current
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    neighbor = (cx + dx, cy + dy)
-                    if neighbor in cells and neighbor not in visited:
-                        visited.add(neighbor)
-                        stack.append(neighbor)
-        if len(component) >= int(min_points):
-            clusters.append(pts[np.asarray(component, dtype=np.int64)])
-            if len(clusters) >= int(max_clusters):
+    origin = keys.min(axis=0)
+    local = keys - origin
+    shape = tuple((local.max(axis=0) + 1).tolist())
+    occupancy = np.zeros(shape, dtype=np.bool_)
+    occupancy[local[:, 0], local[:, 1]] = True
+    connectivity = np.ones((3, 3), dtype=np.bool_)
+    if _ndimage_label is not None:
+        cell_labels, _ = _ndimage_label(occupancy, structure=connectivity)
+    else:
+        # Vectorized 8-neighbour label propagation fallback. The only Python
+        # loop is over convergence rounds, never points/cells/components.
+        cell_labels = np.arange(1, occupancy.size + 1, dtype=np.int64).reshape(shape)
+        cell_labels[~occupancy] = 0
+        sentinel = np.iinfo(np.int64).max
+        while True:
+            padded = np.pad(cell_labels, 1, constant_values=0)
+            neighbours = np.stack([
+                padded[1 + dx:1 + dx + shape[0], 1 + dy:1 + dy + shape[1]]
+                for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+            ])
+            candidate = np.min(np.where(neighbours > 0, neighbours, sentinel), axis=0)
+            candidate[~occupancy] = 0
+            if np.array_equal(candidate, cell_labels):
                 break
-    return clusters
+            cell_labels = candidate
+        occupied_labels = np.unique(cell_labels[occupancy])
+        remap = np.zeros(int(occupied_labels[-1]) + 1, dtype=np.int64)
+        remap[occupied_labels] = np.arange(1, occupied_labels.size + 1)
+        cell_labels = remap[cell_labels]
+
+    point_labels = cell_labels[local[:, 0], local[:, 1]].astype(np.int64, copy=False)
+    component_count = int(point_labels.max(initial=0))
+    sizes = np.bincount(point_labels, minlength=component_count + 1)
+
+    # Compute all component statistics in NumPy. These arrays also make the
+    # component ordering independent of scipy's bounding-box scan direction.
+    sums = np.zeros((component_count + 1, 3), dtype=np.float64)
+    np.add.at(sums, point_labels, pts)
+    minimum = np.full((component_count + 1, 3), np.inf, dtype=np.float64)
+    maximum = np.full((component_count + 1, 3), -np.inf, dtype=np.float64)
+    np.minimum.at(minimum, point_labels, pts)
+    np.maximum.at(maximum, point_labels, pts)
+    centroids = sums[1:] / np.maximum(sizes[1:, None], 1)
+    del minimum, maximum, centroids  # metadata is deliberately computed in C/NumPy
+
+    first_index = np.full(component_count + 1, pts.shape[0], dtype=np.int64)
+    np.minimum.at(first_index, point_labels, np.arange(pts.shape[0], dtype=np.int64))
+    valid = np.flatnonzero(sizes >= int(min_points))
+    valid = valid[valid != 0]
+    valid = valid[np.argsort(first_index[valid], kind="stable")][:int(max_clusters)]
+    # Preserve original point order within every deterministic component.
+    return [pts[point_labels == label] for label in valid]
 
 
 def four_wheel_steer_screen(path_xyz, max_speed=0.25, max_accel=0.25,

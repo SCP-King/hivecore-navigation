@@ -2,8 +2,8 @@
 """Stop one N-01 live navigation process group and any narrowly matched orphans.
 
 The live launch is started under setsid, so its PID is also its private process
-group/session ID. Group signalling is the primary lifecycle mechanism; exact
-executable matching is a fallback for legacy launches whose parent was killed.
+group/session ID. ROS launch handles normal shutdown. Process-group escalation
+and exact executable matching cover a failed launch or legacy orphans.
 """
 import argparse
 import os
@@ -26,6 +26,8 @@ MANAGED_EXECUTABLES = {
     "n01_hive2_trajectory_monitor",
     "n01_live_goal_gate",
     "n01_navigation_diagnostics",
+    "n01_perception_consistency",
+    "n01_run_cmd_logger",
     "scan_planner_node",
 }
 LAUNCH_SCRIPT = "live_scan.launch.py"
@@ -126,7 +128,7 @@ def wait_pids_gone(pids, timeout_s):
         if not alive:
             return []
         time.sleep(0.2)
-    return [pid for pid in pids if (proc_stat(pid) or {}).get("state") != "Z"]
+    return [pid for pid in pids if (stat := proc_stat(pid)) and stat["state"] != "Z"]
 
 
 def stop_group(launch_pid):
@@ -148,7 +150,18 @@ def stop_group(launch_pid):
         print(f"Recorded PID {launch_pid} has PGID={pgid}, not its own group; "
               "clearing stale PID record, not signalling it.")
         return []
-    signal_group(pgid, signal.SIGINT, "SIGINT")
+    # Let ROS launch forward SIGINT once. Broadcasting here as well can
+    # interrupt a child a second time while it is destroying ROS entities.
+    try:
+        os.kill(launch_pid, signal.SIGINT)
+        print(f"SIGINT: launch PID {launch_pid}")
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        remaining = group_members(pgid)
+        print(f"ERROR: permission denied signalling launch PID {launch_pid}; "
+              f"process group {pgid} is still alive: {remaining}", file=sys.stderr)
+        return remaining
     remaining = wait_group_gone(pgid, 8.0)
     if remaining:
         signal_group(pgid, signal.SIGTERM, "SIGTERM")

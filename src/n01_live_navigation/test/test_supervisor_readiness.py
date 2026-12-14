@@ -27,3 +27,42 @@ def test_supervisor_stage_consistency_and_bridge_heartbeat_expiry(monkeypatch):
         assert n.last_health['blockers']==['bridge_status_missing_or_stale']
     finally:
         n.destroy_node();rclpy.shutdown()
+
+
+def test_supervisor_blocks_fresh_frozen_low_inlier_static_pcd_drift(monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID','216')
+    rclpy.init()
+    n=LiveRuntimeSupervisor()
+    try:
+        b=dict(status='LIVE_SCAN_INPUTS_READY',localization_status_fresh=True,
+            robot_pose_receive_fresh=True,pose_scan_anchor_available=True,
+            odom_receive_fresh=True,motion_compensation_ready=True,
+            sensor_extrinsic_ready=True,cloud_output_fresh=True)
+        n.on_bridge(String(data=json.dumps(b)))
+        n.body_stamp_ns=n.get_clock().now().nanoseconds;n.body_rx_monotonic=time.monotonic()
+        n.static_ready=True
+        n.on_static_overlay_status(String(data=json.dumps(dict(
+            posterior_write_frozen=True,
+            posterior_freeze_reason='stationary_pose_drift',
+            posterior_drift_events=262,
+            prior_inlier_ratio=.10))))
+        n.publish_health()
+        assert not n.last_health['navigation_ready']
+        assert 'static_pcd_drift_detected' in n.last_health['blockers']
+        assert n.last_health['static_pcd_drift_detected'] is True
+        n.on_static_overlay_status(String(data=json.dumps(dict(
+            posterior_write_frozen=True, prior_alignment_fresh=True,
+            prior_inlier_ratio=.85, posterior_freeze_reason='stationary_pose_drift'))))
+        n.publish_health()
+        assert n.last_health['static_pcd_drift_detected'] is True
+        n.on_static_overlay_status(String(data=json.dumps(dict(
+            posterior_write_frozen=False, prior_alignment_fresh=False))))
+        n.publish_health()
+        assert 'static_pcd_drift_detected' in n.last_health['blockers']
+        n.on_static_overlay_status(String(data=json.dumps(dict(
+            posterior_write_frozen=False, prior_alignment_fresh=True, prior_inlier_ratio=.85))))
+        n.publish_health()
+        assert n.last_health['navigation_ready']
+        assert not n.last_health['static_pcd_drift_detected']
+    finally:
+        n.destroy_node();rclpy.shutdown()

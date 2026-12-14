@@ -5,6 +5,7 @@ import time
 
 import numpy as np
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from rclpy.qos import (
     QoSProfile, ReliabilityPolicy, DurabilityPolicy, qos_profile_sensor_data)
@@ -16,6 +17,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from .core import (
     decode_pointcloud_xyz, cluster_xy_points, estimate_velocity,
     ground_z_from_body_pose, sensor_cloud_stamp_gate, ground_plane_height_band,
+    packed_voxel_keys, unmatched_static_voxel_mask,
 )
 
 
@@ -81,7 +83,7 @@ class DynamicObstacleTracker(Node):
         ):
             raise ValueError("dynamic obstacle tracker parameters outside bounds")
 
-        self.static_voxels = set()
+        self.static_voxels = np.empty(0, dtype=np.int64)
         self.static_ready = False
         self.tracks = {}
         self.next_track_id = 1
@@ -109,8 +111,7 @@ class DynamicObstacleTracker(Node):
         self.create_timer(0.2, self.expire_tracks)
 
     def _voxel_keys(self, points):
-        keys = np.floor(np.asarray(points) / self.voxel).astype(np.int64)
-        return [tuple(int(v) for v in row) for row in keys]
+        return packed_voxel_keys(points, self.voxel)
 
     def on_static(self, msg):
         if self.static_ready and not self.reference_updates_enabled:
@@ -120,8 +121,8 @@ class DynamicObstacleTracker(Node):
             return
         try:
             points = decode_pointcloud_xyz(msg, 2000000, None)
-            self.static_voxels = set(self._voxel_keys(points))
-            self.static_ready = bool(self.static_voxels)
+            self.static_voxels = np.unique(self._voxel_keys(points))
+            self.static_ready = self.static_voxels.size > 0
             self.last_error = ""
         except (ValueError, OverflowError) as exc:
             self.static_ready = False
@@ -414,10 +415,8 @@ class DynamicObstacleTracker(Node):
             points, ground_z, self.body_height,
             self.ground_slope_x if self.use_map_ground_plane else 0.0,
             self.ground_slope_y if self.use_map_ground_plane else 0.0)
-        keys = self._voxel_keys(band)
-        unmatched_mask = np.fromiter(
-            (key not in self.static_voxels for key in keys),
-            dtype=np.bool_, count=len(keys))
+        unmatched_mask = unmatched_static_voxel_mask(
+            band, self.voxel, self.static_voxels)
         candidates = band[unmatched_mask]
         self.last_static_match_count = int(len(band) - len(candidates))
         self.last_candidate_count = int(len(candidates))
@@ -472,16 +471,7 @@ class DynamicObstacleTracker(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = DynamicObstacleTracker()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_node_gracefully(DynamicObstacleTracker, args)
 
 
 if __name__ == "__main__":

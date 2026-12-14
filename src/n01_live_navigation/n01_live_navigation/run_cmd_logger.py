@@ -16,6 +16,8 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from std_msgs.msg import String
 
+from .lifecycle import run_node_gracefully
+
 
 class RunCmdLogger(Node):
     def __init__(self):
@@ -96,30 +98,35 @@ class RunCmdLogger(Node):
             self.file.flush()
 
     def close(self):
+        closed_path = self.path
+        closed_rows = self.rows
         if self.file is not None:
             try:
                 self.file.flush()
                 self.file.close()
             except Exception:
                 pass
-            self.get_logger().info(f'closed {self.path} rows={self.rows}')
         self.file = None
         self.writer = None
         self.path = None
         self.rows = 0
+        if closed_path is not None:
+            try:
+                summary = f'closed {closed_path} rows={closed_rows}'
+                if rclpy.ok(context=self.context):
+                    self.get_logger().info(summary)
+                else:
+                    print(summary, flush=True)
+            except Exception:
+                pass
+
+    def on_shutdown(self):
+        """Flush and close the active run artifact before ROS teardown."""
+        self.close()
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = RunCmdLogger()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.close()
-        node.destroy_node()
-        rclpy.try_shutdown()
+    run_node_gracefully(RunCmdLogger, args)
 
 
 if __name__ == '__main__':

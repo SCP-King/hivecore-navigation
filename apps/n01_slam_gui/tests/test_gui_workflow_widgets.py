@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def test_real_widgets_switch_workflows_and_allow_ready_realtime_mapping(monkeypatch):
+def test_both_backends_show_pcd_controls_and_block_driving_during_mapping(monkeypatch):
     pytest.importorskip('nicegui')
     pytest.importorskip('rclpy')
     import slam_lite_gui as g
@@ -19,36 +19,25 @@ def test_real_widgets_switch_workflows_and_allow_ready_realtime_mapping(monkeypa
     view=g.UI.attach(g.ui.context.client)
     try:
         g.build_console_page()
-        assert 'slam_task' not in g.UI
-        assert g.UI['offline_slam_actions'].visible
-        assert not g.UI['realtime_slam_actions'].visible
-        g.UI['slam_map_mode'].value = g.FAST_MODE_REALTIME
-        g.refresh_backend_descriptions()
-        assert g.UI['realtime_slam_actions'].visible
-        for key in ('offline_slam_actions','offline_localization_controls','offline_loc_advanced'):
-            assert not g.UI[key].visible
+        assert 'slam_map_mode' not in g.UI
+        for backend in (g.BACKEND_VENDOR, g.BACKEND_FAST_LIO):
+            g.UI['slam_backend'].value = backend
+            g.refresh_backend_descriptions()
+            assert backend in g.UI['backend_help'].text
+            assert g.UI['offline_map_start'].visible
+            assert g.UI['offline_loc_start'].visible
+            assert g.UI['map_path'].visible and g.UI['map_path'].enabled
 
-        monkeypatch.setattr(g.PROCS, 'desk_mode', 'mapping')
-        monkeypatch.setattr(g.PROCS, 'slam_selection', {'map_mode':'realtime','navigation_allowed':True})
-        monkeypatch.setattr(g.PROCS, 'running', lambda key:key=='desk')
-        g.STATE.mapping_nav=dict(readiness_semantics='mapping_session_and_fresh_pose', session='mapping',
-            mapping_pose_fresh='true', status_mapping_valid='true', source_status_age_s='0.1')
-        g.STATE.goal_target=(1.,0.)
-        g.STATE.goal_failed=False
-        g.STATE.navigation_task.begin_goal(1)
-        g.STATE.nav_ready=True
-        g.STATE.plan_active=True
-        for key in ('n01_status','pose','body_pose','plan_path','nav_ready'):
-            g.STATE.recv(key)
-        # No offline tracking/map-loaded/relocation flags are synthesized.
-        assert g.STATE.loc['session'] != 'tracking'
-        g.refresh_panels()
-        assert g.UI['drive_button'].enabled
-        assert not g.UI['realtime_slam_start'].enabled
-        assert 'SLAM' in g.UI['loc_session'].text
-        g.STATE.plan_active=False
-        g.refresh_panels()
-        assert g.UI['drive_button'].enabled # request allowed; controller waits disabled for valid evidence
+        monkeypatch.setattr(g.PROCS, 'running', lambda key: key == 'desk')
+        monkeypatch.setattr(g.STATE, 'goal_target', (1.0, 0.0))
+        monkeypatch.setattr(g.STATE, 'nav_ready', True)
+        monkeypatch.setattr(g.STATE, 'age_of', lambda _: 0.1)
+        for desk_mode in ('mapping', 'fast_lio_mapping'):
+            monkeypatch.setattr(g.PROCS, 'desk_mode', desk_mode)
+            g.refresh_panels()
+            assert not g.UI['drive_button'].enabled
+            assert not g.UI['offline_map_start'].enabled
+            assert not g.UI['offline_loc_start'].enabled
         g.WORKER.start.assert_not_called()
         g.ProcManager._spawn.assert_not_called()
     finally:

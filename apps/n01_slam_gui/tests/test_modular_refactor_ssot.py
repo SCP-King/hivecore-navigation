@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import numpy as np
+import yaml
 
 GUI_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = GUI_DIR.parents[1]
@@ -15,8 +16,9 @@ import gui_state
 
 
 def test_fitness_threshold_single_source_of_truth(tmp_path):
-    # Production YAML is authoritative (0.08)
-    assert abs(gui_config.FITNESS_THRESHOLD - 0.08) < 1e-6
+    config = GUI_DIR / "config" / "n01_localization_lite.yaml"
+    params = yaml.safe_load(config.read_text())["/**"]["ros__parameters"]
+    assert gui_config.FITNESS_THRESHOLD == params["reloc_fitness_score_threshold"]
     custom = tmp_path / "loc.yaml"
     custom.write_text("localization_lite_node:\n  ros__parameters:\n    reloc_fitness_score_threshold: 0.12\n")
     assert abs(gui_config.load_fitness_threshold(custom) - 0.12) < 1e-6
@@ -135,11 +137,26 @@ def test_posterior_erasure_and_save_new_map(tmp_path):
     )
     # Original prior PCD must remain byte-identical!
     assert src_pcd.read_bytes() == orig_bytes
+    stem = "prior_map_updated_test"
+    assert Path(res["pgm"]) == tmp_path / "grids" / stem / f"{stem}.pgm"
+    assert Path(res["png"]) == tmp_path / "grids" / stem / f"{stem}.png"
+    assert Path(res["yaml"]) == tmp_path / "grids" / stem / f"{stem}.yaml"
+    assert Path(res["json"]) == tmp_path / "grids" / stem / f"{stem}.json"
+    assert Path(res["pcd"]) == tmp_path / "maps" / stem / f"{stem}.pcd"
     assert Path(res["pgm"]).is_file()
     assert Path(res["png"]).is_file()
     assert Path(res["yaml"]).is_file()
     assert Path(res["json"]).is_file()
     assert Path(res["pcd"]).is_file()
+    # Loader must find nested occupancy folder first, and still load legacy flat layout.
+    nested_grid, _ = gui_map_render.load_occupancy_base_for_pcd(res["pcd"], grid_root=tmp_path / "grids")
+    assert nested_grid is not None
+    flat_root = tmp_path / "legacy_grids"
+    flat_root.mkdir()
+    (flat_root / f"{stem}.pgm").write_bytes(Path(res["pgm"]).read_bytes())
+    (flat_root / f"{stem}.json").write_bytes(Path(res["json"]).read_bytes())
+    flat_grid, _ = gui_map_render.load_occupancy_base_for_pcd(res["pcd"], grid_root=flat_root)
+    assert flat_grid is not None
     assert res["erased_pixels"] >= 1
     assert res["added_pixels"] >= 1
     xs, ys, zs = parse_pcd_xyz(res["pcd"])

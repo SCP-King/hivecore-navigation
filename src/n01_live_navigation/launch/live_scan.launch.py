@@ -51,7 +51,7 @@ def _guard_single_live_stack(start_adapter, start_rviz):
 
     try:
         result = subprocess.run(
-            ["ros2", "node", "list"],
+            ["ros2", "node", "list", "--no-daemon"],
             check=True, capture_output=True, text=True, timeout=6.0,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -167,6 +167,8 @@ def _nodes(context):
     start_adapter = LaunchConfiguration("start_localization_adapter").perform(context).lower() == "true"
     start_rviz = LaunchConfiguration("rviz").perform(context).lower() == "true"
     use_sim_time = LaunchConfiguration("use_sim_time").perform(context).lower() == "true"
+    block_on_static_pcd_drift = (
+        LaunchConfiguration("block_on_static_pcd_drift").perform(context).lower() == "true")
     home_lyy_rt = os.path.expanduser("~/lyy/n01_runtime")
     runtime_root = (
         os.environ.get("N01_RUNTIME_DIR", "").strip()
@@ -183,6 +185,7 @@ def _nodes(context):
     return [
         Node(package='n01_live_navigation', executable='n01_environment_display',
              name='n01_environment_display', output='screen',
+             condition=IfCondition(LaunchConfiguration('enable_observer_nodes')),
              prefix='nice -n 10',
              parameters=[{'ground_z_map_m': ground_z, 'ground_slope_x': ground_a,
                           'ground_slope_y': ground_b, 'resolution_m': .06, 'radius_m': 12.,
@@ -196,6 +199,7 @@ def _nodes(context):
              parameters=[{"use_sim_time": use_sim_time}]),
         Node(package="n01_live_navigation", executable="n01_perception_consistency",
              name="n01_perception_consistency", output="screen",
+             condition=IfCondition(LaunchConfiguration('enable_observer_nodes')),
              parameters=[{"radius_m": 1.2, "use_sim_time": use_sim_time}]),
         Node(package="n01_live_navigation", executable="n01_trajectory_display",
              name="n01_trajectory_display", output="screen",
@@ -277,6 +281,7 @@ def _nodes(context):
                 "max_body_pose_age_s": 3.0,
                 "max_body_pose_rx_age_s": 3.0,
                 "max_dynamic_diagnostic_age_s": 3.0,
+                "block_on_static_pcd_drift": block_on_static_pcd_drift,
                 "use_sim_time": use_sim_time,
             }],
             output="screen",
@@ -479,6 +484,9 @@ def _nodes(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("use_sim_time", default_value="false", choices=["true", "false"]),
+        DeclareLaunchArgument(
+            "block_on_static_pcd_drift", default_value="true", choices=["true", "false"],
+            description="Block navigation readiness on fresh frozen low-inlier static-PCD drift"),
         DeclareLaunchArgument('navigation_speed_mps', default_value='0.4'),
         DeclareLaunchArgument("map_mode", default_value="offline"),
         DeclareLaunchArgument("realtime_reference_topic", default_value="",
@@ -514,6 +522,8 @@ def generate_launch_description():
             "start_scan_bridge", default_value="true",
             description="Start the pose/cloud bridge; disable when the unified localization stack owns it"),
         DeclareLaunchArgument("rviz", default_value="false"),
+        DeclareLaunchArgument("enable_observer_nodes", default_value="true",
+                              choices=["true", "false"]),
         DeclareLaunchArgument("map_id", default_value=""),
         DeclareLaunchArgument(
             "rviz_config",

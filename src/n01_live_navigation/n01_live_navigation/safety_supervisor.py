@@ -3,6 +3,7 @@ import json
 import time
 
 import rclpy
+from .lifecycle import run_node_gracefully
 from rclpy.node import Node
 from std_msgs.msg import Bool, String
 
@@ -150,16 +151,7 @@ class LiveSafetySupervisor(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = LiveSafetySupervisor()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    run_node_gracefully(LiveSafetySupervisor, args)
 
 
 if __name__ == "__main__":

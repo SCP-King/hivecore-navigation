@@ -469,7 +469,7 @@ void GridMap::resetAllMapData()
   session_cleared_cells_.clear();session_occupied_cells_.clear();session_occ_last_seen_s_.clear();latest_scan_hit_cells_.clear();
   live_occ_since_s_.clear();dynamic_suppressed_until_s_.clear();
   drift_guard_.reset();last_prior_align_=PriorAlignmentResult{};
-  last_prior_align_s_=-1.;aligned_recovery_since_s_=-1.;
+  last_prior_align_s_=-1.;last_prior_align_scan_ns_=0;aligned_recovery_since_s_=-1.;
   posterior_write_frozen_=false;posterior_freeze_reason_="ok";posterior_drift_events_=0;
   static_free_evidence_.clear();
   static_refresh_pending_=true;static_restore_urgent_=true;
@@ -1069,35 +1069,42 @@ Eigen::Vector3d GridMap::closetPointInMap(const Eigen::Vector3d &pt, const Eigen
 
 void GridMap::visCallback()
 {
+  const auto started = StageTiming::Clock::now();
+  const auto logger = node_->get_logger();
+  static thread_local StageTiming visualization, refresh, occupancy_export, aux_export, projected_export;
   refreshStaticObservations();
-  const auto started = std::chrono::steady_clock::now();
+  refresh.record(logger, "visualization_static_refresh", StageTiming::elapsed(started));
+  const auto occupancy_started = StageTiming::Clock::now();
   publishMap();
+  occupancy_export.record(logger, "visualization_occupancy_export", StageTiming::elapsed(occupancy_started));
   const double now_vis_s = node_->now().seconds();
   // Throttle secondary 3D display exports to 1.0 s and 2D projected grids to 1.5 s
   // (keeps publishMap() at 2 Hz for live bridge while cutting planner executor stalls).
   static double last_aux_vis_s = -1e9;
   if (now_vis_s - last_aux_vis_s >= 1.0) {
+    const auto export_started = StageTiming::Clock::now();
     last_aux_vis_s = now_vis_s;
     publishPlanningView();
+    const auto inflate_started = StageTiming::Clock::now();
     publishMapInflate(true);
+    static thread_local StageTiming inflate_export;
+    inflate_export.record(logger, "visualization_inflate_export", StageTiming::elapsed(inflate_started));
     publishSlidingMapFrame();
     publishSlidingMapBBox();
     publishDepthCloud();
+    aux_export.record(logger, "visualization_aux_export", StageTiming::elapsed(export_started));
   }
   static double last_proj_vis_s = -1e9;
   if (now_vis_s - last_proj_vis_s >= 1.5) {
+    const auto export_started = StageTiming::Clock::now();
     last_proj_vis_s = now_vis_s;
     publishProjectedGrids();
+    projected_export.record(logger, "visualization_projected_export", StageTiming::elapsed(export_started));
   }
   if (static_cloud_enabled_ && static_source_valid_) {
     publishStaticOverlayStatus(true, posterior_write_frozen_ ? posterior_freeze_reason_ : "ready");
   }
-  const double elapsed_ms = std::chrono::duration<double, std::milli>(
-      std::chrono::steady_clock::now() - started).count();
-  static thread_local StageTiming visualization;
-  visualization.record(node_->get_logger(), "visualization", elapsed_ms);
-  RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
-      "[GridMap performance] visualization_ms=%.3f", elapsed_ms);
+  visualization.record(logger, "visualization", StageTiming::elapsed(started));
 }
 
 
@@ -1156,32 +1163,44 @@ void GridMap::rebuildFusedGrid()
     set(kx*.1+.05,ky*.1+.05,0);
   }
   // Current local returns always win over the global reference.
-  std::vector<std::array<double, 2>> live_xy_samples;
   const auto live_pts = getLiveObstaclePoints();
-  live_xy_samples.reserve(live_pts.size());
   for(const auto& p:live_pts){
     if(!p.allFinite())continue;
     set(p.x(),p.y(),100);
-    live_xy_samples.push_back({p.x(), p.y()});
   }
   const double now_s = node_->now().seconds();
   constexpr size_t kSessionDeltaLimit = 500000;
   const Eigen::Vector3d body_pos = md_.sliding_map_frame_pos_;
   const bool have_body_pos = body_pos.allFinite();
 
-  // Fast 2-D correlative scan-to-prior check (< 1 ms): detects wall shift /
-  // localization drift and computes exact (dx, dy, dyaw) for fast alignment.
-  if (have_body_pos && prior_aligner_.ready() && !live_xy_samples.empty() &&
+  // Evaluate each eligible scan once. Rolling occupancy mixes poses across
+  // frames and can retain ghost walls after localization has recovered.
+  const double scan_s = latest_scan_stamp_ns_ * 1e-9;
+  if (have_body_pos && prior_aligner_.ready() && md_.use_cloud_update_ &&
+      latest_scan_stamp_ns_ > last_prior_align_scan_ns_ && now_s - scan_s <= 1.0 &&
       (last_prior_align_s_ < 0. || now_s - last_prior_align_s_ >= 0.35)) {
+    if (last_prior_align_scan_ns_ && (latest_scan_stamp_ns_ - last_prior_align_scan_ns_) > 1000000000LL)
+      aligned_recovery_since_s_ = -1.;
+    last_prior_align_scan_ns_ = latest_scan_stamp_ns_;
     last_prior_align_s_ = now_s;
-    const bool force_search = drift_guard_.driftFrozen();
-    last_prior_align_ = prior_aligner_.evaluate(live_xy_samples, body_pos.x(), body_pos.y(), force_search);
-    if (drift_guard_.driftFrozen() && last_prior_align_.valid && !last_prior_align_.misaligned &&
-        last_prior_align_.raw_inlier_ratio >= 0.70 &&
-        std::hypot(last_prior_align_.dx, last_prior_align_.dy) <= 0.15 &&
-        std::abs(last_prior_align_.dyaw) <= 0.044) {
-      if (aligned_recovery_since_s_ < 0.) aligned_recovery_since_s_ = now_s;
-      if (now_s - aligned_recovery_since_s_ >= 1.5) {
+    std::vector<std::array<double, 2>> samples;
+    samples.reserve(md_.proj_points_cnt);
+    for (int i = 0; i < md_.proj_points_cnt; ++i) {
+      const auto& p = md_.proj_points_[i];
+      if (!md_.proj_ground_[i] && p.z() > getObstacleGroundCutoff(p.x(), p.y()) &&
+          p.z() <= getObstacleHeightMax(p.x(), p.y()))
+        samples.push_back({p.x(), p.y()});
+    }
+    const auto alignment = prior_aligner_.evaluate(samples, body_pos.x(), body_pos.y(),
+                                                    drift_guard_.driftFrozen());
+    const bool was_misaligned = last_prior_align_.misaligned;
+    last_prior_align_ = alignment;
+    if (!alignment.valid) last_prior_align_.misaligned = was_misaligned;
+    if (drift_guard_.driftFrozen() && !drift_guard_.rotationBlocked(now_s) &&
+        alignment.valid && !alignment.misaligned && alignment.raw_inlier_ratio >= 0.70 &&
+        std::hypot(alignment.dx, alignment.dy) <= 0.15 && std::abs(alignment.dyaw) <= 0.044) {
+      if (aligned_recovery_since_s_ < 0.) aligned_recovery_since_s_ = scan_s;
+      if (scan_s - aligned_recovery_since_s_ >= 1.5) {
         drift_guard_.noteAlignedRecovery(body_pos.x(), body_pos.y(), md_.body_yaw_);
         aligned_recovery_since_s_ = -1.;
       }
@@ -1191,7 +1210,7 @@ void GridMap::rebuildFusedGrid()
   }
 
   const bool pose_blocked = drift_guard_.writeBlocked(now_s);
-  const bool scan_misaligned = last_prior_align_.valid && last_prior_align_.misaligned;
+  const bool scan_misaligned = last_prior_align_.misaligned;
   const bool allow_persistent_write = !pose_blocked && !scan_misaligned;
   if (!allow_persistent_write) {
     if (!posterior_write_frozen_) ++posterior_drift_events_;
@@ -1699,90 +1718,78 @@ void GridMap::rebuildGlobalGrid()
 
 void GridMap::publishProjectedGrids()
 {
+  const bool publish_ref = reference_grid_pub_->get_subscription_count() > 0;
+  const bool publish_live = live_grid_pub_->get_subscription_count() > 0;
+  // In legacy mode the global planner also consumes these local projections.
+  if (fused_2d_enabled_ && !publish_ref && !publish_live) return;
+
   const double res = mp_.resolution_;
   const Eigen::Vector3d lo = mp_.map_min_boundary_;
   const int w = std::max(1, static_cast<int>(std::ceil((mp_.map_max_boundary_.x() - lo.x()) / res)));
   const int h = std::max(1, static_cast<int>(std::ceil((mp_.map_max_boundary_.y() - lo.y()) / res)));
   if (static_cast<long long>(w) * h > 1000000LL) return;
-  const auto now = node_->now();
-  auto build = [&](bool live) {
-    nav_msgs::msg::OccupancyGrid grid;
-    grid.header.frame_id = mp_.frame_id_;
-    grid.header.stamp = now;
-    grid.info.resolution = res;
-    grid.info.width = static_cast<uint32_t>(w);
-    grid.info.height = static_cast<uint32_t>(h);
-    grid.info.origin.position.x = lo.x();
-    grid.info.origin.position.y = lo.y();
-    grid.info.origin.orientation.w = 1.0;
-    grid.data.assign(static_cast<size_t>(w) * h, -1);
-    // Observed columns are known free at display resolution (0.1 m cells).
-    const double cell = 0.1;
-    const int span = std::max(1, static_cast<int>(std::round(cell / res)));
-    for (const auto& e : observed_columns_) {
-      const int32_t kx = static_cast<int32_t>(e.first >> 32);
-      const int32_t ky = static_cast<int32_t>(e.first & 0xffffffffULL);
-      const int x0 = static_cast<int>(std::floor((kx * cell - lo.x()) / res));
-      const int y0 = static_cast<int>(std::floor((ky * cell - lo.y()) / res));
-      for (int dy = 0; dy < span; ++dy)
-        for (int dx = 0; dx < span; ++dx) {
-          const int x = x0 + dx, y = y0 + dy;
-          if (x >= 0 && y >= 0 && x < w && y < h)
-            grid.data[static_cast<size_t>(y) * w + x] = 0;
-        }
-    }
-    std::vector<Eigen::Vector3d> points;
-    if (live) points = getLiveObstaclePoints();
-    else {
-      points.reserve(static_window_prior_cells_.size());
-      for (const auto& id : static_window_prior_cells_) {
-        Eigen::Vector3d p; indexToPos(id, p); points.push_back(p);
-      }
-    }
-    for (const auto& p : points) {
-      if (!p.allFinite() || !isInMap(p)) continue;
-      const double cutoff = getObstacleGroundCutoff(p.x(), p.y());
-      if (p.z() <= cutoff || p.z() > getObstacleHeightMax(p.x(), p.y())) continue;
-      const int x = static_cast<int>(std::floor((p.x() - lo.x()) / res));
-      const int y = static_cast<int>(std::floor((p.y() - lo.y()) / res));
-      if (x >= 0 && y >= 0 && x < w && y < h)
-        grid.data[static_cast<size_t>(y) * w + x] = 100;
-    }
-    if (hasStaticBoundaryGrid()) {
-      for (int iy = 0; iy < h; ++iy) {
-        const double wy = lo.y() + (iy + 0.5) * res;
-        for (int ix = 0; ix < w; ++ix) {
-          auto& cell = grid.data[static_cast<size_t>(iy) * w + ix];
-          if (cell == 0) {
-            const double wx = lo.x() + (ix + 0.5) * res;
-            if (staticBoundaryCellState(wx, wy) < 0) cell = -1;
-          }
+
+  nav_msgs::msg::OccupancyGrid common;
+  common.header.frame_id = mp_.frame_id_;
+  common.header.stamp = node_->now();
+  common.info.resolution = res;
+  common.info.width = static_cast<uint32_t>(w);
+  common.info.height = static_cast<uint32_t>(h);
+  common.info.origin.position.x = lo.x();
+  common.info.origin.position.y = lo.y();
+  common.info.origin.orientation.w = 1.0;
+  common.data.assign(static_cast<size_t>(w) * h, -1);
+
+  // Both exports start from the same observed free cells; an obstacle in
+  // either projection overrides the free/unknown value in that layer.
+  constexpr double cell_size = 0.1;
+  const int span = std::max(1, static_cast<int>(std::round(cell_size / res)));
+  const bool boundary = hasStaticBoundaryGrid();
+  for (const auto& e : observed_columns_) {
+    const int32_t kx = static_cast<int32_t>(e.first >> 32);
+    const int32_t ky = static_cast<int32_t>(e.first & 0xffffffffULL);
+    const int x0 = static_cast<int>(std::floor((kx * cell_size - lo.x()) / res));
+    const int y0 = static_cast<int>(std::floor((ky * cell_size - lo.y()) / res));
+    for (int y = std::max(0, y0); y < std::min(h, y0 + span); ++y) {
+      for (int x = std::max(0, x0); x < std::min(w, x0 + span); ++x) {
+        if (!boundary || staticBoundaryCellState(
+            gridCellCenter(lo.x(), x, res), gridCellCenter(lo.y(), y, res)) >= 0) {
+          common.data[static_cast<size_t>(y) * w + x] = 0;
         }
       }
     }
-    if (live) {
-      live_grid_data_ = grid.data;
-      reference_grid_origin_ = lo.head<2>();
-      reference_grid_res_ = res;
-    } else {
-      reference_grid_data_ = grid.data;
-      reference_grid_origin_ = lo.head<2>();
-      reference_grid_res_ = res;
-    }
-    if (!live) {
-      reference_grid_w_ = w; reference_grid_h_ = h;
-    } else {
-      // Both local grids share the same window.
-      reference_grid_w_ = w; reference_grid_h_ = h;
-    }
-    return grid;
+  }
+
+  const auto mark_obstacle = [&](const Eigen::Vector3d& p, auto& data) {
+    if (!p.allFinite() || !isInMap(p) ||
+        p.z() <= getObstacleGroundCutoff(p.x(), p.y()) ||
+        p.z() > getObstacleHeightMax(p.x(), p.y())) return;
+    const int x = static_cast<int>(std::floor((p.x() - lo.x()) / res));
+    const int y = static_cast<int>(std::floor((p.y() - lo.y()) / res));
+    if (x >= 0 && y >= 0 && x < w && y < h) data[static_cast<size_t>(y) * w + x] = 100;
   };
-  auto ref_grid = build(false);
-  if (reference_grid_pub_ && reference_grid_pub_->get_subscription_count() > 0)
-    reference_grid_pub_->publish(ref_grid);
-  auto live_grid = build(true);
-  if (live_grid_pub_ && live_grid_pub_->get_subscription_count() > 0)
-    live_grid_pub_->publish(live_grid);
+
+  if (!fused_2d_enabled_) {
+    reference_grid_origin_ = lo.head<2>();
+    reference_grid_res_ = res;
+    reference_grid_w_ = w;
+    reference_grid_h_ = h;
+  }
+  if (publish_ref || !fused_2d_enabled_) {
+    auto ref = common;
+    for (const auto& id : static_window_prior_cells_) {
+      Eigen::Vector3d p;
+      indexToPos(id, p);
+      mark_obstacle(p, ref.data);
+    }
+    if (!fused_2d_enabled_) reference_grid_data_ = ref.data;
+    if (publish_ref) reference_grid_pub_->publish(std::move(ref));
+  }
+  if (publish_live || !fused_2d_enabled_) {
+    for (const auto& p : getLiveObstaclePoints()) mark_obstacle(p, common.data);
+    if (!fused_2d_enabled_) live_grid_data_ = common.data;
+    if (publish_live) live_grid_pub_->publish(std::move(common));
+  }
 }
 
 void GridMap::ageStaticPriors(){
@@ -2206,6 +2213,8 @@ void GridMap::publishStaticOverlayStatus(bool ready, const std::string& reason)
       << ",\"posterior_write_frozen\":" << (posterior_write_frozen_ ? "true" : "false")
       << ",\"posterior_freeze_reason\":\"" << posterior_freeze_reason_ << "\""
       << ",\"posterior_drift_events\":" << posterior_drift_events_
+      << ",\"prior_alignment_fresh\":" << ((last_prior_align_.valid && last_prior_align_s_ >= 0. &&
+          node_->now().seconds() - last_prior_align_s_ <= 1.) ? "true" : "false")
       << ",\"prior_inlier_ratio\":" << last_prior_align_.raw_inlier_ratio
       << ",\"aligned_inlier_ratio\":" << last_prior_align_.aligned_inlier_ratio
       << ",\"align_suggestion_ready\":" << (last_prior_align_.suggestion_ready ? "true" : "false")
@@ -2267,6 +2276,7 @@ void GridMap::rebuildStaticOverlay()
   std::fill(static_inflate_buffer_.begin(), static_inflate_buffer_.end(), 0);
   std::fill(static_prior_mask_.begin(),static_prior_mask_.end(),0);
   effective_static_source_.clear();
+  static_window_export_samples_.clear();
   if(static_observation_refresh_) effective_static_source_.reserve(static_source_decoded_.size());
   static_window_points_ = 0;
   const auto& cloud = static_source_decoded_;
@@ -2309,11 +2319,17 @@ void GridMap::rebuildStaticOverlay()
     if (!fused_2d_enabled_ && (pt.x < mp_.map_min_boundary_.x() || pt.x > mp_.map_max_boundary_.x() ||
         pt.y < mp_.map_min_boundary_.y() || pt.y > mp_.map_max_boundary_.y()))
       continue;
-    if (ego_point(pt)) continue;
     const Eigen::Vector3d p(pt.x, pt.y, pt.z);
+    const bool inside = isInMap(p);
+    if (inside && !static_prior_as_cost_) {
+      Eigen::Vector3i cell;
+      posToIndex(p, cell);
+      static_window_export_samples_.push_back({pt.x, pt.y, toAddress(cell)});
+    }
+    if (ego_point(pt)) continue;
     Eigen::Vector3i world;posToIndex(p,world);
     bool observed_free=!fused_2d_enabled_ && static_observation_refresh_ && world_changes_.suppressed({world.x(),world.y(),world.z()});
-    if(isInMap(p)) {
+    if(inside) {
       Eigen::Vector3i cell;posToIndex(p,cell);const int addr=toAddress(cell);
       if(p.z()>getObstacleGroundCutoff(p.x(),p.y()) &&
          p.z()<=getObstacleHeightMax(p.x(),p.y())) {
@@ -2325,12 +2341,12 @@ void GridMap::rebuildStaticOverlay()
             : static_free_evidence_.suppressesPrior(addr));
       }
     }
-    const bool unconfirmed=!fused_2d_enabled_ && isInMap(p) && world_changes_.uncertain({world.x(),world.y(),world.z()});
+    const bool unconfirmed=!fused_2d_enabled_ && inside && world_changes_.uncertain({world.x(),world.y(),world.z()});
     if(!observed_free && !unconfirmed) effective_static_source_.push_back(pt);
     if(observed_free || unconfirmed) continue;
     if (p.z() <= getObstacleGroundCutoff(p.x(), p.y()) ||
         p.z() > getObstacleHeightMax(p.x(), p.y())) continue;
-    if (!isInMap(p)) continue;
+    if (!inside) continue;
     ++static_window_points_;
     Eigen::Vector3i id;
     posToIndex(p, id);
@@ -2526,16 +2542,16 @@ void GridMap::publishMap()
 
   std::unordered_set<int> addresses;
   for(const int addr:observation_times_.active)if(collisionRisk(md_.occupancy_buffer_[addr]))addresses.insert(addr);
-  if(static_cloud_enabled_ && !static_prior_as_cost_)for(const auto& p:static_source_decoded_) {
-    Eigen::Vector3d point(p.x,p.y,p.z);if(!isInMap(point))continue;
+  for (const auto& p : static_window_export_samples_) {
+    if (static_occupancy_buffer_[p.address] == 0 || addresses.count(p.address)) continue;
     // SSOT: When fused 2-D planning surface is active, do not export stale static PCD
     // voxels that live rays have already confirmed free in planning_grid_/fused_2d_.
     // Otherwise scan_planner sees FREE while navigation_controller hits ghost obstacles.
     if (fused_2d_enabled_) {
-      if (hasPlanningGrid() && planningCellState(point.x(), point.y()) == 0) continue;
-      if (!hasPlanningGrid() && fusedCellState(point.x(), point.y()) == 0) continue;
+      if (hasPlanningGrid() && planningCellState(p.x, p.y) == 0) continue;
+      if (!hasPlanningGrid() && fusedCellState(p.x, p.y) == 0) continue;
     }
-    Eigen::Vector3i id;posToIndex(point,id);int a=toAddress(id);if(static_occupancy_buffer_[a])addresses.insert(a);
+    addresses.insert(p.address);
   }
   for(int addr:addresses) {
     Eigen::Vector3i id;hashIdToGlobalIndex(addr,id);Eigen::Vector3d pos;indexToPos(id,pos);
@@ -2611,36 +2627,25 @@ void GridMap::publishMap()
 
 void GridMap::publishMapInflate(bool all_info)
 {
-
   if (map_inf_pub_->get_subscription_count() == 0)
     return;
 
-  pcl::PointXYZ pt;
   pcl::PointCloud<pcl::PointXYZ> cloud;
-
-  Eigen::Vector3i min_cut = mp_.map_bound_min_idx_;
-  Eigen::Vector3i max_cut = mp_.map_bound_max_idx_;
-
-  const std::vector<char> &inflate_buffer = md_.occupancy_buffer_inflate_;
-  for (int x = min_cut(0); x <= max_cut(0); ++x)
-    for (int y = min_cut(1); y <= max_cut(1); ++y)
-      for (int z = min_cut(2); z <= max_cut(2); ++z)
-      {
-        const int addr = toAddress(x, y, z);
-        if (inflate_buffer[addr] == 0 &&
-            (!static_cloud_enabled_ || static_prior_as_cost_ || static_inflate_buffer_[addr] == 0))
-          continue;
-
-        Eigen::Vector3d pos;
-        indexToPos(Eigen::Vector3i(x, y, z), pos);
-        if (md_.has_ray_pose_ && pos(2) > md_.ray_pos_(2) + mp_.vis_height_)
-          continue;
-
-        pt.x = pos(0);
-        pt.y = pos(1);
-        pt.z = pos(2);
-        cloud.push_back(pt);
-      }
+  const auto& inflate_buffer = md_.occupancy_buffer_inflate_;
+  const bool include_static = static_cloud_enabled_ && !static_prior_as_cost_;
+  const double max_height = md_.has_ray_pose_ ? md_.ray_pos_(2) + mp_.vis_height_
+                                            : std::numeric_limits<double>::infinity();
+  // Read the ring buffer in memory order. Only occupied addresses need the
+  // wrapped-index conversion to map coordinates.
+  for (size_t addr = 0; addr < inflate_buffer.size(); ++addr) {
+    if (inflate_buffer[addr] == 0 && (!include_static || static_inflate_buffer_[addr] == 0))
+      continue;
+    Eigen::Vector3i id;
+    hashIdToGlobalIndex(static_cast<int>(addr), id);
+    Eigen::Vector3d pos;
+    indexToPos(id, pos);
+    if (pos.z() <= max_height) cloud.push_back(pcl::PointXYZ(pos.x(), pos.y(), pos.z()));
+  }
 
   cloud.width = cloud.points.size();
   cloud.height = 1;

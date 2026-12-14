@@ -216,6 +216,9 @@ start_stack() {
     double_cylinder_radius:="${N01_NAV_DC_RADIUS:-0.25}"
     double_cylinder_offset:="${N01_NAV_DC_OFFSET:-0.18}"
   )
+  if [[ "$NAV_RVIZ" == "false" && "${N01_NAV_OBSERVERS:-false}" != "true" ]]; then
+    launch_args+=(enable_observer_nodes:=false)
+  fi
   if [[ -n "${N01_NAV_ENV_MARGIN:-}" ]]; then
     launch_args+=(environment_margin:="$N01_NAV_ENV_MARGIN")
   elif [[ "$NAV_FOOTPRINT_MODEL" == "double_cylinder" ]]; then
@@ -230,15 +233,14 @@ start_stack() {
   if [[ -z "${N01_NAV_CPU_SET:-}" ]] && [[ "$(nproc)" -ge 8 ]]; then
     N01_NAV_CPU_SET="3-5"
   fi
+  local launcher=(nohup setsid env --default-signal=INT,QUIT)
   if [[ -n "${N01_NAV_CPU_SET:-}" ]] && command -v taskset >/dev/null 2>&1; then
-    nohup setsid taskset -c "$N01_NAV_CPU_SET" ros2 launch n01_live_navigation live_scan.launch.py \
-      "${launch_args[@]}" \
-      >"$launch_log" 2>&1 </dev/null &
-  else
-    nohup setsid ros2 launch n01_live_navigation live_scan.launch.py \
-      "${launch_args[@]}" \
-      >"$launch_log" 2>&1 </dev/null &
+    launcher+=(taskset -c "$N01_NAV_CPU_SET")
   fi
+  # Bash ignores SIGINT on asynchronous commands. Restore it before ROS launch
+  # so the launch service can own the shutdown of its children.
+  "${launcher[@]}" ros2 launch n01_live_navigation live_scan.launch.py \
+    "${launch_args[@]}" >"$launch_log" 2>&1 </dev/null &
   launch_pid=$!
   echo "$launch_pid" > "$PID_FILE"
   echo "launch_pid=$launch_pid"

@@ -77,6 +77,14 @@ class FeedbackTests(unittest.TestCase):
         result = feedback.watchdog(11)[0]
         self.assertIn('启动超过 10 秒', result['text'])
 
+    def test_waiting_for_replan_never_shows_unregistered_reason(self):
+        for reason in ('', 'WAITING_FOR_REPLAN', 'future_replan_reason_code'):
+            result = MotionFeedback().feed(
+                {'state': 'WAITING_FOR_REPLAN', 'reason': reason}, 0)[0]
+            self.assertIn('等待重新规划', result['text'])
+            self.assertIn('最新场景', result['text'])
+            self.assertNotIn('未登记原因', result['text'])
+
 
 if __name__ == '__main__':
     unittest.main()

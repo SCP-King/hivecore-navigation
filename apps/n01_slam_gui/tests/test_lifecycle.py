@@ -190,13 +190,22 @@ check("FAST-LIO RViz exposes manual initial pose",
       and "Fixed Frame: map" in rviz_profile
       and "Value: /n01/fast_lio/reference_map" in rviz_profile)
 spawned.clear()
-mgr.start_bag = lambda: True
-ok = mgr.start_fast_lio("realtime", "", "/tmp/n01_gui_realtime_map.pcd")
-realtime_cmd = spawned[0][1] if spawned else []
-check("FAST-LIO realtime uses live navigation bridge",
-      ok is True and "realtime" in realtime_cmd
-      and any("start_fast_lio_gui_backend.sh" in part for part in realtime_cmd),
-      (ok, realtime_cmd))
+bag_starts = []
+
+def start_mapping_bag():
+    bag_starts.append(True)
+    return True
+
+mgr.start_bag = start_mapping_bag
+map_output = "/tmp/n01_gui_fast_lio_mapping.pcd"
+ok = mgr.start_fast_lio("mapping", "", map_output)
+mapping_cmd = spawned[0][1] if spawned else []
+check("FAST-LIO mapping records a bag and writes a PCD",
+      ok is True and len(bag_starts) == 1 and mgr.desk_mode == "fast_lio_mapping"
+      and "realtime" in mapping_cmd and f"map_file_path:={map_output}" in mapping_cmd
+      and "enable_nav_bridge:=false" in mapping_cmd
+      and any("start_fast_lio_gui_backend.sh" in part for part in mapping_cmd),
+      (ok, mapping_cmd))
 
 with g.STATE.lock:
     g.STATE.body_root_model_ready = True

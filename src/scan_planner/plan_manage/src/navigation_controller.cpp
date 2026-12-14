@@ -19,6 +19,7 @@
 #include <scan_planner_msgs/msg/navigation_trajectory.hpp>
 #include <scan_planner_msgs/msg/execution_progress.hpp>
 #include <nlohmann/json.hpp>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <functional>
@@ -220,6 +221,8 @@ class NavigationController : public rclcpp::Node {
     RCLCPP_INFO(get_logger(), "Unified controller: %s; task=%s; dry_run=%s",
                 enabled_ ? "enabled" : "disabled", task_.c_str(), dry_ ? "true" : "false");
   }
+
+  bool exit_requested() const { return exit_requested_.load(); }
 
   void stop() {
     std::lock_guard<std::mutex> lk(state_mtx_);
@@ -1398,8 +1401,9 @@ class NavigationController : public rclcpp::Node {
     return arrival_exit_radius_;
   }
 
-  bool measured_arrival(int64_t /*after*/) {
-    if (!have_pose_ || !packet_) return false;
+  bool measured_arrival(int64_t after) {
+    if (!have_pose_ || !packet_ || pose_stamp_ <= after || odom_stamp_ <= after) return false;
+    if (steady() - odom_rx_ > live_limit("feedback.odom_max_age_s")) return false;
     if (steady() - pose_rx_ > live_limit("feedback.pose_max_age_s")) return false;
     try {
       if (steady() - health_rx_ <= 3.0 && health_.contains("bridge")) {
@@ -1457,7 +1461,8 @@ class NavigationController : public rclcpp::Node {
 
   void update_verifying_arrival(double began, double v_tol, double w_tol, std::string& reason) {
     state_ = "VERIFYING_ARRIVAL";
-    const bool odom_stationary = (measured_v_ <= v_tol && std::abs(measured_w_) <= w_tol);
+    const bool odom_stationary = began - odom_rx_ <= live_limit("feedback.odom_max_age_s") &&
+                                 measured_v_ <= v_tol && std::abs(measured_w_) <= w_tol;
     const auto settle = arrival_settle_policy_.update(
         odom_stationary, x_, y_, yaw_, began, live_limit("arrival.confirm_s"));
     if (odom_stationary) {
@@ -1468,16 +1473,19 @@ class NavigationController : public rclcpp::Node {
       if (settle.waiting_for_pose_convergence) {
         reason = "waiting_for_pose_convergence";
       }
-      if (settle.ready_to_arrive && measured_arrival(arrival_stamp_)) {
-        state_ = "ARRIVED";
-        finished_ = arrived_ = true;
-        arrival_settle_policy_.reset();
-        geometry_msgs::msg::PointStamped gp;
-        gp.header.stamp = now();
-        gp.header.frame_id = "map";
-        gp.point = packet_->goal;
-        reached_->publish(gp);
+      if (!settle.ready_to_arrive) return;
+      if (!measured_arrival(arrival_stamp_)) {
+        reason = "waiting_for_measured_arrival";
+        return;
       }
+      state_ = "ARRIVED";
+      finished_ = arrived_ = true;
+      arrival_settle_policy_.reset();
+      geometry_msgs::msg::PointStamped gp;
+      gp.header.stamp = now();
+      gp.header.frame_id = "map";
+      gp.point = packet_->goal;
+      reached_->publish(gp);
     } else {
       arrival_since_ = 0.;
     }
@@ -1486,6 +1494,12 @@ class NavigationController : public rclcpp::Node {
   void handle_safety_hold(bool ready, double stagnation_s, double now_s,
                           double& v, double& w, std::string& reason) {
     v = w = 0.;
+    if (safety_hold_reason_ == "no_escape_route_operator" && last_trajectory_response_rx_ > 0. &&
+        now_s - last_trajectory_response_rx_ >= watchdog_replan_s_) {
+      reason = "replan_timeout";
+      request_replan();
+      return;
+    }
     reason = stagnation_s >= kTune.stagnation_warn_s ? "stagnation_blocked_waiting_clearance" : safety_hold_reason_;
     const bool blockedish = is_obstruction_reason(physical_reason_) ||
                             is_obstruction_reason(last_blocked_reason_) ||
@@ -2398,6 +2412,10 @@ class NavigationController : public rclcpp::Node {
     }
     if (state_ == "WAITING_FOR_FEEDBACK" && !latest_packet_valid_)
       waiting_reason = "trajectory_unavailable";
+    if (waiting_reason.empty() && waiting_for_corridor_clearance_ &&
+        (state_ == "SAFETY_HOLD" || state_ == "WAITING_FOR_FEEDBACK") &&
+        reason != "static_pcd_drift_detected" && reason != "waiting_for_recovered_scene")
+      waiting_reason = "path_blocked";
     Json status = {
         {"task_id", task_}, {"goal_id", goal_}, {"state", state_}, {"phase", state_},
         {"task_state", state_ == "ARRIVED" ? "ARRIVED"
@@ -2468,7 +2486,7 @@ class NavigationController : public rclcpp::Node {
     status_->publish(out);
     if (finished_ && !(arrived_ && follow_updates_) && state_since_ > 0. && began - state_since_ >= 1.0) {
       RCLCPP_INFO(get_logger(), "Terminal state %s published; exiting controller cleanly", state_.c_str());
-      rclcpp::shutdown();
+      exit_requested_.store(true);
     }
   }
 
@@ -2485,7 +2503,20 @@ class NavigationController : public rclcpp::Node {
     double v_before_scale = 0.;
     int safety_reductions = 0;
     std::string speed_limit_sources;
-    bool ready = fresh() && !manual_ && !estop_ && dec_ == 0 && !finished_;
+    const bool health_fresh = health_rx_ > 0. && began - health_rx_ <= 3.;
+    if (health_fresh && health_.contains("static_pcd_drift_detected") &&
+        health_["static_pcd_drift_detected"].is_boolean()) {
+      const bool blocked = health_["static_pcd_drift_detected"] == true &&
+                           health_.contains("static_pcd_drift_policy") &&
+                           health_["static_pcd_drift_policy"] == "block";
+      if (static_drift_hold_ && !blocked)
+        static_drift_recovered_ns_ = now().nanoseconds();
+      static_drift_hold_ = blocked;
+    }
+    const bool waiting_for_recovered_scene = static_drift_recovered_ns_ > 0 &&
+        (!packet_ || rclcpp::Time(packet_->scene_stamp).nanoseconds() <= static_drift_recovered_ns_);
+    const bool drift_wait = static_drift_hold_ || waiting_for_recovered_scene;
+    bool ready = fresh() && !drift_wait && !manual_ && !estop_ && dec_ == 0 && !finished_;
     if (ready && goal_ && goal_ != timed_goal_) {
       timed_goal_ = goal_;
       goal_latency_.record(get_logger(), "goal_to_first_executable",
@@ -2511,6 +2542,14 @@ class NavigationController : public rclcpp::Node {
     } else if (estop_ || dec_ != 0) {
       state_ = "ESTOP";
       reason = "chassis stop or emergency stop";
+    } else if (drift_wait && !finished_ && enabled_) {
+      state_ = "WAITING_FOR_FEEDBACK";
+      reason = static_drift_hold_ ? "static_pcd_drift_detected" : "waiting_for_recovered_scene";
+      arrival_since_ = 0.;
+      arrival_zone_ = false;
+      arrival_settle_policy_.reset();
+      adopt_next_valid_curve_ = true;
+      request_replan();
     } else if (!finished_ && enabled_) {
       const bool pose_fresh_now = have_pose_ && packet_ && (began - pose_rx_ <= live_limit("feedback.pose_max_age_s"));
       bool goal_arrived_now = false;
@@ -3050,6 +3089,9 @@ class NavigationController : public rclcpp::Node {
   int64_t revision_ = -1, pose_stamp_ = 0, odom_stamp_ = 0, arrival_stamp_ = 0;
   double x_ = 0, y_ = 0, z_ = 0, yaw_ = 0, v_ = 0, w_ = 0, vmax_, wmax_, accel_, expected_x_, expected_y_;
   double progress_s_ = 0, execution_time_ = 0, packet_rx_ = 0, pose_rx_ = 0, odom_rx_ = 0, health_rx_ = 0;
+  std::atomic<bool> exit_requested_{false};
+  bool static_drift_hold_ = false;
+  int64_t static_drift_recovered_ns_ = 0;
   double measured_v_ = 0, measured_w_ = 0, travel_ = 0;
   double last_manual_ = -100, last_tick_ = 0, status_at_ = 0, replan_at_ = 0, arrival_since_ = 0, max_cost_ = 0;
   double steering_scale_ = 1., admitted_speed_ = 0., final_yaw_tolerance_ = 0.10472, settle_since_ = 0.;
@@ -3080,7 +3122,7 @@ int main(int argc, char** argv) {
     rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 2);
     executor.add_node(node);
     std::thread spin_thread([&executor]() { executor.spin(); });
-    while (rclcpp::ok() && !stop_requested) {
+    while (rclcpp::ok() && !stop_requested && !node->exit_requested()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     executor.cancel();

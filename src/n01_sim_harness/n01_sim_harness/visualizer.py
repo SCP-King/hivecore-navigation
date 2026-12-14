@@ -12,13 +12,22 @@ import shutil
 import subprocess
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from .map_world import DynamicObstacle, MapWorld
 
-DEFAULT_PGM = Path("/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248.pgm")
+DEFAULT_PGM = Path("/home/demo/lyy/slam_data/occupancy_grid_maps/mapping_lite_20261203_124615_248/mapping_lite_20261203_124615_248.pgm")
 DEFAULT_FOOTPRINT = Path("/home/demo/lyy/hivecore-navigation/config/n01_latest_footprint.json")
 OBSTACLE_COLOR = "#aa4a21"
+CJK_FONT_FAMILIES = ("Noto Sans CJK SC", "Noto Sans CJK JP", "Droid Sans Fallback",
+                     "AR PL UMing CN")
+RESULT_LABELS = {
+    "ARRIVED": "已到达 (ARRIVED)",
+    "SAFE_HOLD": "安全驻停 (SAFE_HOLD)",
+    "REJECTED": "已拒收 (REJECTED)",
+    "COLLISION": "碰撞 (COLLISION)",
+    "TIMEOUT": "超时 (TIMEOUT)",
+}
 
 
 @dataclass
@@ -117,7 +126,11 @@ def load_replays(report_dir):
         report = _read_json(report_dir / "endurance_report.json")
         cases = [leg for cycle in report["cycles"] for leg in cycle["legs"]]
     pgm = report_dir / report["map_pgm"] if report.get("map_pgm") else DEFAULT_PGM
+    if not pgm.is_file() and (pgm.parent / pgm.stem / pgm.name).is_file():
+        pgm = pgm.parent / pgm.stem / pgm.name
     meta = report_dir / report["map_meta"] if report.get("map_meta") else pgm.with_suffix(".json")
+    if not meta.is_file() and (meta.parent / meta.stem / meta.name).is_file():
+        meta = meta.parent / meta.stem / meta.name
     metadata = _read_json(meta)
     origin = np.asarray(metadata["origin"][:2])
     resolution = float(metadata["resolution_m"])
@@ -151,7 +164,24 @@ def _box(length, width):
             (length / 2, width / 2), (-length / 2, width / 2)]
 
 
+def _result_label(result):
+    return RESULT_LABELS.get(result, result)
+
+
 def render_summary(replay, output):
+    import matplotlib
+    from matplotlib import font_manager
+
+    installed = {font.name for font in font_manager.fontManager.ttflist}
+    families = [name for name in CJK_FONT_FAMILIES if name in installed] + ["DejaVu Sans"]
+    with matplotlib.rc_context():
+        matplotlib.rcParams["font.family"] = ["sans-serif"]
+        matplotlib.rcParams["font.sans-serif"] = families
+        matplotlib.rcParams["axes.unicode_minus"] = False
+        _render_summary(replay, output)
+
+
+def _render_summary(replay, output):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.cm import ScalarMappable
     from matplotlib.collections import LineCollection
@@ -161,31 +191,32 @@ def render_summary(replay, output):
 
     figure = Figure(figsize=(13.2, 6), layout="constrained")
     FigureCanvasAgg(figure)
-    grid = figure.add_gridspec(3, 2, width_ratios=(1.22, 1))
+    grid = figure.add_gridspec(2, 2, width_ratios=(1.22, 1))
     map_ax = figure.add_subplot(grid[:, 0])
     map_ax.imshow(replay.image, cmap="gray", vmin=0, vmax=255, extent=replay.extent,
                   origin="upper", interpolation="nearest")
-    map_ax.set(xlabel="Map x (m)", ylabel="Map y (m)", title="Occupancy and trajectory")
-    figure.suptitle(f"{replay.case_id} · {replay.result}".strip(" ·"), fontsize=14)
+    map_ax.set(xlabel="X 坐标 (m)", ylabel="Y 坐标 (m)", title="2D 栅格地图与轨迹总览")
+    zh_result = _result_label(replay.result)
+    figure.suptitle(f"{replay.case_id} · {zh_result}", fontsize=14)
     samples = replay.samples
     if not samples:
         empty = figure.add_subplot(grid[:, 1])
         empty.axis("off")
-        empty.text(0.5, 0.5, "No world-state samples recorded", ha="center", va="center")
+        empty.text(0.5, 0.5, "未记录仿真状态数据", ha="center", va="center")
         figure.savefig(output, dpi=220)
         return
 
     times = np.array([sample["t"] for sample in samples])
     xy = np.asarray([sample["pose"][:2] for sample in samples])
     speed = np.asarray([sample["speed"] for sample in samples])
-    norm = Normalize(vmin=0, vmax=max(0.1, speed.max()))
+    norm = Normalize(vmin=0, vmax=max(0.1, times[-1]))
     path = LineCollection(np.stack((xy[:-1], xy[1:]), axis=1), cmap="viridis", norm=norm,
                           linewidth=2.8, zorder=3)
-    path.set_array((speed[1:] + speed[:-1]) / 2)
+    path.set_array((times[1:] + times[:-1]) / 2)
     map_ax.add_collection(path)
-    map_ax.scatter(*xy[0], marker="o", s=26, c="#176e59", zorder=4, label="Start")
-    map_ax.scatter(*xy[-1], marker="x", s=38, c="#15345c", zorder=4, label="Finish")
-    figure.colorbar(ScalarMappable(norm=norm, cmap="viridis"), ax=map_ax, label="Speed (m/s)",
+    map_ax.scatter(*xy[0], marker="o", s=26, c="#176e59", zorder=4, label="起点")
+    map_ax.scatter(*xy[-1], marker="x", s=38, c="#15345c", zorder=4, label="终点")
+    figure.colorbar(ScalarMappable(norm=norm, cmap="viridis"), ax=map_ax, label="时间 (s)",
                     fraction=0.046, pad=0.025)
     obstacle_paths = {}
     for sample in samples:
@@ -199,7 +230,7 @@ def render_summary(replay, output):
             map_ax.plot(*part[:, :2].T, "--", color=OBSTACLE_COLOR, lw=1.4, zorder=2)
         map_ax.scatter(*coords[0, :2], color=OBSTACLE_COLOR, marker="s", s=14, zorder=2)
     if obstacle_paths:
-        map_ax.plot([], [], "--s", color=OBSTACLE_COLOR, label="Obstacle trajectories")
+        map_ax.plot([], [], "--s", color=OBSTACLE_COLOR, label="动态障碍物")
 
     valid = [index for index, sample in enumerate(samples) if sample["clearance"] is not None]
     closest = min(valid, key=lambda index: samples[index]["clearance"]) if valid else None
@@ -207,7 +238,7 @@ def render_summary(replay, output):
     if closest is not None:
         ghosts.add(closest)
         clearance = samples[closest]["clearance"]
-        map_ax.annotate(f"Min {clearance:.2f} m\n{times[closest]:.1f} s", xy[closest],
+        map_ax.annotate(f"最小净空 {clearance:.2f} m\n{times[closest]:.1f} s", xy[closest],
                         xytext=(10, 13), textcoords="offset points", fontsize=9, zorder=6,
                         arrowprops={"arrowstyle": "->", "color": "#8d311e"},
                         bbox={"boxstyle": "round,pad=0.3", "fc": "white", "ec": "#8d311e"})
@@ -216,27 +247,30 @@ def render_summary(replay, output):
         color = "#8d311e" if index == closest else "#155d87"
         map_ax.add_patch(Polygon(_polygon(sample["pose"], replay.footprint),
                                  facecolor="none", edgecolor=color, alpha=0.7, zorder=4))
+    map_ax.plot([], [], color="#155d87", label="机器人轮廓")
     map_ax.legend(loc="best", fontsize=8)
 
-    clearance_label = "Running min. (m)" if replay.running_clearance else "Clearance (m)"
-    series = [(speed, "Speed (m/s)", "#176e59"),
-              ([sample["yaw_rate"] for sample in samples], "Yaw rate (rad/s)", "#325a89"),
-              ([sample["clearance"] for sample in samples], clearance_label, "#973d27")]
-    shared = None
-    for row, (values, label, color) in enumerate(series):
-        axis = figure.add_subplot(grid[row, 1], sharex=shared)
-        if shared is None:
-            shared = axis
-            axis.set_title("Motion and clearance")
-        axis.plot(times, np.asarray(values, dtype=float), color=color, lw=1.45)
-        axis.set(ylabel=label, xlim=(0, max(0.1, times[-1])))
+    speed_ax = figure.add_subplot(grid[0, 1])
+    yaw_ax = speed_ax.twinx()
+    speed_line, = speed_ax.plot(times, speed, color="#176e59", lw=1.45, label="线速度")
+    yaw_line, = yaw_ax.plot(times, [sample["yaw_rate"] for sample in samples],
+                           color="#325a89", lw=1.45, label="角速度")
+    speed_ax.set(title="速度与角速度曲线", ylabel="线速度 (m/s)", xlabel="时间 (s)",
+                 xlim=(0, max(0.1, times[-1])))
+    yaw_ax.set_ylabel("角速度 (rad/s)")
+    speed_ax.legend(handles=[speed_line, yaw_line], loc="best")
+
+    clearance_ax = figure.add_subplot(grid[1, 1], sharex=speed_ax)
+    clearance_label = "累计最小净空 (m)" if replay.running_clearance else "安全净空 (m)"
+    clearance = np.asarray([sample["clearance"] for sample in samples], dtype=float)
+    clearance_ax.plot(times, clearance, color="#973d27", lw=1.45)
+    clearance_ax.axhline(0, ls="--", color="#c62828", lw=1, label="碰撞红线 (0 m)")
+    clearance_ax.set(title="安全净空变化曲线", ylabel=clearance_label, xlabel="时间 (s)")
+    clearance_ax.legend(loc="best")
+    for axis in (speed_ax, clearance_ax):
         axis.grid(alpha=0.25)
         if closest is not None:
             axis.axvline(times[closest], ls=":", color="#8d311e")
-        if row == 2:
-            axis.set_xlabel("Elapsed time (s)")
-        else:
-            axis.tick_params(labelbottom=False)
     figure.savefig(output, dpi=220)
 
 
@@ -248,7 +282,8 @@ def _image_url(image):
 
 def render_html(replays, output):
     payload = [{
-        "id": replay.case_id, "result": replay.result, "samples": replay.samples,
+        "id": replay.case_id, "result": replay.result, "resultLabel": _result_label(replay.result),
+        "samples": replay.samples,
         "map": _image_url(replay.image), "extent": replay.extent, "footprint": replay.footprint,
         "runningClearance": replay.running_clearance,
     } for replay in replays]
@@ -258,14 +293,14 @@ def render_html(replays, output):
 
 
 HTML = """<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>N-01 simulation replay</title>
+<title>N-01 仿真 2D 交互回放</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0 auto; max-width: 1100px; padding: 24px; color: #192631; background: #f4f6f7;
-         font: 16px system-ui, sans-serif; }
+         font: 16px system-ui, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
   h1 { margin: 0 0 16px; font-size: 1.6rem; }
   .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
   select, button { font: inherit; padding: 5px 10px; }
@@ -273,17 +308,17 @@ HTML = """<!doctype html>
   canvas { display: block; width: 100%; height: auto; background: #dde3e7; border: 1px solid #a9b5bf; }
   #hud { margin-top: 12px; font-variant-numeric: tabular-nums; }
 </style>
-<h1>N-01 simulation replay</h1>
+<h1>N-01 仿真 2D 交互回放</h1>
 <div class="controls">
-  <label>Case <select id="case"></select></label>
-  <button id="play" type="button">Play</button>
-  <input id="timeline" aria-label="Timeline" type="range" min="0" max="0" value="0" step="0.01">
-  <label>Speed <select id="rate">
+  <label>用例 <select id="case"></select></label>
+  <button id="play" type="button">播放</button>
+  <input id="timeline" aria-label="时间轴" type="range" min="0" max="0" value="0" step="0.01">
+  <label>倍速 <select id="rate">
     <option value="0.5">0.5×</option><option value="1" selected>1×</option>
     <option value="2">2×</option><option value="4">4×</option>
   </select></label>
 </div>
-<canvas id="map" width="1056" height="620" aria-label="Robot and obstacle positions on the occupancy map"></canvas>
+<canvas id="map" width="1056" height="620" aria-label="栅格地图上的机器人与障碍物位置"></canvas>
 <div id="hud"></div>
 <script id="replay-data" type="application/json">__REPLAY_DATA__</script>
 <script>
@@ -298,12 +333,12 @@ const hud = document.getElementById("hud");
 const context = canvas.getContext("2d");
 let active, background, time = 0, playing = false, lastTick;
 for (const [index, item] of cases.entries()) {
-  select.add(new Option(item.id + (item.result ? " · " + item.result : ""), index));
+  select.add(new Option(item.id + (item.resultLabel ? " · " + item.resultLabel : ""), index));
 }
 
 function setPlaying(value) {
   playing = value;
-  button.textContent = value ? "Pause" : "Play";
+  button.textContent = value ? "暂停" : "播放";
   lastTick = undefined;
 }
 function chooseCase() {
@@ -336,7 +371,7 @@ function interpolate(a, b, f) {
 function draw() {
   timeline.value = time;
   context.clearRect(0, 0, canvas.width, canvas.height);
-  if (!active) { hud.textContent = "No cases in this report"; return; }
+  if (!active) { hud.textContent = "此报告中没有用例"; return; }
   const [xmin, xmax, ymin, ymax] = active.extent;
   const scale = Math.min((canvas.width - 28) / (xmax - xmin), (canvas.height - 28) / (ymax - ymin));
   const width = (xmax - xmin) * scale, height = (ymax - ymin) * scale;
@@ -344,7 +379,7 @@ function draw() {
   const project = (x, y) => [left + (x - xmin) * scale, top + (ymax - y) * scale];
   context.imageSmoothingEnabled = false;
   if (background.complete && background.naturalWidth) context.drawImage(background, left, top, width, height);
-  if (!active.samples.length) { hud.textContent = "No world-state samples recorded"; return; }
+  if (!active.samples.length) { hud.textContent = "未记录仿真状态数据"; return; }
 
   const index = indexAt(active.samples, time);
   const sample = active.samples[index], next = active.samples[index + 1] ?? sample;
@@ -380,9 +415,9 @@ function draw() {
   polygon(pose, active.footprint, "#003f67", "#269edbb0");
   const minimum = sample.running_min ?? sample.clearance;
   const clearance = minimum == null ? "—" : minimum.toFixed(2) + " m";
-  hud.textContent = `${time.toFixed(2)} s / ${Number(timeline.max).toFixed(2)} s · `
-    + `Speed ${sample.speed.toFixed(2)} m/s · Yaw rate ${sample.yaw_rate.toFixed(2)} rad/s · `
-    + `Min clearance ${clearance} · Collisions ${sample.collisions} · Outside-map ticks ${sample.oob}`;
+  hud.textContent = `时间 ${time.toFixed(2)} s / ${Number(timeline.max).toFixed(2)} s · `
+    + `线速度 ${sample.speed.toFixed(2)} m/s · 角速度 ${sample.yaw_rate.toFixed(2)} rad/s · `
+    + `最小净空 ${clearance} · 碰撞 ${sample.collisions} · 越界 ${sample.oob}`;
 }
 function tick(now) {
   if (playing) {
@@ -410,17 +445,54 @@ requestAnimationFrame(tick);
 """
 
 
+def _load_hud_font(size):
+    candidates = [
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),  # SC face
+        ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", 0),
+    ]
+    try:
+        match = subprocess.run(
+            ["fc-match", ":lang=zh-cn", "-f", "%{file}\\n%{index}\\n%{lang}"],
+            check=True, capture_output=True, text=True,
+        )
+        path, index, languages = match.stdout.splitlines()
+        if "zh-cn" in languages.split("|"):
+            candidates.append((path, int(index)))
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        pass
+    for path, index in candidates:
+        try:
+            return ImageFont.truetype(path, size, index=index)
+        except OSError:
+            continue
+    return None
+
+
 def render_mp4(replay, output, ffmpeg, fps=15):
     if not replay.samples:
         return
     width, height = 960, 600
     xmin, xmax, ymin, ymax = replay.extent
-    scale = min((width - 30) / (xmax - xmin), (height - 66) / (ymax - ymin))
+    hud_height = 58
+    map_area_height = height - hud_height
+    scale = min((width - 30) / (xmax - xmin), (map_area_height - 28) / (ymax - ymin))
     map_width = round((xmax - xmin) * scale)
     map_height = round((ymax - ymin) * scale)
-    left, top = (width - map_width) // 2, (height - 38 - map_height) // 2
+    left, top = (width - map_width) // 2, (map_area_height - map_height) // 2
     background = Image.new("RGB", (width, height), "#e0e6eb")
     background.paste(replay.image.resize((map_width, map_height), Image.Resampling.NEAREST), (left, top))
+    font = _load_hud_font(18)
+    case_id = replay.case_id
+    if font is None:
+        # Pillow's bitmap default on older versions cannot draw Unicode.
+        font = ImageFont.load_default()
+        case_id = case_id.encode("ascii", errors="replace").decode("ascii")
+        labels = ("Case", "Time", "Speed", "Yaw rate", "Min clearance", "Collisions", "Outside map")
+        separator, unavailable = " | ", "-"
+    else:
+        labels = ("用例", "时间", "线速度", "角速度", "最小净空", "碰撞", "越界")
+        separator, unavailable = " · ", "—"
+    case_label, time_label, speed_label, yaw_label, clearance_label, collision_label, oob_label = labels
 
     def project(point):
         x, y = point[:2]
@@ -448,10 +520,20 @@ def render_mp4(replay, output, ffmpeg, fps=15):
                 footprint = _polygon(sample["pose"], replay.footprint)
                 draw.polygon(list(map(project, footprint)), fill="#269edb", outline="#003f67")
                 clearance = sample["running_min"]
-                minimum = f"{clearance:.2f} m" if clearance is not None else "unavailable"
-                draw.text((15, height - 24), f"{replay.case_id}  |  {sample['t']:.2f} s  |  "
-                          f"Speed {sample['speed']:.2f} m/s  |  Yaw rate {sample['yaw_rate']:.2f} rad/s  |  "
-                          f"Min clearance {minimum}", fill="#192631")
+                if clearance is None:
+                    clearance = sample["clearance"]
+                minimum = f"{clearance:.2f} m" if clearance is not None else unavailable
+                motion = separator.join((
+                    f"{case_label} {case_id}", f"{time_label} {sample['t']:.2f} s",
+                    f"{speed_label} {sample['speed']:.2f} m/s",
+                    f"{yaw_label} {sample['yaw_rate']:.2f} rad/s",
+                ))
+                safety = separator.join((
+                    f"{clearance_label} {minimum}", f"{collision_label} {sample['collisions']}",
+                    f"{oob_label} {sample['oob']}",
+                ))
+                draw.text((15, map_area_height), motion, font=font, fill="#192631")
+                draw.text((15, map_area_height + 26), safety, font=font, fill="#192631")
                 encoder.stdin.write(frame.tobytes())
         except BrokenPipeError:
             pass

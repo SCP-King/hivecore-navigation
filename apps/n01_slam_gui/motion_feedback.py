@@ -50,6 +50,7 @@ class MotionFeedback:
                        'NOT_READY': '行驶暂停：导航就绪条件不满足',
                        'BLOCKED': '行驶暂停：导航安全门控阻止运动',
                        'NO_PATH': '行驶暂停：缺少有效路径',
+                       'WAITING_FOR_REPLAN': '行驶暂停：等待重新规划',
                        'REPLANNING_AFTER_ROTATION_BLOCKED':'旋转受阻，正在重新规划平移绕行',
                        'RECOVERY_FAILED':'行驶失败：旋转受阻且重新规划未找到可执行绕行',
                        'ROTATION_TIMEOUT':'行驶失败：旋转任务超时',
@@ -69,9 +70,9 @@ class MotionFeedback:
         if state=='MOVING' and (data.get('navigation_degraded') or data.get('steering_degraded')):
             labels['MOVING']='降速行驶'
         text = labels.get(state, '行驶暂停/等待：' + state)
-        if reason:
-            from navigation_flow import describe
-            text += '；原因：' + describe(reason)
+        if reason or state == 'WAITING_FOR_REPLAN':
+            from navigation_flow import describe_execution_reason
+            text += '；原因：' + describe_execution_reason(state, reason)
             if reason=='packet_or_scene_stale' and isinstance(rejection.get('scene_age_s'),(int,float)):
                 text+=f"（场景年龄 {rejection['scene_age_s']:.2f}s"
                 if isinstance(rejection.get('scene_limit_s'),(int,float)):

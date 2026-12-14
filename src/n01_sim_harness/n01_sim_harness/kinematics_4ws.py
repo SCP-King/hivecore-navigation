@@ -4,21 +4,31 @@ import math
 import numpy as np
 
 
+DEFAULT_LOCALIZATION_JITTER_TAU_S = 20.0
+
+
 def _wrap(angle):
     return math.atan2(math.sin(angle), math.cos(angle))
 
 
 class FourWSKinematics:
     def __init__(self, x=0.0, y=0.0, yaw=0.0, steering_tau_s=0.0,
-                 pivot_eccentricity_x_m=0.0, drift_std_m=0.0, seed=1):
+                 pivot_eccentricity_x_m=0.0, drift_std_m=0.0, seed=1, *,
+                 localization_jitter_std_m=0.0,
+                 localization_jitter_tau_s=DEFAULT_LOCALIZATION_JITTER_TAU_S):
         self.pose = np.array([x, y, yaw], dtype=float)
         self.steering = np.zeros(4, dtype=float)
         self.steering_rates = np.zeros(4, dtype=float)
         self.steering_tau_s = max(0.0, float(steering_tau_s))
         self.pivot_eccentricity_x_m = float(pivot_eccentricity_x_m)
         self.drift_std_m = max(0.0, float(drift_std_m))
+        self.localization_jitter_std_m = max(0.0, float(localization_jitter_std_m))
+        self.localization_jitter_tau_s = float(localization_jitter_tau_s)
+        if not math.isfinite(self.localization_jitter_tau_s) or self.localization_jitter_tau_s <= 0:
+            raise ValueError("localization_jitter_tau_s must be finite and positive")
         self.rng = np.random.default_rng(seed)
         self.localization_drift = np.zeros(2)
+        self.localization_jitter = np.zeros(2)
         self.last_twist = np.zeros(2)
 
     @staticmethod
@@ -55,10 +65,14 @@ class FourWSKinematics:
         self.pose[2] = _wrap(self.pose[2] + actual_wz * dt)
         if self.drift_std_m:
             self.localization_drift += self.rng.normal(0.0, self.drift_std_m * math.sqrt(dt), 2)
+        if self.localization_jitter_std_m:
+            decay = math.exp(-dt / self.localization_jitter_tau_s)
+            sigma_step = self.localization_jitter_std_m * math.sqrt(max(0.0, 1.0 - decay * decay))
+            self.localization_jitter = decay * self.localization_jitter + self.rng.normal(0.0, sigma_step, 2)
         self.last_twist[:] = (vx, actual_wz)
         return self.pose.copy(), self.steering.copy()
 
     def localization_pose(self):
         value = self.pose.copy()
-        value[:2] += self.localization_drift
+        value[:2] += self.localization_drift + self.localization_jitter
         return value
