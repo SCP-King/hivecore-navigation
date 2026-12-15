@@ -65,3 +65,19 @@ def test_vendor_locked_but_drifting_is_never_ok():
     level, _ = compute_localization_health(LOCKED, status, NOW)
     assert level == "DRIFT"
 
+
+
+def test_high_overlap_freeze_reports_chinese_reason():
+    status = scene(posterior_write_frozen=True, prior_inlier_ratio=0.78)
+    for code, label in (
+        ("odom_map_drift", "里程计与地图短暂偏差"),
+        ("stationary_pose_drift", "静止位姿微小抖动"),
+        ("rotation_smear_guard", "旋转防重影保护"),
+    ):
+        status["posterior_freeze_reason"] = code
+        assert compute_localization_health(LOCKED, status, NOW) == (
+            "DEGRADED", f"暂缓更新底图（重合率78%，{label}）")
+    for code in ("prior_wall_misaligned", "prior_misaligned"):
+        status["posterior_freeze_reason"] = code
+        assert compute_localization_health(LOCKED, status, NOW) == (
+            "DRIFT", "定位漂移（重合率78%，实时激光与底图墙面错位），请重定位")

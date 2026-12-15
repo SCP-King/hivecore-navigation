@@ -38,6 +38,9 @@ using navigation::wrap;
 
 namespace {
 
+constexpr double kHardMaxLinearMps = 0.40;
+constexpr double kHardMaxAngularRadps = 0.34;
+
 // Centralized, field-verified controller tuning constants (Single Source of Truth).
 struct ControllerTuning {
   // Arrival hysteresis & confirmation
@@ -66,7 +69,7 @@ struct ControllerTuning {
   double steer_prealign_crawl_rad = 0.44;     // >25 deg wheel misalignment: hold crawl speed until wheels align
   double steer_prealign_taper_rad = 0.26;     // 15..25 deg wheel misalignment: smooth speed taper
   double w_slew_rate_radps2 = 0.65;           // gentle angular acceleration limit to eliminate wheel whip
-  double decel_ramp_factor = 1.5;
+  double decel_ramp_factor = 2.8;
 
   // Velocity-adaptive lookahead
   double lookahead_min_m = 0.50;
@@ -112,8 +115,8 @@ class NavigationController : public rclcpp::Node {
     enabled_ = declare_parameter("enabled", false);
     dry_ = declare_parameter("dry_run", false);
     task_ = declare_parameter<std::string>("task_id", "");
-    vmax_ = declare_parameter("max_speed_mps", .05);
-    wmax_ = declare_parameter("max_yaw_rate_radps", .12);
+    vmax_ = std::clamp(declare_parameter("max_speed_mps", .05), 0.0, kHardMaxLinearMps);
+    wmax_ = std::clamp(declare_parameter("max_yaw_rate_radps", .12), 0.0, kHardMaxAngularRadps);
     accel_ = declare_parameter("max_accel_mps2", .04);
     final_yaw_ = declare_parameter("require_final_yaw", false);
     follow_updates_ = declare_parameter("follow_goal_updates", false);
@@ -203,8 +206,8 @@ class NavigationController : public rclcpp::Node {
         leg_home_names_.size() != leg_home_positions_.size() || leg_home_names_.empty())
       throw std::invalid_argument("invalid leg home gate parameters");
 
-    if (task_.empty() || !std::isfinite(vmax_) || vmax_ < .01 || vmax_ > 1.0 ||
-        !std::isfinite(wmax_) || wmax_ <= 0 || wmax_ > .5 || !std::isfinite(accel_) || accel_ <= 0)
+    if (task_.empty() || !std::isfinite(vmax_) || vmax_ < .01 || vmax_ > kHardMaxLinearMps ||
+        !std::isfinite(wmax_) || wmax_ <= 0 || wmax_ > kHardMaxAngularRadps || !std::isfinite(accel_) || accel_ <= 0)
       throw std::invalid_argument("invalid navigation task parameters");
 
     // Configure pure design-pattern policy objects from validated parameters.
@@ -542,9 +545,9 @@ class NavigationController : public rclcpp::Node {
     speed_sub_ = create_subscription<std_msgs::msg::Float64>(
         "/n01/navigation/speed_limit", 10, [this](std_msgs::msg::Float64::ConstSharedPtr m) {
           const double value = m->data;
-          if (std::isfinite(value) && value >= .01 && value <= 1.) {
+          if (std::isfinite(value)) {
             std::lock_guard<std::mutex> lk(state_mtx_);
-            vmax_ = value;
+            vmax_ = std::clamp(value, 0.0, kHardMaxLinearMps);
           }
         },
         sub_opts);
@@ -1884,7 +1887,11 @@ class NavigationController : public rclcpp::Node {
       steer_err = wrap(heading + M_PI - yaw_);
     }
     const double min_fa_v = packet_->chassis_geometry[6] + .002;
-    v = std::clamp(v_target, v_ - accel_ * dt, v_ + accel_ * dt);
+    const double up = accel_ * dt;
+    const double down = up * kTune.decel_ramp_factor;
+    // Brake faster in either direction, keeping acceleration bounded across zero.
+    v = std::clamp(v_target, std::max(v_ - down, std::min(v_, 0.) - up),
+                             std::min(v_ + down, std::max(v_, 0.) + up));
     if (std::abs(v) < min_fa_v && std::abs(v_target) >= min_fa_v) {
       v = (v_target >= 0. ? min_fa_v : -min_fa_v);
     }
@@ -2157,10 +2164,9 @@ class NavigationController : public rclcpp::Node {
     }
     if (arc_rollout_active_ || cbf_active_ || dynamic_yield_active_) {
       last_speed_cap_s_ = now_s;
-    } else if (v > v_ && v_ > 0.02 && (now_s - last_speed_cap_s_) <= 0.60) {
-      // Phase 4.6.13 Asymmetric speed release: instant braking when limited, gentle
-      // acceleration ramp (0.14 m/s^2) right after limit release to eliminate 0.10 <-> 0.26 stutter.
-      v = std::min(v, v_ + std::min(accel_, 0.14) * std::max(0.01, dt));
+    } else if (v > v_ && v_ > 0.02 && (now_s - last_speed_cap_s_) <= 0.20) {
+      // Briefly soften acceleration after obstacle avoidance.
+      v = std::min(v, v_ + std::min(accel_, 0.22) * std::max(0.01, dt));
     }
     // Phase 4.6.1 + 4.6.2: Run Universal 4WS curvature LPF + curvature-rate clamp AFTER
     // Pure-Pursuit, Lattice, and CBF so discrete avoidance steps NEVER cause abrupt
@@ -2933,7 +2939,11 @@ class NavigationController : public rclcpp::Node {
         has_last_reverse_hit_ = false;
       }
     }
-    w = navigation::limit(w, wmax_);
+    if (!std::isfinite(v) || !std::isfinite(w)) v = w = 0.;
+    const double v_limit = std::min(vmax_, kHardMaxLinearMps);
+    const double w_limit = std::min(wmax_, kHardMaxAngularRadps);
+    v = std::clamp(v, -v_limit, v_limit);
+    w = std::clamp(w, -w_limit, w_limit);
     v_ = v;
     w_ = w;
     if (state_ == "WAITING_FOR_REPLAN" && reason != "reverse_not_safe") last_blocked_reason_ = reason;

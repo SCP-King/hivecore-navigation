@@ -274,7 +274,7 @@ class LiveScanBridge(Node):
 
         self.create_timer(self.tf_retry_period, self.process_pending_clouds)
         self.create_timer(0.5, self.publish_diagnostics)
-        self.get_logger().warning(
+        self.get_logger().info(
             "READ-ONLY bridge: normalized N-01 pose anchors + timestamped /odom relative "
             "motion compensation + body-to-LiDAR extrinsic; no actuator publishers")
 

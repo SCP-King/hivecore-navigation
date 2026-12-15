@@ -17,7 +17,7 @@ def test_controller_route_and_authority(tmp_path):
     from geometry_msgs.msg import Twist,Point,PoseStamped
     from nav_msgs.msg import Odometry
     from sensor_msgs.msg import JointState,PointCloud2,PointField
-    from std_msgs.msg import Bool,UInt8,String
+    from std_msgs.msg import Bool,UInt8,String,Float64
     from scan_planner_msgs.msg import NavigationTrajectory,Bspline
     from n01_live_navigation.hive2_kinematics import inverse
     rclpy.init();node=rclpy.create_node('synthetic_navigation_test')
@@ -29,6 +29,7 @@ def test_controller_route_and_authority(tmp_path):
     latched=QoSProfile(depth=10,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
     dec=node.create_publisher(UInt8,'/chassis_dec_stop/state',latched)
     emergency=node.create_publisher(Bool,'/estop',latched)
+    speed_limit=node.create_publisher(Float64,'/n01/navigation/speed_limit',10)
     external=node.create_publisher(Twist,'/cmd_vel',10)
     pose=[0.,0.,0.];command=[0.,0.];joints=[0.]*4
     statuses=[];outputs=[];current={};packet=None;goal_id=0;enabled=False;publish_scene=True
@@ -40,7 +41,7 @@ def test_controller_route_and_authority(tmp_path):
     log=tmp_path/'controller.log'
     stream=log.open('w')
     process=subprocess.Popen(['ros2','run','scan_planner','n01_navigation_controller','--ros-args',
-       '-p','task_id:=synthetic_route','-p','enabled:=false','-p','max_speed_mps:=0.2',
+       '-p','task_id:=synthetic_route','-p','enabled:=false','-p','max_speed_mps:=0.8',
        '-p','max_yaw_rate_radps:=0.4','-p','max_accel_mps2:=0.3','-p','require_final_yaw:=true',
        '-p','final_yaw_tolerance_rad:=0.035','-p','follow_goal_updates:=true'],stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
     last=time.monotonic();last_packet=0.;feedback_delay=0.;scene_delay=0.
@@ -117,6 +118,14 @@ def test_controller_route_and_authority(tmp_path):
     results=[]
     try:
         step(1.5)
+        until(lambda: current.get('max_speed_mps') == .40, timeout=3)
+        for limit, expected in [(-1., 0.), (1., .40), (.2, .2)]:
+            speed_limit.publish(Float64(data=limit))
+            until(lambda: current.get('max_speed_mps') == expected, timeout=3)
+        for invalid in (math.nan, math.inf):
+            speed_limit.publish(Float64(data=invalid))
+            step(.25)
+            assert current['max_speed_mps'] == .2
         feedback_delay=1.5;scene_delay=4.
         goal(0,0,0,hold=True)
         until(lambda: current.get('reason') == 'packet_or_scene_stale', timeout=8)
@@ -220,6 +229,7 @@ def test_controller_route_and_authority(tmp_path):
         results.append({'case':'blocked rotation requests SCAN recovery without blind rotation','passed':True})
         packet.obstacles=obstacles([]);until(lambda:current.get('state')=='ROTATING')
         # External traffic, including a zero, latches manual priority without fighting it.
+        assert all(abs(v) <= .40 and abs(w) <= .34 for _,v,w in outputs)
         external.publish(Twist());step(.3);assert current['state']=='MANUAL_OVERRIDE'
         count=len(outputs);step(.4);assert len(outputs)==count,'controller must yield all output'
         results.append({'case':'manual zero command latches ownership; no autonomous output','passed':True})

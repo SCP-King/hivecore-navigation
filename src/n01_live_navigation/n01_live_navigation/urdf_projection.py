@@ -166,8 +166,12 @@ class RobotProjection:
                 # This URDF models wheels with 0.19 m boxes. Use centre minus
                 # wheel radius, not the rotating square's varying lowest corner.
                 radius=float(np.max(np.ptp(local,axis=0))/2)
-                bottoms.append(float(np.mean(p[:,2])-radius+body_z))
-        if len(bottoms)!=4 or np.ptp(bottoms)>.06:
-            raise ValueError('四轮接地高度不一致，不能提供地面搜索提示')
+                center_z = (p[:, 2].min() + p[:, 2].max()) / 2
+                bottoms.append(float(center_z - radius + body_z))
+        if len(bottoms) != 4:
+            raise ValueError(f'轮模型需要 4 个轮子，实际找到 {len(bottoms)} 个')
+        spread = np.ptp(bottoms)
+        if spread > .10:
+            raise ValueError(f'四轮接地高度极差 {spread * 100:.2f} cm，超过 10 cm')
         return float(np.median(bottoms)),.12
 

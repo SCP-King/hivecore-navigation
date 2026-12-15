@@ -27,11 +27,16 @@ def test_smooth_local_ground_tracks_bow_without_absorbing_low_obstacle():
     assert np.percentile(local[len(x):], 25) > .06
 
 
-def test_obstacle_raster_removes_only_unsupported_single_cells():
-    x = np.array([.12, .32, .33, .52, .52])
-    y = np.array([.12, .12, .12, .12, .12])
-    occupied, removed = EXPORTER._rasterize_obstacles(x, y, 0., 0., 10, 4, .1)
-    assert removed == 1
-    assert not occupied[1, 1]
-    assert occupied[1, 3]  # two returns in one cell
-    assert occupied[1, 5]
+def test_obstacle_raster_filters_by_component_area_and_total_returns():
+    cells = [1, 3, 3, 5, 5, 6, 8, 8, 9, 9, 11, 12, 13, 15, 15, 15, 15]
+    x = np.array(cells) + .5
+    occupied, removed = EXPORTER._rasterize_obstacles(x, np.ones_like(x), 0., 0., 17, 4, 1.)
+    assert removed == 4
+    assert np.flatnonzero(occupied[1]).tolist() == [8, 9, 11, 12, 13, 15]
+
+
+def test_point_support_excludes_self_and_uses_vertical_distance():
+    z = np.array([0., .01, .02, .03, .20, 1., 1., 1., 1.])
+    xy = np.zeros_like(z)
+    keep = EXPORTER._supported_obstacle_points(xy, xy, z)
+    assert keep.tolist() == [True] * 5 + [False] * 4

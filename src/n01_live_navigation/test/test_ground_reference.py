@@ -36,3 +36,41 @@ def test_projection_chain_preserves_tilted_body_and_levels_footprint():
                                       ([0,0,0],[0,math.sqrt(.5),0,math.sqrt(.5)],[0,0,0])])
 def test_invalid_or_undefined_geometry_is_rejected(p,q,plane):
     with pytest.raises(ValueError):project_footprint(p,q,plane)
+
+
+def test_pose_refits_latched_map_before_publishing(monkeypatch):
+    pytest.importorskip('rclpy')
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from n01_live_navigation import ground_reference_node as node
+
+    ref = Mock(spec=node.GroundReferenceNode)
+    ref.cfg = dict(map_frame='map', body_frame='base_link', footprint_frame='base_footprint',
+                   max_pose_age_s=1., max_plane_age_s=8., fit_radius_m=6., fit_period_s=1.,
+                   max_residual_m=.04, publish_tf=False)
+    ref.get_clock.return_value.now.return_value.nanoseconds = 10**9
+    ref.rsp_seen, ref.fixed_conflict = True, False
+    ref.last_fit = ref.plane_time = 10.
+    ref.reference_xy = np.zeros(2)
+    ref.latched_map = node.PointCloud2()
+    ref.cached_latched_key = None
+    ref.pose_pub = Mock()
+    ref.latched_map.header.frame_id = 'map'
+    ref.ground_frames, ref.model = [], None
+    ref.on_map = node.GroundReferenceNode.on_map.__get__(ref)
+    monkeypatch.setattr(node, 'time', SimpleNamespace(monotonic=lambda: 10.6))
+    monkeypatch.setattr(node, 'decode_pointcloud_xyz', Mock(return_value=np.zeros((10, 3))))
+    fit = Mock(return_value=SimpleNamespace(a=0., b=0., c=-.8, residual=.01))
+    monkeypatch.setattr(node, 'estimate_ground', fit)
+    msg = node.Odometry()
+    msg.header.frame_id, msg.child_frame_id = 'map', 'base_link'
+    msg.header.stamp.sec = 1
+    msg.pose.pose.orientation.w = 1.
+    msg.pose.pose.position.x = 4.
+    node.GroundReferenceNode.on_pose(ref, msg)
+    assert fit.call_args.args[1] == (4., 0.)
+    assert ref.reason == 'ground_projection_ready'
+    assert ref.pose_pub.publish.call_args.args[0].pose.position.z == -.8
+    msg.pose.pose.position.x = 8.
+    node.GroundReferenceNode.on_pose(ref, msg)
+    assert fit.call_count == ref.pose_pub.publish.call_count == 1

@@ -83,3 +83,58 @@ def test_run_node_gracefully_handles_interrupt_during_construction(monkeypatch):
     lifecycle.run_node_gracefully(pending_constructor)
 
     assert cleanup == [True]
+
+
+_CONVERSION_ERROR = (
+    "Unable to convert call argument to Python object (compile in debug mode for details)"
+)
+
+
+@pytest.mark.parametrize("shutdown", [True, False])
+def test_take_message_requires_confirmed_shutdown(monkeypatch, shutdown):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    node = _Node()
+    handle = MagicMock()
+    # Throw into a closed generator to mimic a native exception.
+    generator = (item for item in ())
+    generator.close()
+    handle.take_message = generator.throw
+    sub = SimpleNamespace(handle=handle, msg_type=RuntimeError, raw=_CONVERSION_ERROR)
+    active = True
+
+    def spin(_node):
+        lifecycle.Executor._take_subscription(None, sub)
+
+    def defer(_seconds):
+        nonlocal active
+        active = not shutdown
+
+    monkeypatch.setattr(lifecycle.rclpy, "spin", spin)
+    monkeypatch.setattr(lifecycle.rclpy, "ok", lambda **_: active)
+    monkeypatch.setattr(lifecycle.time, "sleep", defer)
+    monkeypatch.setattr(lifecycle.rclpy, "try_shutdown", lambda **_: None)
+    if shutdown:
+        lifecycle.spin_node_gracefully(node)
+    else:
+        with pytest.raises(RuntimeError, match="Unable to convert"):
+            lifecycle.spin_node_gracefully(node)
+    assert node.shutdown_called and node.destroyed
+
+
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize("message", ["callback failed", _CONVERSION_ERROR])
+def test_callback_runtime_errors_propagate(monkeypatch, active, message):
+    node = _Node()
+
+    def spin(_node):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(lifecycle.rclpy, "spin", spin)
+    monkeypatch.setattr(lifecycle.rclpy, "ok", lambda **_: active)
+    monkeypatch.setattr(lifecycle.rclpy, "try_shutdown", lambda **_: None)
+    with pytest.raises(RuntimeError) as caught:
+        lifecycle.spin_node_gracefully(node)
+    assert str(caught.value) == message
+    assert node.shutdown_called and node.destroyed

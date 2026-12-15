@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline PCD cleaner for indoor FAST-LIO2 maps.
+"""Offline PCD cleaner for indoor SLAM maps.
 
 Removes:
 1. Glass/mirror multi-bounce reflections far below floor or above ceiling.
@@ -12,7 +12,8 @@ import argparse
 import json
 import os
 from pathlib import Path
-import sys
+import shutil
+import tempfile
 
 import numpy as np
 import open3d as o3d
@@ -83,6 +84,7 @@ def clean_pcd_file(
     pcd_path: str | Path,
     *,
     output_path: str | Path | None = None,
+    backup_raw: bool = True,
     voxel_m: float = 0.05,
     sor_neighbors: int = 20,
     sor_std_ratio: float = 2.0,
@@ -106,6 +108,18 @@ def clean_pcd_file(
     out_pcd = o3d.geometry.PointCloud()
     out_pcd.points = o3d.utility.Vector3dVector(cleaned)
     dst.parent.mkdir(parents=True, exist_ok=True)
+    if backup_raw and src.resolve() == dst.resolve():
+        raw = src.with_suffix(".raw.pcd")
+        if not raw.exists():
+            # Publish a complete, independent copy without replacing a racing backup.
+            with tempfile.NamedTemporaryFile(dir=src.parent) as backup:
+                with src.open("rb") as stream:
+                    shutil.copyfileobj(stream, backup)
+                backup.flush()
+                try:
+                    os.link(backup.name, raw)
+                except FileExistsError:
+                    pass
     tmp = dst.with_suffix(dst.suffix + f".{os.getpid()}.tmp.pcd")
     if not o3d.io.write_point_cloud(str(tmp), out_pcd, write_ascii=False):
         raise OSError(f"failed to write cleaned PCD to {tmp}")
@@ -118,7 +132,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Clean dynamic ghosts and window/flying-pixel noise from a saved PCD.")
     ap.add_argument("--pcd", required=True, help="Input PCD path")
     ap.add_argument("--out", default=None, help="Output PCD path (default: overwrite input atomically)")
-    ap.add_argument("--voxel", type=float, default=0.05)
+    ap.add_argument("--backup-raw", action=argparse.BooleanOptionalAction, default=True,
+                    help="Keep the first original as <stem>.raw.pcd for in-place cleaning")
+    ap.add_argument("--voxel", type=float, default=0.05, help="Voxel size in metres (default 0.05, use 0 to skip downsampling)")
     ap.add_argument("--sor-neighbors", type=int, default=20)
     ap.add_argument("--sor-std", type=float, default=2.0)
     ap.add_argument("--ror-radius", type=float, default=0.35)
@@ -127,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     stats = clean_pcd_file(
         args.pcd,
         output_path=args.out,
+        backup_raw=args.backup_raw,
         voxel_m=args.voxel,
         sor_neighbors=args.sor_neighbors,
         sor_std_ratio=args.sor_std,

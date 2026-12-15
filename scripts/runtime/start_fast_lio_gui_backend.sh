@@ -20,18 +20,19 @@ if [[ ! -w "${HOME}/.ros/log" ]]; then
   mkdir -p "${ROS_LOG_DIR}" "${ROS_HOME}"
 fi
 
+source "$N01_PROJECT_ROOT/scripts/lib/localization_cpu.sh"
 case "${MODE}" in
   localization)
-    exec ros2 launch n01_fast_lio fast_lio_nav_bridge.launch.py "$@"
+    exec "${N01_LOC_EXEC_PREFIX[@]}" ros2 launch n01_fast_lio fast_lio_nav_bridge.launch.py "$@"
     ;;
   mapping)
     # Keep pose/status and wheel visualization for the GUI, but omit the two
     # navigation-only point-cloud consumers during pure mapping.
-    exec ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py \
+    exec "${N01_LOC_EXEC_PREFIX[@]}" ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py \
       enable_nav_bridge:=false "$@"
     ;;
   realtime)
-    exec ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py "$@"
+    exec "${N01_LOC_EXEC_PREFIX[@]}" ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py "$@"
     ;;
   *)
     echo "usage: $0 {localization|mapping|realtime} [launch arguments...]" >&2

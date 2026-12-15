@@ -6,6 +6,7 @@ live SCAN bridge. The bridge output (/cloud, /body_pose) is exactly the
 navigation input; the navigation launch then only starts static map + planner.
 """
 import os
+import shutil
 from pathlib import Path
 import yaml
 
@@ -75,11 +76,17 @@ def _localization_node(context):
         overrides['input_scan_topic'] = '/n01/slam/mapping_scan'
     package = 'hivecore_slam3d_lite_mapping' if mapping else 'hivecore_slam3d_lite_localization'
     node_name = 'mapping_lite_node' if mapping else 'localization_lite_node'
+    core_cpu = os.environ.get('N01_LOC_CORE_CPU_SET') or ('0-1' if (os.cpu_count() or 1) >= 8 else '')
+    # Humble concatenates prefix substitutions before splitting the command.
+    prefix = ['taskset -c ', core_cpu] if core_cpu and shutil.which('taskset') else None
+    threads = '1' if len(set(core_cpu.replace('-', ',').split(','))) == 1 else '2'
+    env = {'OMP_NUM_THREADS': threads} if prefix else {}
+    if mapping:
+        env['MOLA_VOXEL_STRIDE_ICP'] = os.environ.get('MOLA_VOXEL_STRIDE_ICP', '2')
     return [Node(
         package=package, executable=node_name,
         name=node_name, parameters=[params, overrides], output='screen',
-        additional_env=({'MOLA_VOXEL_STRIDE_ICP': os.environ.get('MOLA_VOXEL_STRIDE_ICP', '2')}
-                        if mapping else {}),
+        prefix=prefix, additional_env=env,
         # Remap only this publisher/listener; never leak the rule to the adapter.
         remappings=[('/tf', '/n01/vendor_mapping/tf_raw' if mapping else '/n01/vendor_localization/tf_raw')],
     )]

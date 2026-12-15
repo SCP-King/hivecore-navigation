@@ -40,6 +40,7 @@ class GroundReferenceNode(Node):
                 or not all(float(self.cfg[k]) > 0 for k in (
                     'fit_radius_m','fit_period_s','max_plane_age_s','max_pose_age_s','max_residual_m'))):
             raise ValueError('invalid ground reference configuration')
+        self.started_at = time.monotonic()
         self.pose = self.plane = self.reference_xy = None
         self.plane_time, self.last_fit = 0., -float('inf')
         self.fit_error = ""
@@ -111,9 +112,12 @@ class GroundReferenceNode(Node):
             return
         p = self.pose.pose.pose.position
         fit_period = self.cfg['fit_period_s']
-        if (self.plane is not None and self.reference_xy is not None
-                and np.linalg.norm(np.array([p.x, p.y]) - self.reference_xy) < 0.5):
-            fit_period = max(fit_period, 2.5)
+        if self.reference_xy is not None:
+            distance = np.linalg.norm(np.array([p.x, p.y]) - self.reference_xy)
+            if msg is self.latched_map and distance > self.cfg['fit_radius_m'] / 2:
+                fit_period = 0.5
+            elif self.plane is not None and distance < 0.5:
+                fit_period = max(fit_period, 2.5)
         if now - self.last_fit < fit_period:
             return
         self.last_fit = now
@@ -169,12 +173,17 @@ class GroundReferenceNode(Node):
         if not self.rsp_seen or self.fixed_conflict:
             self.reason = 'conflicting_fixed_footprint_tf' if self.fixed_conflict else 'waiting_for_body_root_model'
             return
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        xy = np.array([p.x, p.y])
+        limit = self.cfg['fit_radius_m'] / 2
+        if self.latched_map is not None and (self.reference_xy is None or
+                                             np.linalg.norm(xy - self.reference_xy) > limit):
+            self.on_map(self.latched_map)
         if self.plane is None or time.monotonic()-self.plane_time > self.cfg['max_plane_age_s']:
             self.reason = ('floor_unavailable_or_stale' +
                            (f':{self.fit_error}' if self.fit_error else ''))
             return
-        p, q = msg.pose.pose.position, msg.pose.pose.orientation
-        if np.linalg.norm(np.array([p.x,p.y])-self.reference_xy) > self.cfg['fit_radius_m']/2:
+        if np.linalg.norm(xy - self.reference_xy) > limit:
             self.reason = 'outside_fitted_floor_region'
             return
         ground, relative = project_footprint((p.x,p.y,p.z),(q.x,q.y,q.z,q.w),
@@ -203,6 +212,9 @@ class GroundReferenceNode(Node):
         msg.data = json.dumps({'state': self.reason, 'plane': vars(self.plane) if self.plane else None,
                                'fixed_tf_conflict': self.fixed_conflict})
         self.status_pub.publish(msg)
+        if (self.reason == 'waiting_for_body_pose_and_map_floor'
+                and time.monotonic() - self.started_at < 5.):
+            return
         if self.reason != 'ground_projection_ready':
             self.get_logger().warning(msg.data, throttle_duration_sec=5.)
 

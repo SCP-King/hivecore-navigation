@@ -1,4 +1,7 @@
 """FAST-LIO2 independent mapping + saved-map localization for N-01."""
+import os
+import shutil
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo
 from launch.conditions import IfCondition, UnlessCondition
@@ -20,7 +23,13 @@ def generate_launch_description():
             "use_sim_time": LaunchConfiguration("use_sim_time"),
         }.items(),
     )
+    core_cpu = os.environ.get('N01_LOC_CORE_CPU_SET') or ('0-1' if (os.cpu_count() or 1) >= 8 else '')
+    # Humble concatenates prefix substitutions before splitting the command.
+    prefix = ['taskset -c ', core_cpu] if core_cpu and shutil.which('taskset') else None
+    threads = '1' if len(set(core_cpu.replace('-', ',').split(','))) == 1 else '2'
+    core_env = {'OMP_NUM_THREADS': threads} if prefix else {}
     cpp_relocalizer = Node(
+        prefix=prefix, additional_env=core_env,
         package="n01_fast_lio_loc",
         executable="n01_fast_lio_loc_node",
         name="n01_fast_lio_relocalizer",
@@ -47,6 +56,7 @@ def generate_launch_description():
         }],
     )
     relocalizer = Node(
+        prefix=prefix, additional_env=core_env,
         package="n01_fast_lio",
         executable="n01_fast_lio_relocalizer",
         name="n01_fast_lio_relocalizer",

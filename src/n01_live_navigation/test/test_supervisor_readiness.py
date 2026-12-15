@@ -45,7 +45,13 @@ def test_supervisor_blocks_fresh_frozen_low_inlier_static_pcd_drift(monkeypatch)
             posterior_write_frozen=True,
             posterior_freeze_reason='stationary_pose_drift',
             posterior_drift_events=262,
-            prior_inlier_ratio=.10))))
+            prior_inlier_ratio=.49))))
+        n.publish_health()
+        assert n.last_health['navigation_ready']
+        assert not n.last_health['static_pcd_drift_detected']
+        n.on_static_overlay_status(String(data=json.dumps(dict(
+            posterior_write_frozen=True, posterior_freeze_reason='stationary_pose_drift',
+            prior_inlier_ratio=.30))))
         n.publish_health()
         assert not n.last_health['navigation_ready']
         assert 'static_pcd_drift_detected' in n.last_health['blockers']

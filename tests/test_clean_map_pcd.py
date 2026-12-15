@@ -69,3 +69,14 @@ def test_clean_pcd_file_roundtrip(tmp_path):
     assert stats["output_points"] >= int(0.92 * len(static))
     reloaded = o3d.io.read_point_cloud(str(src))
     assert len(reloaded.points) == stats["output_points"]
+
+    raw = tmp_path / "map.raw.pcd"
+    original = raw.read_bytes()
+    assert np.allclose(np.asarray(o3d.io.read_point_cloud(str(raw)).points), static)
+    clean_pcd_file(src)
+    assert raw.read_bytes() == original
+
+    other = tmp_path / "other.pcd"
+    other.write_bytes(original)
+    clean_pcd_file(other, backup_raw=False)
+    assert not (tmp_path / "other.raw.pcd").exists()

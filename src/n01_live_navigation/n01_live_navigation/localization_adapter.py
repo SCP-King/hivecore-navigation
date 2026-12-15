@@ -176,7 +176,7 @@ class N01LocalizationAdapter(Node):
         if self.status_mode == 'mapping':
             self.get_logger().info('Mapping session and normalized pose readiness; no relocation/fitness inferred.')
         elif self.status_forwarding_enabled:
-            self.get_logger().warning(
+            self.get_logger().info(
                 "Verified LocStatus field mapping loaded; unknown fields fail closed. "
                 "No absent TF, IMU or general quality fields are inferred.")
         else:

@@ -230,7 +230,7 @@ start_stack() {
   if [[ -n "$NAV_REFERENCE_TOPIC" ]]; then
     launch_args+=(realtime_reference_topic:="$NAV_REFERENCE_TOPIC")
   fi
-  if [[ -z "${N01_NAV_CPU_SET:-}" ]] && [[ "$(nproc)" -ge 8 ]]; then
+  if [[ -z "${N01_NAV_CPU_SET:-}" ]] && [[ "$(getconf _NPROCESSORS_ONLN)" -ge 8 ]]; then
     N01_NAV_CPU_SET="3-5"
   fi
   local launcher=(nohup setsid env --default-signal=INT,QUIT)

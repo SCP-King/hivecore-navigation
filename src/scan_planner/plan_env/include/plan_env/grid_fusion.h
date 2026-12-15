@@ -336,7 +336,7 @@ class FastScanToPriorAligner {
     out.aligned_mean_dist_m = out.raw_mean_dist_m;
 
     // Fast path: scan already aligns cleanly with prior walls -> < 0.05 ms!
-    if (!force_search && out.raw_inlier_ratio >= 0.58 && out.raw_mean_dist_m <= 0.16) {
+    if (!force_search && out.raw_inlier_ratio >= 0.55 && out.raw_mean_dist_m <= 0.18) {
       return out;
     }
 
@@ -399,8 +399,8 @@ class FastScanToPriorAligner {
     const double shift_xy = std::hypot(best_dx, best_dy);
     const double gain = best_inl - out.raw_inlier_ratio;
     const bool large_shift = (shift_xy >= 0.12 || std::abs(best_dyaw) >= 0.044);
-    out.suggestion_ready = large_shift && best_inl >= 0.55 && gain >= 0.12;
-    out.misaligned = (out.raw_inlier_ratio < 0.45) || (large_shift && gain >= 0.15);
+    out.suggestion_ready = large_shift && best_inl >= 0.72 && gain >= 0.20;
+    out.misaligned = (out.raw_inlier_ratio < 0.35) || (large_shift && best_inl >= 0.75 && gain >= 0.22);
     return out;
   }
 

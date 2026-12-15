@@ -49,6 +49,7 @@ if [[ "${N01_GUI_CLEAN_ENV:-0}" != "1" ]]; then
               SLAM_GUI_HOST SLAM_GUI_PORT N01_NAV_REPO N01_RUNTIME_DIR \
               N01_RUNTIME_RMW N01_CYCLONE_PREFIX N01_TRANSPORT_ROOT N01_RUNTIME_ROOT \
               N01_HIVE2_SETUP N01_HIVE2_PREFIX N01_KEEP_WHEEL_WEB \
+              N01_LOC_CORE_CPU_SET N01_LOC_AUX_CPU_SET N01_LOC_HELPER_CPU_SET N01_GUI_CPU_SET N01_NAV_CPU_SET \
               N01_MAPPING_BAG_DIR N01_MAPPING_BAG_TOPICS; do
     if [[ -n "${!name:-}" ]]; then
       clean_env+=("${name}=${!name}")
@@ -175,4 +176,7 @@ echo "[INFO] SLAM lite GUI 启动: http://${SLAM_GUI_HOST}:${SLAM_GUI_PORT}"
 echo "[INFO] 仅启动界面与监控；建图/定位/导航由按钮手动启动，底盘和雷达由桌面底盘入口独立管理。"
 echo "[INFO] 浏览器打开上面地址（远程机器可做端口转发：ssh -L ${SLAM_GUI_PORT}:127.0.0.1:${SLAM_GUI_PORT} ...）"
 echo "[INFO] Ctrl+C 退出"
+if [[ "$(getconf _NPROCESSORS_ONLN)" -ge 8 ]] && command -v taskset >/dev/null 2>&1; then
+  exec taskset -c "${N01_GUI_CPU_SET:-7}" python3 -u "${DIR}/slam_lite_gui.py"
+fi
 exec python3 -u "${DIR}/slam_lite_gui.py"

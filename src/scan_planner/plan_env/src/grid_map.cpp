@@ -1197,10 +1197,10 @@ void GridMap::rebuildFusedGrid()
     last_prior_align_ = alignment;
     if (!alignment.valid) last_prior_align_.misaligned = was_misaligned;
     if (drift_guard_.driftFrozen() && !drift_guard_.rotationBlocked(now_s) &&
-        alignment.valid && !alignment.misaligned && alignment.raw_inlier_ratio >= 0.70 &&
-        std::hypot(alignment.dx, alignment.dy) <= 0.15 && std::abs(alignment.dyaw) <= 0.044) {
+        alignment.valid && !alignment.misaligned && alignment.raw_inlier_ratio >= 0.65 &&
+        std::hypot(alignment.dx, alignment.dy) <= 0.18 && std::abs(alignment.dyaw) <= 0.087) {
       if (aligned_recovery_since_s_ < 0.) aligned_recovery_since_s_ = scan_s;
-      if (scan_s - aligned_recovery_since_s_ >= 1.5) {
+      if (scan_s - aligned_recovery_since_s_ >= 1.0) {
         drift_guard_.noteAlignedRecovery(body_pos.x(), body_pos.y(), md_.body_yaw_);
         aligned_recovery_since_s_ = -1.;
       }
@@ -1218,12 +1218,22 @@ void GridMap::rebuildFusedGrid()
     posterior_freeze_reason_ = pose_blocked ? drift_guard_.reason(now_s) : "prior_wall_misaligned";
     // Purge unconfirmed dwell timers so drifted/rotating frames never accumulate into 6.5 s static commits.
     live_occ_since_s_.clear();
-    RCLCPP_WARN_THROTTLE(
-        node_->get_logger(), *node_->get_clock(), 3000,
-        "[GridMap] Posterior map writes FROZEN (%s): inlier=%.2f->%.2f suggest=(%+.2fm,%+.2fm,%+.1fdeg)",
-        posterior_freeze_reason_.c_str(), last_prior_align_.raw_inlier_ratio,
-        last_prior_align_.aligned_inlier_ratio, last_prior_align_.dx, last_prior_align_.dy,
-        last_prior_align_.dyaw * 180.0 / M_PI);
+    // WARN and INFO have separate throttle timers. Share the window across severity changes.
+    static double last_freeze_log_s = -10.;
+    if (now_s - last_freeze_log_s >= 10.) {
+      last_freeze_log_s = now_s;
+      const auto& a = last_prior_align_;
+      std::ostringstream msg;
+      msg << "[GridMap] 暂缓更新底图 (" << posterior_freeze_reason_ << ") 重合率 "
+          << std::fixed << std::setprecision(1) << a.raw_inlier_ratio * 100.
+          << "%，偏移 x=" << std::setprecision(2) << a.dx << "m, y=" << a.dy
+          << "m, 偏航=" << std::setprecision(1) << a.dyaw * 180. / M_PI << "°";
+      if (a.raw_inlier_ratio < 0.60 || std::hypot(a.dx, a.dy) > 0.25 || std::abs(a.dyaw) > 0.105) {
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 10000, "%s", msg.str().c_str());
+      } else {
+        RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 10000, "%s", msg.str().c_str());
+      }
+    }
   } else {
     posterior_write_frozen_ = false;
     posterior_freeze_reason_ = "ok";

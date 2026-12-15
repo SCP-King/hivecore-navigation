@@ -138,11 +138,17 @@ def _smooth_local_ground(xs, ys, plane_residual, cell_m=1.0, smooth_m=1.5):
     }
 
 
-def _rasterize_obstacles(x, y, x0, y0, w, h, res):
-    """Rasterize obstacle evidence and discard unsupported one-cell speckles."""
-    counts = np.zeros((h, w), dtype=np.uint16)
-    if not len(x):
-        return counts.astype(bool), 0
+def _supported_obstacle_points(x, y, z):
+    """Require four other returns within 20 cm in 3D."""
+    points = np.column_stack((x, y, z))
+    # Query only the fifth nearest distance (including the point itself).
+    distances, _ = cKDTree(points).query(points, k=[5], distance_upper_bound=.20 + 1e-12)
+    return distances[:, 0] <= .20
+
+
+def _rasterize_obstacles(x, y, x0, y0, w, h, res, *, stats=None):
+    """Reject sparse 8-connected components before closing can join them."""
+    counts = np.zeros((h, w), dtype=np.uint32)
     ix = np.floor((x - x0) / res).astype(np.int64)
     iy = np.floor((y - y0) / res).astype(np.int64)
     ok = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
@@ -150,7 +156,13 @@ def _rasterize_obstacles(x, y, x0, y0, w, h, res):
     occupied = counts > 0
     components, _ = label(occupied, structure=np.ones((3, 3), dtype=bool))
     sizes = np.bincount(components.ravel())
-    unsupported = occupied & (sizes[components] == 1) & (counts < 2)
+    totals = np.bincount(components.ravel(), weights=counts.ravel())
+    sparse = (sizes <= 2) & (totals < 4)
+    sparse[0] = False
+    unsupported = sparse[components]
+    if stats is not None:
+        stats['removed_single_cell_speckles'] = int(np.sum(sparse & (sizes == 1)))
+        stats['removed_sparse_cell_points'] = int(totals[sparse].sum())
     return occupied & ~unsupported, int(unsupported.sum())
 
 
@@ -190,13 +202,16 @@ def main():
     global_dz = zs - ground
     local_correction, ground_model = _smooth_local_ground(xs, ys, global_dz)
     dz = global_dz - local_correction
-    # Mutually exclusive at the 6 cm physical clearance boundary.
-    obs_keep = (dz > .06) & (dz <= 1.60)
-    gnd_keep = (dz >= -.15) & (dz <= .06)
+    clearance = .09
+    obs_keep = (dz > clearance) & (dz <= 1.60)
+    gnd_keep = (dz >= -.15) & (dz <= clearance)
     x, y = xs[obs_keep], ys[obs_keep]
+    supported = _supported_obstacle_points(x, y, zs[obs_keep])
+    stats = {'removed_isolated_points': int((~supported).sum())}
+    x, y = x[supported], y[supported]
     gx, gy = xs[gnd_keep], ys[gnd_keep]
     if len(x) < 20:
-        raise SystemExit(f'too few obstacle points after z band: {len(x)}')
+        raise SystemExit(f'too few obstacle points after z band and spatial filtering: {len(x)}')
 
     res = float(args.resolution)
     all_x = np.concatenate((x, gx)) if len(gx) else x
@@ -208,7 +223,8 @@ def main():
     w = max(1, int(round((x1 - x0) / res)))
     h = max(1, int(round((y1 - y0) / res)))
 
-    occ, removed_single_cell_speckles = _rasterize_obstacles(x, y, x0, y0, w, h, res)
+    occ, removed_cells = _rasterize_obstacles(x, y, x0, y0, w, h, res, stats=stats)
+    stats['removed_sparse_cells'] = removed_cells
     hull_vertices = []
     boundary_method = 'ground_supported_concave_enclosure'
 
@@ -324,10 +340,10 @@ def main():
         'resolution_m': res, 'origin': [x0, y0, 0.0],
         'size_px': [w, h], 'ground_plane': [a, b, c],
         'ground_model': ground_model,
-        'z_band': [.06, 1.60],
-        'ground_band': [-.15, .06],
+        'z_band': [clearance, 1.60],
+        'ground_band': [-.15, clearance],
         'classification_overlap_m': 0.0,
-        'removed_single_cell_speckles': removed_single_cell_speckles,
+        **stats,
         'occupied_cells': int(occ_out.sum()),
         'enclosed_unreachable_cells': int(enclosed.sum()),
         'free_cells': int(reachable.sum()),

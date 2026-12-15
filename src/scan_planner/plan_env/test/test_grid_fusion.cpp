@@ -87,6 +87,17 @@ int main(){
   auto r_ok = aligner.evaluate(with_new_desk, 5.0, 5.0);
   assert(r_ok.valid && !r_ok.misaligned && r_ok.raw_inlier_ratio > 0.85);
 
+  // Half the returns lie on a wall. Sliding along it fits only one new object.
+  std::vector<std::array<double, 2>> clutter;
+  for (int i = 0; i < 30; ++i) {
+    clutter.push_back({3.0 + 0.15 * i, 1.0});
+    clutter.push_back({i < 10 ? 2.0 : 5.0, 3.0 + 0.15 * i});
+  }
+  const auto masked = aligner.evaluate(clutter, 5.0, 5.0);
+  assert(masked.valid && masked.raw_inlier_ratio == 0.50);
+  assert(masked.aligned_inlier_ratio >= 0.65 && masked.aligned_inlier_ratio < 0.72);
+  assert(!masked.misaligned && !masked.suggestion_ready);
+
   // Case 2: Localization drifted by (-0.60 m, +0.40 m, -9 deg) -> aligner MUST recover (+0.60, -0.40, +9 deg)!
   const double err_dx = -0.60, err_dy = 0.40, err_yaw = -9.0 * 3.14159265358979323846 / 180.0;
   const double c = std::cos(err_yaw), s = std::sin(err_yaw);

@@ -57,3 +57,17 @@ def test_polygon_envelope_draws_without_legacy_disks():
         {'model':'urdf_steering_hull','vertices_m':[[-.5,-.2],[.4,-.2],[.4,.2],[-.5,.2]]})
     assert np.any(np.all(np.array(result)==[202,150,255],axis=-1))
     paint_robot(base,{'x0':-1,'y0':-1,'size_m':2.},(0,0,0),[],{'model':'urdf_unavailable'})
+
+
+def test_floor_hint_uses_box_center_and_reports_wheel_count_and_spread(monkeypatch):
+    robot = RobotProjection(XML)
+    monkeypatch.setattr(robot, 'polygons', lambda joints, tilt: None)
+    local = np.array([[0., 0., z] for z in [-.1, .1, .1, .1]])
+    robot.geometry = [(f'{i}_wheel_link', local.copy(), local) for i in range(3)]
+    with pytest.raises(ValueError, match='实际找到 3'):
+        robot.floor_hint({}, 0.)
+    robot.geometry.append(('last_wheel_link', local + [0., 0., .08], local))
+    assert robot.floor_hint({}, 0.)[0] == pytest.approx(-.1)
+    robot.geometry[-1][1][:, 2] += .04
+    with pytest.raises(ValueError, match='12.00 cm'):
+        robot.floor_hint({}, 0.)

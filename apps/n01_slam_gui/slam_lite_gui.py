@@ -4786,11 +4786,12 @@ async def start_desk() -> bool | None:
     return None
 
 
-async def _finalize_saved_pcd(src_pcd_path: str, saved_xy, saved_body_z,
+def _finalize_saved_map_pcd(src_pcd_path: str, saved_xy, saved_body_z,
                               *, slam_tracking_frame: str = 'lidar_link',
                               archive_dir: Path | None = None,
                               archive_prefix: str = '',
-                              clean_pcd: bool = False) -> str:
+                              clean_pcd: bool = False,
+                              clean_voxel_m: float | None = None):
     """Archive a saved mapping PCD into its own subfolder, fit ground, and export 2D grid."""
     src_pcd = Path(src_pcd_path)
     if archive_dir is not None and archive_prefix:
@@ -4817,9 +4818,11 @@ async def _finalize_saved_pcd(src_pcd_path: str, saved_xy, saved_body_z,
     if clean_pcd:
         try:
             cleaner = REPO_ROOT / 'scripts' / 'clean_map_pcd.py'
-            cp_clean = await asyncio.to_thread(
-                subprocess.run,
-                [sys.executable, str(cleaner), '--pcd', path],
+            cmd = [sys.executable, str(cleaner), '--pcd', path]
+            if clean_voxel_m is not None:
+                cmd.extend(['--voxel', str(clean_voxel_m)])
+            cp_clean = subprocess.run(
+                cmd,
                 cwd=str(REPO_ROOT), capture_output=True, text=True,
                 timeout=120, check=False)
             if cp_clean.returncode == 0:
@@ -4834,12 +4837,12 @@ async def _finalize_saved_pcd(src_pcd_path: str, saved_xy, saved_body_z,
                 push_log('warn', '点云自动去噪失败（保留原图）：' + ((cp_clean.stdout or '') + (cp_clean.stderr or ''))[-600:])
         except (OSError, subprocess.TimeoutExpired) as exc:
             push_log('warn', f'点云自动去噪异常（保留原图）：{exc}')
+    ground_model = None
     ref_xy = saved_xy if saved_xy is not None else (0.0, 0.0)
     try:
-        points = await asyncio.to_thread(lambda: np.column_stack(parse_pcd_xyz(path)))
-        plane = await asyncio.to_thread(estimate_ground, points, ref_xy, 6.0,
-                                        body_z=saved_body_z)
-        profile = await asyncio.to_thread(save_map_ground, path, vars(plane), ref_xy)
+        points = np.column_stack(parse_pcd_xyz(path))
+        plane = estimate_ground(points, ref_xy, 6.0, body_z=saved_body_z)
+        profile = save_map_ground(path, vars(plane), ref_xy)
         geometry = json.loads((REPO_ROOT / 'config/n01_sensor_geometry.json').read_text())
         metadata = {'schema': 'n01.map_metadata.v1', 'map_frame': 'map',
                     'slam_tracking_frame': slam_tracking_frame, 'body_frame': 'base_link',
@@ -4848,15 +4851,7 @@ async def _finalize_saved_pcd(src_pcd_path: str, saved_xy, saved_body_z,
         if pcd_cleaning is not None:
             metadata['pcd_cleaning'] = pcd_cleaning
         Path(path + '.n01.json').write_text(json.dumps(metadata, indent=2, ensure_ascii=False))
-        for name in ('map_path', 'nav_pcd'):
-            if UI.get(name):
-                UI[name].value = path
-        with STATE.lock:
-            STATE.ground_model = (plane, ref_xy)
-        for name in ('nav_ground_z', 'ground_z'):
-            if UI.get(name):
-                UI[name].value = round(plane.height(*ref_xy), 3)
-        push_log('ok', f'新地图地面与安装模型已保存：{path}.n01.json；定位和导航已选择此图')
+        ground_model = (plane, ref_xy)
     except (ValueError, OSError, KeyError) as exc:
         push_log('warn', f'地图已保存，但地面配置未自动完成：{exc}；定位后需同步地面')
     # Offline artifact: same stem as the PCD, in occupancy_grid_maps/<stem>/.
@@ -4864,8 +4859,7 @@ async def _finalize_saved_pcd(src_pcd_path: str, saved_xy, saved_body_z,
     # reachability flood fill; it never feeds back into localization.
     try:
         script = REPO_ROOT / 'scripts' / 'export_occupancy_grid.py'
-        cp = await asyncio.to_thread(
-            subprocess.run,
+        cp = subprocess.run(
             [sys.executable, str(script), '--pcd', path],
             cwd=str(REPO_ROOT), capture_output=True, text=True,
             timeout=120, check=False)
@@ -4876,7 +4870,34 @@ async def _finalize_saved_pcd(src_pcd_path: str, saved_xy, saved_body_z,
             push_log('warn', '栅格地图导出失败：' + ((cp.stdout or '') + (cp.stderr or ''))[-1200:])
     except (OSError, subprocess.TimeoutExpired) as exc:
         push_log('warn', f'栅格地图导出异常：{exc}')
-    return path
+    return path, ground_model
+
+
+def _finalize_vendor_map(text, saved_xy, saved_body_z):
+    # Only use the path returned by this session's save service.
+    paths = [p for p in re.findall(r"(/[^\s'\"]+\.pcd)", text) if os.path.isfile(p)]
+    if not paths:
+        push_log('warn', '地图已保存，但未取得精确PCD路径；定位后请选新地图并同步地面')
+        return None
+    return _finalize_saved_map_pcd(paths[-1], saved_xy, saved_body_z,
+                                   clean_pcd=True, clean_voxel_m=0.0)
+
+
+def _apply_saved_map(result):
+    if result is None:
+        return
+    path, ground_model = result
+    if ground_model is not None:
+        plane, ref_xy = ground_model
+        for name in ('map_path', 'nav_pcd'):
+            if UI.get(name):
+                UI[name].value = path
+        with STATE.lock:
+            STATE.ground_model = (plane, ref_xy)
+        for name in ('nav_ground_z', 'ground_z'):
+            if UI.get(name):
+                UI[name].value = round(plane.height(*ref_xy), 3)
+        push_log('ok', f'新地图地面与安装模型已保存：{path}.n01.json；定位和导航已选择此图')
 
 
 async def _close_mapping_session() -> bool:
@@ -4897,15 +4918,7 @@ async def _close_mapping_session() -> bool:
                  "建图 PCD 已保存" if ok else "建图 PCD 保存失败，保留 desk 和可选录包以便重试")
         if not ok:
             return False
-        # Persist this PCD's own map-plane, never the preceding map's Z or a
-        # body-height offset. Exact service-returned paths avoid selecting an
-        # unrelated newest PCD from another producer.
-        paths = [p for p in re.findall(r"(/[^\s'\"]+\.pcd)", text) if os.path.isfile(p)]
-        if paths and saved_xy is not None:
-            await _finalize_saved_pcd(paths[-1], saved_xy, saved_body_z,
-                                      slam_tracking_frame='lidar_link')
-        else:
-            push_log('warn', '地图已保存，但未取得精确PCD路径或参考位置；定位后请选新地图并同步地面')
+        _apply_saved_map(await asyncio.to_thread(_finalize_vendor_map, text, saved_xy, saved_body_z))
     elif mode == "fast_lio_mapping":
         if UI.get("svc_result"):
             UI["svc_result"].set_text(
@@ -4956,13 +4969,14 @@ async def stop_desk() -> None:
                 str(UI["fast_lio_map"].value or "").strip() if UI.get("fast_lio_map") else DEFAULT_FAST_LIO_MAP
             )
             if fl_pcd and os.path.isfile(fl_pcd) and os.path.getsize(fl_pcd) > 0:
-                await _finalize_saved_pcd(
+                _apply_saved_map(await asyncio.to_thread(
+                    _finalize_saved_map_pcd,
                     fl_pcd, saved_xy_fl, saved_body_z_fl,
                     slam_tracking_frame='imu_link',
                     archive_dir=Path(SLAM_MAPS_DIR),
                     archive_prefix='fast_lio',
                     clean_pcd=True,
-                )
+                ))
             else:
                 push_log("warn", f"FAST-LIO2 已退出，但未找到非空输出 PCD：{fl_pcd}")
         # 复位隐藏的模式控件：否则后续任何仍直接调用 start_desk() 的入口
@@ -7564,11 +7578,16 @@ async def navigation_ground_model(path=None):
     if not path or not os.path.isfile(path):
         raise ValueError('请先选择导航PCD，再同步地面')
     points = await asyncio.to_thread(lambda: np.column_stack(parse_pcd_xyz(path)))
-    hint=None
+    hint = None
+    hint_error = None
     if model is not None:
-        try:hint=model.floor_hint(joints,body_z,tilt)
-        except ValueError as exc:push_log('warn',f'地面拟合未采用轮模型提示：{exc}')
-    plane = await asyncio.to_thread(estimate_ground, points, xy, 6.0, body_z=body_z,height_hint=hint)
+        try:
+            hint = model.floor_hint(joints, body_z, tilt)
+        except ValueError as exc:
+            hint_error = str(exc)
+    plane = await asyncio.to_thread(estimate_ground, points, xy, 6.0, body_z=body_z, height_hint=hint)
+    if hint_error:
+        push_log('info', f'点云地面拟合成功，未采用轮模型提示：{hint_error}')
     await asyncio.to_thread(save_map_ground, path, vars(plane), xy)
     with STATE.lock:
         STATE.ground_model = (plane, xy)
@@ -8640,7 +8659,7 @@ def _saved_map_options(current: str = '') -> list[str]:
     if root.is_dir():
         try:
             for item in root.rglob('*.pcd'):
-                if item.is_file():
+                if item.is_file() and not item.name.endswith('.raw.pcd'):
                     candidates[str(item.resolve())] = item.stat().st_mtime
         except OSError as exc:
             push_log('warn', f'扫描已保存地图失败：{exc}')
@@ -9310,12 +9329,19 @@ def _shutdown_app() -> None:
     with STATE.lock:
         mode = PROCS.desk_mode
         session = str(STATE.mapping.get("session", "")).lower()
+        saved_xy = STATE.pose[:2] if STATE.pose else None
+        saved_body_z = STATE.pose_z
     if mode == "mapping" and session == "mapping" and PROCS.running("desk"):
         # 与交互路径 _close_mapping_session 对齐：同样是 60 s 保存超时。
         ok, text = PROCS.deactivate_mapping(timeout=60)
         push_log("ok" if ok else "err",
                  "退出前建图 PCD 已保存" if ok else
                  "退出前建图 PCD 保存失败：" + text[-1200:])
+        if ok:
+            try:
+                _finalize_vendor_map(text, saved_xy, saved_body_z)
+            except Exception as exc:
+                push_log("warn", f"退出前地图后处理失败：{exc}")
         if not ok and PROCS.running("desk"):
             # 保存失败/超时且 desk 仍在运行：服务端可能还在写盘。保留 desk
             # 以及本会话可选的 bag，
@@ -9369,6 +9395,15 @@ def _shutdown_app() -> None:
 
 
 def main() -> None:
+    try:
+        if (os.cpu_count() or 1) >= 8:
+            cpus = set()
+            for part in (os.environ.get("N01_GUI_CPU_SET") or "7").split(","):
+                start, sep, end = part.partition("-")
+                cpus.update(range(int(start), int(end if sep else start) + 1))
+            os.sched_setaffinity(0, cpus)
+    except (AttributeError, OSError, ValueError, OverflowError):
+        pass
     # 清理上次运行可能残留的保留标记（PID 复用时会误触发看门狗跳过清理）
     try:
         os.remove(f"/tmp/n01_desk_preserve_{os.getpid()}.flag")

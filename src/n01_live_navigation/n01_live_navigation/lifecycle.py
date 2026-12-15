@@ -1,6 +1,9 @@
 """Shared, traceback-free shutdown handling for long-running ROS nodes."""
 
+import time
+
 import rclpy
+from rclpy.executors import Executor
 from rclpy.executors import ExternalShutdownException
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 
@@ -13,6 +16,29 @@ def _rclpy_ok(node):
         return bool(rclpy.ok(context=node.context))
     except Exception:
         return False
+
+
+def _take_message_shutdown(node, exc):
+    """Allow Humble's deferred signal handler to invalidate the context."""
+    if str(exc) != (
+        "Unable to convert call argument to Python object (compile in debug mode for details)"
+    ):
+        return False
+    tb = exc.__traceback__
+    while tb.tb_next:
+        tb = tb.tb_next
+    if tb.tb_frame.f_code is not Executor._take_subscription.__code__:
+        return False
+
+    # Only delay this failure path. A conversion error alone cannot prove shutdown.
+    try:
+        for _ in range(10):
+            if not rclpy.ok(context=node.context):
+                return True
+            time.sleep(0.01)
+        return not rclpy.ok(context=node.context)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        return True
 
 
 def _warn_cleanup(node, action, exc):
@@ -35,8 +61,13 @@ def spin_node_gracefully(node):
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
-    except (RCLError, RuntimeError):
-        if _rclpy_ok(node):
+    except RCLError:
+        if rclpy.ok(context=node.context):
+            raise
+    except RuntimeError as exc:
+        if str(exc) == "context already shutdown" and not rclpy.ok(context=node.context):
+            pass
+        elif not _take_message_shutdown(node, exc):
             raise
     finally:
         hook = getattr(node, "on_shutdown", None)

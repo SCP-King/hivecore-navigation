@@ -2,6 +2,7 @@ from pathlib import Path
 import math
 import os
 import re
+import shutil
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
@@ -63,7 +64,13 @@ def generate_launch_description():
         FindPackageShare("n01_fast_lio"), "rviz", "fast_lio.rviz"
     ])
 
+    core_cpu = os.environ.get('N01_LOC_CORE_CPU_SET') or ('0-1' if (os.cpu_count() or 1) >= 8 else '')
+    # Humble concatenates prefix substitutions before splitting the command.
+    prefix = ['taskset -c ', core_cpu] if core_cpu and shutil.which('taskset') else None
+    threads = '1' if len(set(core_cpu.replace('-', ',').split(','))) == 1 else '2'
+    core_env = {'OMP_NUM_THREADS': threads} if prefix else {}
     fast_lio = Node(
+        prefix=prefix, additional_env=core_env,
         package="fast_lio",
         executable="fastlio_mapping",
         namespace="/n01/fast_lio",
