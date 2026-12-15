@@ -1629,6 +1629,13 @@ namespace scan_planner
     const double now_s = node_->now().seconds();
     const double odom_yaw = getOdomYaw();
     const bool final_handoff = (end_pt_ - odom_pos_).head<2>().norm() <= final_handoff_radius_;
+    const auto &poly = planner_manager_->grid_map_->bodyFootprint();
+    double half_width = poly.empty() ? 0.24 : 0.;
+    double half_length = poly.empty() ? 0.40 : 0.;
+    for (const auto &v : poly) {
+      half_width = std::max(half_width, std::abs(v.y()));
+      half_length = std::max(half_length, std::abs(v.x()));
+    }
     bool finished_detour = false;
     if (detour_active_) {
       const double traveled = (odom_pos_.head<2>() - detour_start_xy_).norm();
@@ -1644,7 +1651,8 @@ namespace scan_planner
       const bool heading_clear = corridorClear(odom_yaw);
       const bool goal_clear = corridorClear(estimateYawFromSegment(odom_pos_, end_pt_));
       finished_detour = detour::complete(traveled, departed, heading_clear, goal_clear,
-                                         now_s - detour_started_s_, final_handoff);
+                                         now_s - detour_started_s_, final_handoff,
+                                         half_length, 1.35 * half_length);
       if (finished_detour) {
         detour_active_ = false;
         detour_start_xy_.setZero();
@@ -1687,11 +1695,6 @@ namespace scan_planner
     if (!finished_detour && !final_handoff && (detour_active_ || obstacle_blocking_global) &&
         chord_len > 0.15) {
       const Eigen::Vector3d normal(-chord.y() / chord_len, chord.x() / chord_len, 0.);
-      double robot_radius = 0.30;
-      const auto poly = planner_manager_->grid_map_->getFootprintPolygon();
-      for (const auto &v : poly) robot_radius = std::max(robot_radius, v.norm());
-      robot_radius += planner_manager_->grid_map_->getFootprintRadius() + 0.10;
-
       if (!detour_active_) {
         detour_active_ = true;
         detour_start_xy_ = odom_pos_.head<2>();
@@ -1719,7 +1722,11 @@ namespace scan_planner
 
       const Eigen::Vector2d rel = detour_hit_xy_ - start_pt_.head<2>();
       const double hit_lateral = std::abs(chord.x() * rel.y() - chord.y() * rel.x()) / chord_len;
-      const double base_offset = std::clamp(robot_radius - hit_lateral + 0.14, 0.25, 0.75);
+      const double base_offset = std::clamp(half_width + 0.32 - hit_lateral, half_width, 2.5 * half_width);
+      if ((local_target_pt_ - end_pt_).head<2>().norm() < 0.15 && chord_len > 0.70) {
+        const double ahead = std::min(chord_len * 0.65, std::max(0.75, rel.norm() + half_length));
+        local_target_pt_.head<2>() = start_pt_.head<2>() + (ahead / chord_len) * chord;
+      }
       const double offset = detour::lockedOffset(detour_side_, base_offset, [&](double shift) {
         return targetOccupancy(local_target_pt_ + shift * normal) == 0;
       });

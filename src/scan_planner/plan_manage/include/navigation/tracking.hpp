@@ -81,7 +81,7 @@ inline double braking_speed(double limit,double accel,double available,double re
 }
 struct Command {double v=0,w=0;};
 inline Command feedback(const Sample& p,const Sample& ahead,double x,double y,double yaw,
-                        double speed,double yaw_limit,double /*gain*/=1.4) {
+                        double speed,double yaw_limit,double max_curvature=2.22) {
   const double dx=ahead.x-x,dy=ahead.y-y;
   const double ahead_dist=std::hypot(dx,dy);
   // Pure Pursuit geometric curvature control (w = v * kappa):
@@ -99,9 +99,7 @@ inline Command feedback(const Sample& p,const Sample& ahead,double x,double y,do
   }
   const double ff_kappa=wrap(ahead.yaw-p.yaw)/std::max(0.25,ahead.s-p.s);
   const double pp_kappa=(2.0*std::sin(eff_alpha))/ld;
-  // Cap curvature to comfortable 4WS Ackermann turning radius (~0.45 m -> 2.22 m^-1).
-  constexpr double kMaxCurvature=2.22;
-  const double kappa=std::clamp(pp_kappa+0.25*ff_kappa,-kMaxCurvature,kMaxCurvature);
+  const double kappa=std::clamp(pp_kappa+0.25*ff_kappa,-max_curvature,max_curvature);
   // Use a physical lateral-acceleration speed cap (a_lat <= 0.18 m/s^2) instead of
   // a blanket 1/(1+0.35*|kappa|) divisor that unnecessarily crushed already-low
   // admitted speeds (0.06-0.10 m/s) down to a 2-3 cm/s snail crawl.

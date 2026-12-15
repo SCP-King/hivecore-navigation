@@ -6,10 +6,10 @@
 namespace scan_planner::detour
 {
 inline bool complete(double traveled, double departed, bool heading_clear, bool goal_clear,
-                     double elapsed, bool final_handoff)
+                     double elapsed, bool final_handoff, double min_travel = 0.45, double min_depart = 0.55)
 {
   return final_handoff || elapsed >= 14.0 ||
-         (traveled >= 0.70 && departed >= 0.90 && heading_clear && goal_clear);
+         (traveled >= min_travel && departed >= min_depart && heading_clear && goal_clear);
 }
 
 struct Clearance
@@ -30,7 +30,7 @@ inline double chooseSide(Clearance left, Clearance right, double heading_lateral
 template <typename IsFree>
 inline double lockedOffset(double side, double base, IsFree is_free)
 {
-  for (double scale : {0.75, 1.0, 1.15, 0.50}) {
+  for (double scale : {0.50, 0.75, 1.0, 1.25}) {
     const double offset = side * base * scale;
     if (is_free(offset)) return offset;
   }

@@ -111,11 +111,21 @@ static void stationaryDetour() {
 }
 
 static void clearedDetour() {
-  assert(detour::complete(.70, .90, true, true, 9., false));
-  assert(!detour::complete(.69, .90, true, true, 9., false));
-  assert(!detour::complete(.70, .89, true, true, 9., false));
-  assert(!detour::complete(.70, .90, true, false, 9., false));
-  assert(!detour::complete(.70, .90, false, true, 9., false));
+  constexpr double length = .40, depart = 1.35 * length;
+  auto cleared = [](double traveled, double departed, bool heading, bool goal) {
+    return detour::complete(traveled, departed, heading, goal, 9., false, length, depart);
+  };
+  assert(cleared(length, depart, true, true));
+  assert(!cleared(length - .01, depart, true, true));
+  assert(!cleared(length, depart - .01, true, true));
+  assert(!cleared(length, depart, true, false));
+  assert(!cleared(length, depart, false, true));
+}
+
+static void tightDetour() {
+  constexpr double base = .56;
+  assert(detour::lockedOffset(1., base, [](double) { return true; }) == .50 * base);
+  assert(detour::lockedOffset(1., base, [](double shift) { return shift > .50 * base; }) == .75 * base);
 }
 
 static void lockedDetour() {
@@ -132,6 +142,7 @@ static void lockedDetour() {
 int main(int argc,char **argv) {
   stationaryDetour();
   clearedDetour();
+  tightDetour();
   lockedDetour();
   rclcpp::init(argc,argv);
   rclcpp::Node node("geometry_test");

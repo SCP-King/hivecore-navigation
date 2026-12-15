@@ -110,10 +110,10 @@ enum class RecoveryDecision {
 
 class ObstructionRecoveryPolicy {
  public:
-  double yield_wait_s = 1.5;
-  double corridor_yield_wait_s = 1.5;
+  double yield_wait_s = 1.2;
+  double corridor_yield_wait_s = yield_wait_s;
   double close_intrusion_yield_wait_s = 1.5;
-  double retry_cooldown_s = 2.0;
+  double retry_cooldown_s = 1.2;
   double rear_look_cooldown_s = 30.0;
   double rear_look_fail_cooldown_s = 8.0;
   double quota_window_s = 25.0;
