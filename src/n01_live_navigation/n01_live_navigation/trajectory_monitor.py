@@ -763,22 +763,28 @@ class Hive2TrajectoryMonitor(Node):
             out.observed_free.fields=[PointField(name=name,offset=offset,datatype=PointField.FLOAT32,count=1)for name,offset in [('x',0),('y',4),('z',8)]]
             out.observed_free.data=np.asarray(free,dtype='<f4').tobytes()
 
-        self.risk_advice_active=False
         if out.max_speed<0.08:
             now_m=time.monotonic()
             if now_m-getattr(self,'_last_slow_diag',0.)>=1.0:
                 self._last_slow_diag=now_m
                 self.get_logger().warning(
-                    'slow_admission max_speed=%.3f prefix_limited=%s prefix_speed=%.3f screen_speed=%.3f retimed=%s fail_ctx=%s'%(
+                    'slow_admission max_speed=%.3f prefix_limited=%s prefix_speed=%.3f screen_speed=%.3f retimed=%s limits=%s fail_ctx=%s'%(
                     out.max_speed,getattr(self,'prefix_limited',False),float(getattr(self,'current_prefix_speed',-1.)),
                     float(screen.get('recommended_speed_mps',-1.)),screen.get('retiming_applied'),
-                    getattr(self,'failure_context',{}).get('reason','')))
+                    screen.get('retiming_failures',[]),getattr(self,'failure_context',{}).get('reason','')))
+        risk_sources=[]
         historical=getattr(self,'unconfirmed_risk',np.empty((0,3)))
         if len(historical) and len(states):
             risk=FootprintCollision(historical,self.ground_plane,self.body_pose.pose.pose.position.z,
                 self.map_window,footprint=self.footprint_client.get())
-            if not risk.free([(x,y,yaw)for x,y,z,yaw in states]):
-                out.max_speed=min(out.max_speed,self.max_speed*_live_param(self, 'perception.risk_speed_scale',self.risk_speed_scale));self.risk_advice_active=True
+            # Limit historical grid advice to the near approach. Tracks use the full preview.
+            xy = np.asarray(states)[:, :2]
+            arc = np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))
+            near_grid_horizon_m = max(
+                1.0, self.max_speed ** 2 / (2.0 * max(0.05, self.max_accel)) + self.max_speed * 0.6 + 1.0)
+            end = 1 + np.searchsorted(arc, near_grid_horizon_m, side='right')
+            if not risk.free([(x,y,yaw) for x,y,z,yaw in states[:end]]):
+                risk_sources.append('grid')
         scene=self.obstacles
         raw=None;raw_stamp=0
         try:
@@ -806,13 +812,19 @@ class Hive2TrajectoryMonitor(Node):
                     risk=FootprintCollision(predicted,self.ground_plane,self.body_pose.pose.pose.position.z,
                         self.map_window,footprint=self.footprint_client.get())
                     if not risk.free([(x,y,yaw)for x,y,z,yaw in states]):
-                        out.max_speed=min(out.max_speed,self.max_speed*_live_param(self, 'perception.risk_speed_scale',self.risk_speed_scale));self.risk_advice_active=True
+                        risk_sources.append('dynamic')
                         now_m=time.monotonic()
                         if now_m-getattr(self,'last_dynamic_replan_at',0.)>=0.5:
                             if getattr(self,'replan_pub',None) is not None:self.replan_pub.publish(Bool(data=True))
                             self.last_dynamic_replan_at=now_m
         else:
             out.rotation_observed=False
+        self.risk_advice_active=bool(risk_sources)
+        if risk_sources:
+            out.max_speed=min(out.max_speed,self.max_speed*_live_param(self,'perception.risk_speed_scale',self.risk_speed_scale))
+            if risk_sources!=getattr(self,'_last_risk_sources',None):
+                self.get_logger().info(f'risk_admission revision={out.revision} sources={risk_sources} speed={out.max_speed:.3f}')
+        self._last_risk_sources=risk_sources
         p=self.body_pose.pose.pose.position
         floor=scene[:,:2]@np.asarray(self.ground_plane)[:2]+self.ground_plane[2]
         mask=(scene[:,2]>floor+GROUND_CLEARANCE_M)&(scene[:,2]>=p.z-.90)&(scene[:,2]<=p.z+.25)

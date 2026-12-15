@@ -4,6 +4,11 @@
 
 namespace navigation {
 
+// Keep the turn radius clear of the inner wheel's ICR singularity.
+inline double max_ackermann_curvature(double wheel_base_y, double delta_y) {
+  return 1.0 / (2.05 * std::max(0.05, 0.5 * wheel_base_y + delta_y));
+}
+
 // ---------------------------------------------------------------------------
 // 7. Universal 4WS Curvature & Anti-Scrub Output Filter: FourWsSmoothFilter
 //    Guarantees smooth, continuous wheel angles across ALL routes & states
@@ -15,7 +20,7 @@ namespace navigation {
 // ---------------------------------------------------------------------------
 struct FourWsSmoothConfig {
   double wheel_base_x_m = 0.56;
-  double max_curvature = 2.22;            // ~0.45 m min Ackermann turn radius
+  double max_curvature = max_ackermann_curvature(0.27, 0.085);
   double kappa_lpf_tau_s = 0.22;          // smooth curvature time constant
   double max_dkappa_dt = 0.80;            // max curvature rate (m^-1/s -> ~13 deg/s wheel steer)
   double zero_deadzone_kappa = 0.04;      // < 0.7 deg wheel angle snaps cleanly to 0
@@ -230,7 +235,8 @@ inline bool dynamic_tracks_clear_at(const SceneSnapshot& scene,
 struct PlanarCbfConfig {
   double influence_dist_m = 0.45;   // Only obstacles within env_margin + 0.45 m engage CBF
   double extra_safe_m = 0.0;        // Share exact env_margin SSOT with planner & ForwardSafetyEvaluator
-  double gamma = 1.6;               // Class-K decay rate: h_dot + gamma * h >= 0
+  double gamma = 2.4;               // Class-K decay rate: h_dot + gamma * h >= 0
+  double dynamic_gamma = 1.6;       // Preserve braking for approaching tracks
   double weight_v = 1.0;            // QP weight on (v - v_ref)^2
   double weight_w = 0.65;           // QP weight on (w - w_ref)^2 (slightly prefers gentle steer)
   int iterations = 12;              // Weighted alternating half-space projections
@@ -347,7 +353,7 @@ class PlanarCbfFilter {
         const bool critically_closing = hull_critical && (av * v_ref + aw * w_ref > 0.05);
         if (certified_dynamic_escape && !critically_closing &&
             increases_track_lateral_separation(x, y, yaw, v_ref, w_ref, tr)) continue;
-        const double rhs = cfg.gamma * h + obs_recede;
+        const double rhs = cfg.dynamic_gamma * h + obs_recede;
         if (av * v_ref + aw * w_ref > rhs + 1e-6) {
           any_violated = true;
         }
@@ -395,7 +401,7 @@ struct FourWsLatticeConfig {
   double stage2_len_m = 1.00;        // Compact Stage-2 return-to-route S-curve length (m)
   double blend_len_m = 0.20;         // Smooth curvature transition length between k1 and k2 (m)
   double step_m = 0.08;              // Exact URDF polygon collision check spacing (m)
-  double max_curvature = 1.75;       // Max 4WS curvature (rad/m, R >= 0.57 m, well within 2.22 4WS limit)
+  double max_curvature = 1.75;       // Max 4WS curvature (rad/m, R >= 0.57 m)
   double max_delta_kappa = 2.80;     // Max |k2 - k1| for crisp close-range S-curve counter-steer
   double goal_weight = 1.35;         // Strong pull back to SCAN reference route
   double heading_weight = 0.30;      // Terminal heading alignment toward target

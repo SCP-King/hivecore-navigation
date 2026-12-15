@@ -28,9 +28,10 @@ struct PivotHysteresisPolicy {
                     bool oncoming_threat = false) const {
     if (!can_pivot) return false;
     if (goal_yaw_align || approach_pivot) return true;
-    if (at_goal || near_goal || oncoming_threat) return false;
+    if (at_goal || near_goal) return false;
 
     const double abs_err = std::abs(yaw_error);
+    if (oncoming_threat && !(currently_pivoting && abs_err > 1.35)) return false;
     // Schmitt trigger latch: once in ALIGN/ROTATING, finish turning down to align_tol!
     if (currently_pivoting && abs_err > align_tol) {
       return true;

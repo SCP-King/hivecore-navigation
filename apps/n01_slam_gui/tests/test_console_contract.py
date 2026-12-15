@@ -75,5 +75,8 @@ def test_localization_lite_tracking_and_search_policy():
     params = yaml.safe_load(config.read_text(encoding="utf-8"))["/**"]["ros__parameters"]
     assert params["auto_enter_relocalization_enable"] is False
     assert params["auto_enter_tracking_enable"] is True
+    assert params["milestone_oneshot_strong_fitness_ratio"] == 0.65
+    assert params["milestone_linear_m"] == 1.0
+    assert params["milestone_angular_deg"] == 20.0
     assert params["reloc_unseated_hunt_async_enable"] is True
     assert params["reloc_unseated_hunt_fcsm_search"] == "full"

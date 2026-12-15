@@ -44,8 +44,8 @@
     - 0.0
     - 0.0
     milestone_scan_to_map_enable: true
-    milestone_linear_m: 2.0
-    milestone_angular_deg: 30.0
+    milestone_linear_m: 1.0
+    milestone_angular_deg: 20.0
     # Vendor 20261207 tracking milestone one-shot settings.
     milestone_oneshot_max_yaw_rate_deg_s: 20.0
     milestone_oneshot_form: icp
@@ -56,7 +56,7 @@
     milestone_oneshot_crop_half_z: 5.0
     milestone_oneshot_deskew_enable: true
     milestone_oneshot_deskew_prefer_twist: false
-    milestone_oneshot_strong_fitness_ratio: 0.3
+    milestone_oneshot_strong_fitness_ratio: 0.65
     reloc_method: icp
     # Fine ScanToMap voxel size shared by Reloc and Tracking one-shot.
     res_cloud_down_sampling: 0.06

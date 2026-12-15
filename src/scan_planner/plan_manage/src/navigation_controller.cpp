@@ -44,17 +44,13 @@ constexpr double kHardMaxAngularRadps = 0.34;
 // Centralized, field-verified controller tuning constants (Single Source of Truth).
 struct ControllerTuning {
   // Arrival hysteresis & confirmation
-  double arrival_enter_radius_m = 0.10;
-  double arrival_exit_radius_m = 0.22;  // wide enough to absorb 4WS pivot-center shift during final yaw align
   double arrival_yaw_hysteresis_rad = 0.052;  // +3 deg inside VERIFYING_ARRIVAL
   double final_dock_wmax_radps = 0.18;  // gentle docking yaw rate to avoid post-rotation SLAM lag
 
   // Curve retention & replan adoption
-  double pivot_commit_hysteresis_s = 4.5;
   double pivot_flip_reject_rad = 0.35;
   double pivot_chord_lookahead_m = 0.35;
   double pivot_chord_min_dist_m = 0.18;
-  double keep_curve_remaining_m = 0.60;
   double keep_curve_clear_lookahead_m = 3.0;
   double keep_curve_extra_margin_m = 0.0;
   double candidate_max_offset_m = 0.60;
@@ -64,10 +60,6 @@ struct ControllerTuning {
   double mid_route_align_tol_rad = 0.18;      // ~10 deg alignment completion tolerance
   double start_align_progress_m = 0.20;
   double steering_scale_floor = 0.45;
-  double w_lpf_tau_s = 0.20;                  // first-order LPF time constant for smooth curvature/steering
-  double kappa_slew_rate_mps = 0.85;          // curvature rate limit (m^-1/s): ~14 deg/s max cruise steer rate
-  double steer_prealign_crawl_rad = 0.44;     // >25 deg wheel misalignment: hold crawl speed until wheels align
-  double steer_prealign_taper_rad = 0.26;     // 15..25 deg wheel misalignment: smooth speed taper
   double w_slew_rate_radps2 = 0.65;           // gentle angular acceleration limit to eliminate wheel whip
   double decel_ramp_factor = 2.8;
 
@@ -77,9 +69,6 @@ struct ControllerTuning {
   double lookahead_vel_gain_s = 0.8;
 
   // Curvature-damped forward arc safety check
-  double arc_check_min_v_mps = 0.25;
-  double arc_full_w_time_s = 0.40;
-  double arc_w_decay_tau_s = 0.40;
   double arc_step_s = 0.04;
   double arc_reduction_factor = 0.75;
   int arc_max_reductions = 7;
@@ -88,7 +77,6 @@ struct ControllerTuning {
   double reverse_yield_wait_s = 1.2;
   double reverse_retry_cooldown_s = 1.2;
   double reverse_min_travel_m = 0.05;
-  double reverse_align_blocked_s = 1.0;
   double reverse_budget_reset_forward_m = 1.5;
   double stagnation_xy_reset_m = 0.15;
   double stagnation_warn_s = 45.0;
@@ -614,6 +602,12 @@ class NavigationController : public rclcpp::Node {
   }
 
   void reset_obstruction_recovery() {
+    pivot_dir_ = 0;
+    pivot_entry_yaw_ = 0.;
+    last_pivot_exit_s_ = -100.;
+    last_pivot_exit_xy_ = {0., 0.};
+    last_pivot_dir_ = 0;
+    approach_pivot_target_yaw_.reset();
     recovery_policy_.reset();
     corridor_gate_.reset();
     reverse_attempts_ = 0;
@@ -877,6 +871,14 @@ class NavigationController : public rclcpp::Node {
     return true;
   }
 
+  double keep_curve_remaining_m() const {
+    return std::clamp((vmax_ * vmax_) / (2.0 * std::max(0.05, accel_)) + 0.25, 0.35, 1.20);
+  }
+
+  double pivot_commit_hysteresis_s() const {
+    return std::clamp((0.5 * M_PI) / std::max(0.15, wmax_), 2.5, 6.0);
+  }
+
   void receive(Packet::ConstSharedPtr m) {
     if (goal_ && m->goal_id < goal_) return;
     auto rejected = [&](const char* code) {
@@ -931,8 +933,6 @@ class NavigationController : public rclcpp::Node {
       dynamic_tracks_rx_ = -100.;
       last_oncoming_threat_s_ = 0.;
       last_speed_cap_s_ = -100.;
-      pivot_dir_ = 0;
-      approach_pivot_target_yaw_.reset();
       smooth_4ws_.invalidate();
     }
     const int64_t response_stamp = rclcpp::Time(m->header.stamp).nanoseconds();
@@ -998,10 +998,20 @@ class NavigationController : public rclcpp::Node {
     }
     adopt_scene(m);
 
-    // Pivot commitment hysteresis: reject symmetric left<->right replan flips while pivoting.
+    const bool actively_blocked =
+        (state_ == "WAITING_FOR_REPLAN" || state_ == "SAFETY_HOLD" ||
+         state_ == "REVERSING" || state_ == "REAR_LOOK_SCAN");
+    const bool cur_ahead_clear = curve_ && have_pose_ &&
+        curve_->length - progress_s_ > keep_curve_remaining_m() &&
+        clear_curve(*curve_, progress_s_, std::min(curve_->length, progress_s_ + kTune.keep_curve_clear_lookahead_m),
+                    kTune.keep_curve_extra_margin_m);
     const bool pivoting_now = (state_ == "ROTATING" || state_ == "ALIGN" || state_ == "SETTLING");
-    if (pivoting_now && curve_ && have_pose_ && pivot_dir_ != 0 &&
-        state_since_ > 0. && (steady() - state_since_ < kTune.pivot_commit_hysteresis_s)) {
+    const bool committing = pivoting_now && curve_ && have_pose_ && pivot_dir_ != 0 &&
+        (cur_ahead_clear || (state_since_ > 0. && steady() - state_since_ < pivot_commit_hysteresis_s()));
+    const bool just_pivoted = !actively_blocked && cur_ahead_clear && last_pivot_dir_ != 0 &&
+        steady() - last_pivot_exit_s_ < 4.0 &&
+        std::hypot(x_ - last_pivot_exit_xy_[0], y_ - last_pivot_exit_xy_[1]) < 0.50;
+    if (committing || just_pivoted) {
       const double cs = candidate->nearest(x_, y_);
       const auto cl = candidate->at(std::min(candidate->length, cs + kTune.pivot_chord_lookahead_m));
       const double cand_yaw =
@@ -1009,15 +1019,13 @@ class NavigationController : public rclcpp::Node {
               ? std::atan2(cl.y - y_, cl.x - x_)
               : candidate->at(cs).yaw;
       const double cand_err = wrap(cand_yaw - yaw_);
-      if (cand_err * pivot_dir_ < 0. && std::abs(cand_err) > kTune.pivot_flip_reject_rad) {
+      if ((committing && cand_err * pivot_dir_ < 0. && std::abs(cand_err) > kTune.pivot_flip_reject_rad) ||
+          (just_pivoted && cand_err * last_pivot_dir_ < 0. && std::abs(cand_err) > 0.65)) {
         packet_rx_ = steady();
         acknowledge_response();
         return;
       }
     }
-    const bool actively_blocked =
-        (state_ == "WAITING_FOR_REPLAN" || state_ == "SAFETY_HOLD" ||
-         state_ == "REVERSING" || state_ == "REAR_LOOK_SCAN");
     bool old_curve_misaligned = false;
     if (curve_ && have_pose_) {
       const double cur_s = curve_->nearest(x_, y_);
@@ -1026,16 +1034,29 @@ class NavigationController : public rclcpp::Node {
       const double yaw_err_cur = std::abs(wrap(cur_pt.yaw - yaw_));
       old_curve_misaligned = (lat_err > 0.25 || yaw_err_cur > 0.75);
     }
-    if (!actively_blocked && !adopt_next_valid_curve_ && !old_curve_misaligned &&
-        curve_ && have_pose_ &&
-        curve_->length - progress_s_ > kTune.keep_curve_remaining_m &&
-        clear_curve(*curve_, progress_s_, std::min(curve_->length, progress_s_ + kTune.keep_curve_clear_lookahead_m),
-                    kTune.keep_curve_extra_margin_m)) {
-      // Keep the held curve and its own admitted speed; never copy m->max_speed
-      // from a rejected replacement candidate onto an unrelated active curve.
-      packet_rx_ = steady();
-      acknowledge_response();
-      return;
+    if (!actively_blocked && !adopt_next_valid_curve_ && !old_curve_misaligned && cur_ahead_clear) {
+      // A local speed restriction can outlive its reviewed prefix on a long held
+      // curve. Recover only by adopting a faster, continuous replacement.
+      const auto can_recover_cruise = [&]() {
+        const double cruise_floor = std::min(vmax_, min_moving_speed_);
+        const double cur_eff = std::min(vmax_, admitted_speed_);
+        const double cand_eff = std::min(vmax_, m->max_speed);
+        const double effective_cur = (vmax_ > min_moving_speed_ + 0.01) ? std::max(cur_eff, cruise_floor) : cur_eff;
+        const double min_gain = std::min(0.04, std::max(0.005, 0.25 * (vmax_ - effective_cur)));
+        if (state_ != "MOVING" || cand_eff <= effective_cur + min_gain) return false;
+        const double s = candidate->nearest(x_, y_);
+        const auto start = candidate->at(s);
+        return candidate->length - s > keep_curve_remaining_m() &&
+               std::hypot(start.x - x_, start.y - y_) <= .10 &&
+               std::abs(wrap(start.yaw - yaw_)) <= .35 &&
+               clear_curve(*candidate, s, std::min(candidate->length, s + kTune.keep_curve_clear_lookahead_m),
+                           kTune.keep_curve_extra_margin_m);
+      };
+      if (!can_recover_cruise()) {
+        packet_rx_ = steady();
+        acknowledge_response();
+        return;
+      }
     }
     if (have_pose_) {
       double s = candidate->nearest(x_, y_);
@@ -1050,6 +1071,7 @@ class NavigationController : public rclcpp::Node {
       progress_s_ = 0.;
     }
     curve_ = candidate;
+    lattice_cache_valid_ = false;
     // Phase 4.6.2: NEVER reset forward_detour_until_s_ here on incoming replan packets!
     // Otherwise 2 Hz replans reset & re-arm the 1.5 s reverse timer every 0.5 s forever,
     // locking out reverse recovery when a person stands right in front of the robot.
@@ -1142,6 +1164,13 @@ class NavigationController : public rclcpp::Node {
       scene_snapshot_.clear_snapshot();
       return;
     }
+    const auto& g = p->chassis_geometry;
+    auto& cfg = smooth_4ws_.cfg;
+    cfg.wheel_base_x_m = g[1];
+    cfg.max_curvature = navigation::max_ackermann_curvature(g[2], g[3]);
+    // Small-angle 4WS steering rate is approximately (wheelbase / 2) * dkappa/dt.
+    cfg.max_dkappa_dt = std::clamp(0.30 * (2.0 * p->max_steering_rate / std::max(0.2, g[1])), 0.80, 2.00);
+
     std::vector<std::array<double, 2>> hull;
     hull.reserve(p->footprint.size());
     for (const auto& pt : p->footprint) {
@@ -1310,9 +1339,9 @@ class NavigationController : public rclcpp::Node {
     double rate = 0.;
     for (double r : qd_) rate = std::max(rate, std::abs(r));
     last_steer_err_rad_ = max_change;
-    steering_scale_ = std::min(
-        std::clamp(1. - max_change / 3.141592653589793, kTune.steering_scale_floor, 1.),
-        rate > packet_->max_steering_rate ? std::max(kTune.steering_scale_floor, packet_->max_steering_rate / rate) : 1.);
+    steering_scale_ = rate > packet_->max_steering_rate
+                          ? std::max(kTune.steering_scale_floor, packet_->max_steering_rate / rate)
+                          : 1.0;
     return true;
   }
 
@@ -1349,6 +1378,13 @@ class NavigationController : public rclcpp::Node {
     }
     if (prev == "MOVING" && next != "MOVING") {
       low_speed_since_ = 0.;
+    }
+    if (next == "ROTATING") pivot_entry_yaw_ = yaw_;
+    if (prev == "ROTATING" && (next == "SETTLING" || next == "MOVING") &&
+        pivot_dir_ != 0 && std::abs(wrap(yaw_ - pivot_entry_yaw_)) >= 0.45) {
+      last_pivot_exit_s_ = steady();
+      last_pivot_exit_xy_ = {x_, y_};
+      last_pivot_dir_ = pivot_dir_;
     }
     if ((prev == "ALIGN" || prev == "ROTATING") &&
         (next != "ALIGN" && next != "ROTATING")) {
@@ -1392,15 +1428,8 @@ class NavigationController : public rclcpp::Node {
   }
 
   double effective_arrival_exit_radius() const {
-    // Allow up to 9 cm pivot-center shift while actively executing final yaw alignment
-    // so ROTATING completes cleanly in one pass; keep >= 6 cm in VERIFYING_ARRIVAL/SETTLING
-    // to absorb static 1.5-2.5 cm SLAM drift without kicking back to FINAL_APPROACH.
-    if (arrival_zone_ && (state_ == "ROTATING" || state_ == "ALIGN")) {
-      return std::max(arrival_exit_radius_, 0.09);
-    }
-    if (arrival_zone_ && (state_ == "VERIFYING_ARRIVAL" || state_ == "SETTLING")) {
-      return std::max(arrival_exit_radius_, 0.06);
-    }
+    // Keep the pivot allowance through stationary confirmation after strict entry.
+    if (arrival_zone_ && final_yaw_) return std::max(arrival_exit_radius_, 0.08);
     return arrival_exit_radius_;
   }
 
@@ -1418,7 +1447,7 @@ class NavigationController : public rclcpp::Node {
       }
     } catch (...) {
     }
-    if (std::hypot(x_ - packet_->goal.x, y_ - packet_->goal.y) > arrival_exit_radius_) return false;
+    if (std::hypot(x_ - packet_->goal.x, y_ - packet_->goal.y) >= effective_arrival_exit_radius()) return false;
     const double yaw_confirm_tol = final_yaw_tolerance_ + kTune.arrival_yaw_hysteresis_rad;
     if (final_yaw_ && std::abs(wrap(yaw_ - packet_->goal_yaw)) > yaw_confirm_tol) return false;
     return true;
@@ -1782,8 +1811,12 @@ class NavigationController : public rclcpp::Node {
       return;
     }
     if (sweep(target_yaw)) {
-      const double eff_wmax =
-          (fine_dock_pivot || arrival_zone_) ? std::min(wmax_, kTune.final_dock_wmax_radps) : wmax_;
+      double eff_wmax = wmax_;
+      if (fine_dock_pivot || arrival_zone_) {
+        const double error = std::abs(wrap(target_yaw - yaw_));
+        // The existing pivot slew limiter ramps between the two caps.
+        eff_wmax = std::min(wmax_, error > 0.45 ? 0.22 : kTune.final_dock_wmax_radps);
+      }
       double requested = 0.;
       if (explicit_w.has_value()) {
         requested = navigation::limit(*explicit_w, eff_wmax);
@@ -1837,6 +1870,10 @@ class NavigationController : public rclcpp::Node {
     }
   }
 
+  double active_admitted_speed() const {
+    return admitted_speed_ > 0. ? admitted_speed_ : (packet_ ? packet_->max_speed : 0.);
+  }
+
   void handle_final_approach(double distance, double dt, double now_s,
                              double& v, double& w, std::string& reason) {
     if (!final_approach_active_) {
@@ -1876,8 +1913,8 @@ class NavigationController : public rclcpp::Node {
       reason = "lateral_offset_within_dock_tolerance";
       return;
     }
-    double cap = std::min({vmax_, packet_->max_speed, final_approach_speed_});
-    if (admitted_speed_ > 0.) cap = std::min(cap, std::max(admitted_speed_, min_moving_speed_));
+    const double active_speed = (admitted_speed_ > 0.) ? std::max(admitted_speed_, min_moving_speed_) : packet_->max_speed;
+    double cap = std::min({vmax_, active_speed, final_approach_speed_});
     double steer_err = heading_err;
     double v_target = 0.;
     // Phase 4.6.2 Smooth Final-20cm Glide:
@@ -1908,10 +1945,10 @@ class NavigationController : public rclcpp::Node {
     if (std::abs(steer_err) > kFaDeadbandRad) {
       eff_steer = (steer_err > 0.0 ? 1.0 : -1.0) * (std::abs(steer_err) - kFaDeadbandRad);
     }
-    const double fa_kappa = std::clamp(1.8 * std::sin(eff_steer) / std::max(0.20, distance), -2.22, 2.22);
+    const double fa_kappa = std::clamp(1.8 * std::sin(eff_steer) / std::max(0.20, distance),
+                                       -smooth_4ws_.cfg.max_curvature, smooth_4ws_.cfg.max_curvature);
     w = v * fa_kappa;
     const std::array<double, 4> meas_q = {q_[0], q_[1], q_[2], q_[3]};
-    smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
     smooth_4ws_.filter_translating(v, w, dt, meas_q, fa_floor, wmax_);
     double limited_w = 0.;
     bool safe = std::abs(v) >= packet_->chassis_geometry[6] && model_limited(v, w, limited_w);
@@ -1991,7 +2028,7 @@ class NavigationController : public rclcpp::Node {
     // (0.10 m/s) while FourWsSmoothFilter + ForwardSafetyEvaluator enforce real
     // steering-rate and collision safety dynamically.
     const double cruise_floor = std::min(vmax_, min_moving_speed_);
-    double cap = std::min(vmax_, std::max(std::min(packet_->max_speed, admitted_speed_), cruise_floor));
+    double cap = std::min(vmax_, std::max(active_admitted_speed(), cruise_floor));
     if (speed_safety_scale_enabled_) cap = std::max(cruise_floor, cap * steering_scale_);
     try {
       auto bridge = health_.at("bridge");
@@ -2028,7 +2065,7 @@ class NavigationController : public rclcpp::Node {
         physical_reason_ = reason;
         request_replan();
       }
-      if (remaining < kTune.keep_curve_remaining_m) request_replan();
+      if (remaining < keep_curve_remaining_m()) request_replan();
       return;
     }
 
@@ -2184,7 +2221,6 @@ class NavigationController : public rclcpp::Node {
     const double v_pre_smooth = v;
     const double w_pre_smooth = w;
     const std::array<double, 4> meas_q = {q_[0], q_[1], q_[2], q_[3]};
-    smooth_4ws_.cfg.wheel_base_x_m = packet_->chassis_geometry[1];
     const bool from_standstill_escape =
         (std::abs(v_) < 0.02 && measured_v_ < 0.03) &&
         (arc_rollout_active_ || cbf_active_) && v > 1e-3;
@@ -2342,7 +2378,7 @@ class NavigationController : public rclcpp::Node {
     } else {
       low_speed_since_ = 0.;
     }
-    if (remaining < kTune.keep_curve_remaining_m) request_replan();
+    if (remaining < keep_curve_remaining_m()) request_replan();
   }
 
   void publish_status_and_path(double began, double cost, double v, double w, double v_before_scale,
@@ -2467,6 +2503,7 @@ class NavigationController : public rclcpp::Node {
         {"environment_margin_m", packet_ ? packet_->environment_margin : 0.},
         {"forward_check_extra_margin_m", safety_evaluator_.cfg.clearance_extra_m},
         {"admitted_speed_mps", admitted_speed_},
+        {"packet_speed_mps", packet_ ? packet_->max_speed : 0.},
         {"navigation_degraded", admitted_speed_ > 0. && admitted_speed_ < vmax_},
     };
     if (forward_clearance_rejection_) {
@@ -2847,8 +2884,11 @@ class NavigationController : public rclcpp::Node {
           } else if (state_ == "SETTLING" && !suppress_pivot_oncoming) {
             handle_settling(can_pivot, at_goal, desired, align_tol, state_elapsed, began, v, w, reason);
           } else {
-            const double projected_fwd =
-                std::min({vmax_, packet_->max_speed, admitted_speed_}) * std::max(0., std::cos(yaw_error));
+            const double cruise_floor = std::min(vmax_, min_moving_speed_);
+            const double eff_fwd_cap = (vmax_ > min_moving_speed_ + 0.01)
+                ? std::min(vmax_, std::max(active_admitted_speed(), cruise_floor))
+                : std::min(vmax_, active_admitted_speed());
+            const double projected_fwd = eff_fwd_cap * std::max(0., std::cos(yaw_error));
             const bool should_pivot_now = pivot_policy_.should_pivot(
                 state_ == "ALIGN" || state_ == "ROTATING",
                 can_pivot, at_goal, near_goal, goal_yaw_align, approach_pivot,
@@ -3045,6 +3085,9 @@ class NavigationController : public rclcpp::Node {
   double low_speed_since_ = 0.;
   double min_moving_speed_ = .05;
   int pivot_dir_ = 0;
+  double pivot_entry_yaw_ = 0., last_pivot_exit_s_ = -100.;
+  std::array<double, 2> last_pivot_exit_xy_ = {0., 0.};
+  int last_pivot_dir_ = 0;
   std::array<double, 2> low_speed_anchor_xy_{};
   double low_speed_anchor_yaw_ = 0., measured_forward_v_ = 0.;
   double final_approach_radius_ = .50, final_approach_stop_ = .05, final_approach_speed_ = .08;

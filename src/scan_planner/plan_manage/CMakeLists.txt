@@ -61,6 +61,13 @@ install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME} OPTIONAL)
 
 if(BUILD_TESTING)
+  add_executable(test_planner_geometry test/test_planner_geometry.cpp)
+  target_include_directories(test_planner_geometry PRIVATE include)
+  target_compile_options(test_planner_geometry PRIVATE -UNDEBUG)
+  ament_target_dependencies(test_planner_geometry ${scan_planner_dependencies})
+  target_link_libraries(test_planner_geometry Eigen3::Eigen)
+  add_test(NAME planner_geometry COMMAND test_planner_geometry)
+
   add_executable(test_recovery_ladder test/test_recovery_ladder.cpp)
   target_include_directories(test_recovery_ladder PRIVATE include)
   target_compile_options(test_recovery_ladder PRIVATE -UNDEBUG)

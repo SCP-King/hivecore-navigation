@@ -122,8 +122,14 @@ bool AStar::ConvertToIndexAndAdjustStartEndPoints(Vector3d start_pt, Vector3d en
     return true;
 }
 
-ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_pt)
+ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_pt, double extra_margin)
 {
+    extra_margin_ = extra_margin;
+    auto budget = budget_guard_;
+    if (extra_margin > 0.) {
+        budget.max_time_ms = std::min(10., budget.max_time_ms);
+        budget.check_stride = 4;
+    }
     const auto time_1 = std::chrono::steady_clock::now();
     ++rounds_;
 
@@ -189,13 +195,13 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
         }
         current->state = GridNode::CLOSEDSET;
 
-        if (budget_guard_.exhausted(num_iter, time_1))
+        if (budget.exhausted(num_iter, time_1))
         {
             static rclcpp::Clock budget_warn_clock(RCL_STEADY_TIME);
             RCLCPP_WARN_THROTTLE(
                 rclcpp::get_logger("path_searching"), budget_warn_clock, 1000,
                 "A-star search reached %.0fms/%d-node budget (iter=%d)",
-                budget_guard_.max_time_ms, budget_guard_.max_expansions, num_iter);
+                budget.max_time_ms, budget.max_expansions, num_iter);
             return ASTAR_RET::SEARCH_ERR;
         }
 
@@ -229,6 +235,8 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
 
                 if (checkOccupancy(neighbor_world, neighbor_yaw))
                 {
+                    // A different approach yaw may still fit the soft envelope.
+                    if (extra_margin_ > 0.) continue;
                     neighborPtr->rounds = rounds_;
                     neighborPtr->state = GridNode::CLOSEDSET;
                     continue;
@@ -242,7 +250,8 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
                 int near_hits = 0;
                 int mid_hits = 0;
                 static constexpr double kProbeDirs[4][2] = {{1.0, 0.0}, {-1.0, 0.0}, {0.0, 1.0}, {0.0, -1.0}};
-                for (const auto& pd : kProbeDirs)
+                // Soft search already enforces clearance at each expansion.
+                if (extra_margin_ <= 0.) for (const auto& pd : kProbeDirs)
                 {
                     if (checkOccupancy(Eigen::Vector3d(
                             neighbor_world.x() + pd[0] * 0.30,

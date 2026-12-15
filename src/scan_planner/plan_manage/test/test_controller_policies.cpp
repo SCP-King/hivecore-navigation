@@ -239,6 +239,9 @@ void test_replan_backoff_policy() {
 }
 
 void test_four_ws_smooth_filter_all_routes() {
+  const double k = navigation::max_ackermann_curvature(0.27, 0.085);
+  assert(k > 2.21 && k <= 2.22);
+  assert(std::abs(navigation::max_ackermann_curvature(0.54, 0.17) - k / 2) < 1e-12);
   navigation::FourWsSmoothFilter flt;
   std::array<double, 4> q_straight{0.0, 0.0, 0.0, 0.0};
   std::array<double, 4> q_left{0.30, 0.25, -0.30, -0.25};
@@ -302,13 +305,20 @@ void test_planar_cbf_filter_deflects_smoothly_and_never_accelerates() {
   assert(std::abs(res.v - 0.35) < 1e-9);
   assert(std::abs(res.w - 0.05) < 1e-9);
 
-  // 2) Obstacle close outside the front-left corner (x=0.44, y=0.32):
+  // 2) Obstacle close outside the front-left corner (x=0.43, y=0.30):
   //    CBF should smoothly slow down (0 <= v <= v_ref) and steer RIGHT (w < 0) away from it!
-  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{0.44, 0.32}});
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{0.43, 0.30}});
   res = cbf.filter(scene, 0., 0., 0., 0.35, 0.0, 0.34);
   assert(res.active);
   assert(res.v >= 0.0 && res.v <= 0.35);
   assert(res.w < -0.02);
+
+  // Head-on closing speed is bounded by 2.4 times clearance above the margin.
+  for (double clearance : {.03, .15}) {
+    scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.40 + clearance, 0.}});
+    res = cbf.filter(scene, 0., 0., 0., .35, 0., .34);
+    assert(std::abs(res.v - 2.4 * (clearance - .03)) < 1e-6);
+  }
 
   // 3) Obstacle strictly behind the robot (x=-0.50, y=0.0):
   //    Moving forward pulls away from it, so CBF must NOT falsely brake!
@@ -420,6 +430,11 @@ void test_oncoming_dynamic_threat_suppresses_midroute_pivot() {
     assert(!pivot.should_pivot(already_pivoting, true, false, false, false, false,
                                true, 1., 1.3, .1, .1, .05, threat));
   }
+  // An oncoming threat interrupts a moderate pivot but preserves a large turn.
+  assert(pivot.should_pivot(true, true, false, false, false, false,
+                            true, 1., 2.0, .1, .1, .05, threat));
+  assert(!pivot.should_pivot(true, true, false, false, false, false,
+                             true, 1., 0.7, .1, .1, .05, threat));
   assert(pivot.should_pivot(true, true, true, false, true, false,
                             true, 1., 1.3, .1, .1, .05, threat));
   assert(pivot.should_pivot(false, true, false, true, false, true,
@@ -479,12 +494,13 @@ void test_cbf_does_not_choke_certified_lateral_escape() {
   scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.40, -.24}});
   assert(run_filter(-.50, -.15, true).active);
 
+  tracks.front().x = 1.25;  // Both returns lie within the track association radius.
   tracks.front().radius = .32;
   scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.625, 0.}});
   fast_scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.625, 0.}});
   assert(!run_filter(0., -.20, true, &fast_scene).active);
   assert(run_filter(0., -.20, false, &fast_scene).active);
-  fast_scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.61, 0.}});
+  fast_scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{.55, 0.}});
   assert(run_filter(0., -.20, true, &fast_scene).active);
 }
 

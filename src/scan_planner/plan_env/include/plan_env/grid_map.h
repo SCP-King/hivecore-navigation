@@ -190,6 +190,8 @@ public:
   inline void setOccupied(Eigen::Vector3d pos);
   inline int getOccupancy(Eigen::Vector3d pos);
   inline int getOccupancy(Eigen::Vector3i id);
+  inline int getInflateOccupancyWithExtraMargin(Eigen::Vector3d pos, double yaw, double extra,
+                                               bool allow_unknown=false, bool honor_fixed_heading=true);
   inline int getInflateOccupancy(Eigen::Vector3d pos, double yaw, bool allow_unknown=false, bool honor_fixed_heading=true);
   // Read-only 2D fusion: local explicit observation wins inside the local
   // window; local unknown falls back to the immutable global layer.
@@ -422,6 +424,7 @@ public:
     return p;
   }
   std::vector<Eigen::Vector2d> getFootprintPolygon() const {return urdf_footprint_enabled_ ? footprintPolygon(md_.body_yaw_) : std::vector<Eigen::Vector2d>();}
+  const auto &bodyFootprint() const { return footprint_polygon_; }
   double getBodyYaw() const { return md_.body_yaw_; }
   double getBodyDown() const { return mp_.obstacles_inflation_z_up; }
   double getBodyUp() const { return mp_.obstacles_inflation_z_down; }
@@ -450,6 +453,7 @@ public:
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
 private:
+  friend struct PlannerGeometryFixture;
   MappingParameters mp_;
   MappingData md_;
 
@@ -519,7 +523,11 @@ private:
   std::vector<Eigen::Vector2i> footprint_cached_offsets_;
   std::array<std::vector<Eigen::Vector2i>, kFootprintHeadingBuckets> footprint_lut_;
   std::array<bool, kFootprintHeadingBuckets> footprint_lut_ready_{};
+  decltype(footprint_lut_) extra_lut_;
+  decltype(footprint_lut_ready_) extra_ready_{};
+  double cached_extra_{0.};
   void clearFootprintCache() {
+    extra_ready_.fill(false);
     footprint_cached_offsets_.clear();
     footprint_lut_ready_.fill(false);
   }
@@ -830,6 +838,12 @@ inline int GridMap::getOccupancy(Eigen::Vector3d pos) {
 }
 
 inline int GridMap::getInflateOccupancy(Eigen::Vector3d pos, double yaw, bool allow_unknown, bool honor_fixed_heading) {
+  return getInflateOccupancyWithExtraMargin(pos, yaw, 0., allow_unknown, honor_fixed_heading);
+}
+
+inline int GridMap::getInflateOccupancyWithExtraMargin(Eigen::Vector3d pos, double yaw, double extra,
+                                                       bool allow_unknown, bool honor_fixed_heading) {
+  extra = std::max(0., extra);
   // Hard occupancy and observation certainty are separate decisions. Real
   // obstacles always block; an unobserved cell only blocks when the caller
   // asks for strict observation (execution/admission) or when the configured
@@ -881,13 +895,19 @@ inline int GridMap::getInflateOccupancy(Eigen::Vector3d pos, double yaw, bool al
                          kFootprintHeadingBuckets) +
                         kFootprintHeadingBuckets) %
                        kFootprintHeadingBuckets;
-    if (!footprint_lut_ready_[bucket]) {
-      const double quantized_yaw = bucket * (2.0 * M_PI / kFootprintHeadingBuckets);
-      footprint_lut_[bucket] = plan_env_detail::polygonOffsets(
-          footprintPolygon(quantized_yaw), mp_.environment_margin_, mp_.resolution_);
-      footprint_lut_ready_[bucket] = true;
+    if (extra > 0 && cached_extra_ != extra) {
+      cached_extra_ = extra;
+      extra_ready_.fill(false);
     }
-    for(const auto &offset:footprint_lut_[bucket]) {
+    auto &ready = extra > 0 ? extra_ready_ : footprint_lut_ready_;
+    auto &offsets = extra > 0 ? extra_lut_[bucket] : footprint_lut_[bucket];
+    if (!ready[bucket]) {
+      const double quantized_yaw = bucket * (2.0 * M_PI / kFootprintHeadingBuckets);
+      offsets = plan_env_detail::polygonOffsets(
+          footprintPolygon(quantized_yaw), mp_.environment_margin_ + extra, mp_.resolution_);
+      ready[bucket] = true;
+    }
+    for(const auto &offset:offsets) {
       const Eigen::Vector3d point=pos+Eigen::Vector3d(offset.x()*mp_.resolution_,offset.y()*mp_.resolution_,0.);
       const int occupied=sample(point);
       if(occupied!=0)return occupied;

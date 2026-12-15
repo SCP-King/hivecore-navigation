@@ -14,6 +14,8 @@
 namespace scan_planner
 {
 
+  using GlobalSegmentCheck = std::function<bool(const Eigen::Vector3d&, const Eigen::Vector3d&)>;
+
   // Fast Planner Manager
   // Key algorithms of mapping and planning are called
 
@@ -86,7 +88,7 @@ namespace scan_planner
     rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr search_grid_pub_;
     double last_preview_s_{-1.};
     std::vector<Eigen::Vector3d> searchGlobal(const Eigen::Vector3d&, const Eigen::Vector3d&,
-        std::function<bool(const Eigen::Vector3d&)>*, bool preview);
+        GlobalSegmentCheck*, bool preview);
     /* main planning algorithms & modules */
     PlanningVisualization::Ptr visualization_;
 

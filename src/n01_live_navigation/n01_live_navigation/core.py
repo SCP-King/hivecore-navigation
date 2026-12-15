@@ -554,13 +554,33 @@ def four_wheel_steer_screen(path_xyz, max_speed=0.25, max_accel=0.25,
         idx = np.arange(pts.shape[0])
         lo = np.maximum(0, idx - half_w)
         hi = np.minimum(pts.shape[0] - 1, idx + half_w)
-        curvature = (yaw[hi] - yaw[lo]) / np.maximum(arc[hi] - arc[lo], 1e-6)
+        # Estimate both tangents from chords. A single 2 cm endpoint heading
+        # otherwise drops out of the window in one tick, inventing a steer-rate spike.
+        span = max(1, half_w // 2)
+        left, right = np.maximum(0, idx - span), np.minimum(len(idx) - 1, idx + span)
+        chord = pts[right, :2] - pts[left, :2]
+        heading = np.unwrap(np.arctan2(chord[:, 1], chord[:, 0]))
+        center = (arc[left] + arc[right]) * .5
+        curvature = (heading[hi] - heading[lo]) / np.maximum(center[hi] - center[lo], 1e-6)
     else:
         curvature = np.gradient(yaw, arc, edge_order=1)
 
+    geometry = controller_geometry() if geometry_override is None else geometry_override
+    screen_curvature = curvature
+    speed_cap = np.full(len(pts), float(max_speed))
+    if allow_retime and body_yaw is None:
+        yaw_lim = min(0.45, geometry.max_angular_speed)
+        # Match the controller and FourWsSmoothFilter Ackermann limit.
+        max_k = 1.0 / (2.05 * (0.5 * geometry.wheel_base_y + geometry.delta_y))
+        screen_curvature = np.clip(curvature, -max_k, max_k)
+        kappa_abs = np.abs(screen_curvature)
+        speed_cap = np.minimum(speed_cap, np.minimum(
+            yaw_lim / np.maximum(kappa_abs, 1e-6),
+            np.sqrt(0.18 / np.maximum(0.10, kappa_abs))))
+
     speed = np.zeros(pts.shape[0], dtype=np.float64)
     for i in range(1, len(speed)):
-        speed[i] = min(float(max_speed), math.sqrt(
+        speed[i] = min(speed_cap[i], math.sqrt(
             speed[i-1] * speed[i-1] + 2.0 * float(max_accel) * ds[i-1]))
     speed[-1] = 0.0
     for i in range(len(speed)-2, -1, -1):
@@ -568,8 +588,7 @@ def four_wheel_steer_screen(path_xyz, max_speed=0.25, max_accel=0.25,
             speed[i+1] * speed[i+1] + 2.0 * float(max_accel) * ds[i]))
 
     accel = np.abs(np.diff(speed * speed) / np.maximum(2.0 * ds, 1e-9))
-    yaw_rate = speed * curvature
-    geometry = controller_geometry() if geometry_override is None else geometry_override
+    yaw_rate = speed * screen_curvature
     if not np.allclose((wheel_radius,wheel_base_x,track_y,delta_y),
                        (geometry.wheel_radius,geometry.wheel_base_x,geometry.wheel_base_y,geometry.delta_y),
                        rtol=0.,atol=1e-9):
@@ -617,6 +636,7 @@ def four_wheel_steer_screen(path_xyz, max_speed=0.25, max_accel=0.25,
                 result=four_wheel_steer_screen(path_xyz,slower,max_accel,wheel_base_x,track_y,
                     wheel_radius,steering_limit,delta_y,initial_steering,body_yaw,geometry_override,
                     allow_retime=True,_retime_depth=_retime_depth+1,runtime_limits=runtime_limits)
+                result['retiming_failures']=failures
                 result['retiming_applied']=True
                 result['requested_speed_mps']=float(max_speed)
                 return result

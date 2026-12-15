@@ -42,6 +42,7 @@ def test_controller_route_and_authority(tmp_path):
     stream=log.open('w')
     process=subprocess.Popen(['ros2','run','scan_planner','n01_navigation_controller','--ros-args',
        '-p','task_id:=synthetic_route','-p','enabled:=false','-p','max_speed_mps:=0.8',
+       '-p','min_moving_speed_mps:=0.10',
        '-p','max_yaw_rate_radps:=0.4','-p','max_accel_mps2:=0.3','-p','require_final_yaw:=true',
        '-p','final_yaw_tolerance_rad:=0.035','-p','follow_goal_updates:=true'],stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
     last=time.monotonic();last_packet=0.;feedback_delay=0.;scene_delay=0.
@@ -156,15 +157,56 @@ def test_controller_route_and_authority(tmp_path):
         clock=current['execution_time_s'];step(.3)
         assert current['execution_time_s']>clock,'duplicate certificates must not reset clock'
         assert current['trajectory_id']==1
+        until(lambda:current.get('state')=='ROTATING' and abs(command[1])>.20,timeout=20)
+        # Simulate the measured 4WS pivot offset after strict position entry.
+        pose[0],pose[1]=.925,0.
+        assert statuses and all(s["steering_scale"] == 1.0 for s in statuses)  # zero measured joint rates
+        pivot_start=len(statuses)
         until(lambda:current.get('state')=='ARRIVED',timeout=25)
+        assert all(v['state']!='FINAL_APPROACH' for v in statuses[pivot_start:])
+        assert any(v['state']=='ROTATING' and .12 < abs(v['cmd_angular_z']) <= .18
+                   for v in statuses[pivot_start:])
         assert math.hypot(pose[0]-1,pose[1])<=.1 and abs(math.atan2(math.sin(pose[2]-math.pi/2),math.cos(pose[2]-math.pi/2)))<.04
         results.append({'case':'A to B 1m, align 90deg, source time exceeded without expiry','passed':True,'pose':list(pose)})
         travelled=current['travelled_m'];assert .85<travelled<1.2,'must integrate twist, not doubled raw pose'
         step(1.)
+        # Finish a right pivot, then simulate lateral drift beyond normal curve retention.
+        goal(pose[0]+2.,pose[1],0.)
+        until(lambda:current.get('state')=='ROTATING' and command[1]<-.2)
+        until(lambda:current.get('state')=='MOVING' and abs(pose[2])<.25)
+        pose[1]-=.27
+        packet.revision=packet.spline.traj_id=2
+        packet.spline.pos_pts=[Point(x=pose[0]-.5*f,y=pose[1]+f,z=.775) for f in (0.,1/3,2/3,1.)]
+        start=len(statuses)
+        step(.5)
+        assert current['trajectory_id']==1 and command[0]>0., current
+        assert all(s['state']!='ROTATING' for s in statuses[start:])
         goal(0,0,0)
         until(lambda:current.get('state')=='ARRIVED',timeout=35)
         assert math.hypot(pose[0],pose[1])<=.1
         results.append({'case':'return original A, turn before forward movement, final yaw','passed':True,'pose':list(pose)})
+        # Recover in steps while the original clear curve still has ample length.
+        speed_limit.publish(Float64(data=.4))
+        goal(3,0,0)
+        packet.max_speed=.02
+        until(lambda:current.get('state')=='MOVING' and current['admitted_speed_mps']==.02 and command[0]>=.09)
+        packet.revision=packet.spline.traj_id=2
+        packet.max_speed=.26
+        until(lambda:current.get('trajectory_id')==2 and command[0]>=.24,timeout=3)
+        assert current['admitted_speed_mps']==.26
+        packet.revision=packet.spline.traj_id=3
+        packet.max_speed=.4
+        until(lambda:current.get('trajectory_id')==3 and command[0]>=.36,timeout=6)
+        assert current['admitted_speed_mps']==.4
+        # A rejected replacement refreshes the scene without throttling cruise.
+        packet.revision=packet.spline.traj_id=4
+        packet.max_speed=.02
+        until(lambda:current.get('packet_speed_mps')==.02,timeout=2)
+        start=len(outputs)
+        step(.6)
+        assert current['trajectory_id']==3 and current['admitted_speed_mps']==.4
+        assert min(v for _,v,_ in outputs[start:])>=.35
+        speed_limit.publish(Float64(data=.2))
         # Leave enough cruise distance for the 3 s freshness budget and recovery.
         goal(3,0,0);until(lambda:current.get('state')=='MOVING')
         publish_scene=False;step(3.25)
@@ -204,7 +246,7 @@ def test_controller_route_and_authority(tmp_path):
         results.append({'case':'observed coverage resumes same held trajectory and final goal','passed':True})
         packet.require_observed_space=False
         packet.revision=old_revision;packet.spline.traj_id=old_revision;packet.valid=True
-        goal(2.,pose[1],0.);until(lambda:current.get('state')=='MOVING')
+        goal(pose[0]+2.,pose[1],0.);until(lambda:current.get('state')=='MOVING')
         packet.obstacles=obstacles([Point(x=pose[0]+.57,y=pose[1],z=.4)])
         before=list(pose);step(.6)
         assert abs(command[0])<1e-8 and math.hypot(pose[0]-before[0],pose[1]-before[1])<.03

@@ -61,6 +61,18 @@ namespace scan_planner
   std::vector<std::vector<Eigen::Vector3d>> BsplineOptimizer::initControlPoints(Eigen::MatrixXd &init_points, bool flag_first_init /*= true*/)
   {
 
+    if (!flag_first_init) return initializeAttempt(init_points, false);
+    soft_failed_ = false;
+    rebound_margin_ = grid_map_->bodyFootprint().empty() ? 0. : 0.10;
+    auto paths = initializeAttempt(init_points, true);
+    if (!soft_failed_) return paths;
+    rebound_margin_ = 0.;
+    return initializeAttempt(init_points, true);
+  }
+
+  std::vector<std::vector<Eigen::Vector3d>> BsplineOptimizer::initializeAttempt(
+      Eigen::MatrixXd &init_points, bool flag_first_init)
+  {
     if (flag_first_init)
     {
       cps_.clearance = dist0_;
@@ -85,7 +97,7 @@ namespace scan_planner
       {
         Eigen::Vector3d sample_pt = a * init_points.col(i - 1) + (1 - a) * init_points.col(i);
         double sample_yaw = estimateSegmentYaw(init_points.col(i - 1), init_points.col(i));
-        occ = grid_map_->getInflateOccupancy(sample_pt, sample_yaw);
+        occ = grid_map_->getInflateOccupancyWithExtraMargin(sample_pt, sample_yaw, rebound_margin_);
         // cout << setprecision(5);
         // cout << (a * init_points.col(i-1) + (1-a) * init_points.col(i)).transpose() << " occ1=" << occ << endl;
 
@@ -131,25 +143,56 @@ namespace scan_planner
       }
     }
 
+    // A wall can run past the scan horizon, leaving no exit for A*.
+    // Probe both normals for a nearby exit from the soft band only.
+    if (rebound_margin_ > 0. && flag_got_start)
+    {
+      for (int i = std::max(order_, in_id); i <= i_end; ++i)
+      {
+        const Eigen::Vector3d point = init_points.col(i);
+        const double yaw = estimateControlPointYaw(init_points, i);
+        if (!grid_map_->getInflateOccupancyWithExtraMargin(point, yaw, rebound_margin_)) continue;
+        if (grid_map_->getInflateOccupancy(point, yaw)) { soft_failed_ = true; return {}; }
+        const Eigen::Vector3d normal(-std::sin(yaw), std::cos(yaw), 0.);
+        bool found = false;
+        const double res = grid_map_->getResolution();
+        for (double d = res; !found && d <= rebound_margin_ + res; d += res)
+          for (double sign : {-1., 1.})
+          {
+            const Eigen::Vector3d exit = point + sign*d*normal;
+            if (!grid_map_->getInflateOccupancyWithExtraMargin(exit, yaw, rebound_margin_))
+            {
+              cps_.base_point[i].push_back(exit);
+              cps_.direction[i].push_back(sign*normal);
+              found = true;
+              break;
+            }
+          }
+        if (!found) { soft_failed_ = true; return {}; }
+      }
+    }
+
     /*** a star search ***/
     vector<vector<Eigen::Vector3d>> a_star_paths;
     for (size_t i = 0; i < segment_ids.size(); ++i)
     {
       //cout << "in=" << in.transpose() << " out=" << out.transpose() << endl;
       Eigen::Vector3d in(init_points.col(segment_ids[i].first)), out(init_points.col(segment_ids[i].second));
-      ASTAR_RET ret = a_star_->AstarSearch(grid_map_->getResolution(), in, out);
+      ASTAR_RET ret = a_star_->AstarSearch(grid_map_->getResolution(), in, out, rebound_margin_);
       if (ret == ASTAR_RET::SUCCESS)
       {
         vector<Eigen::Vector3d> path = a_star_->getPath();
         if (path.size() < 2)
         {
           RCLCPP_WARN(rclcpp::get_logger("bspline_opt"), "A-star path has fewer than 2 points");
+          soft_failed_ = rebound_margin_ > 0.;
           return a_star_paths;
         }
         a_star_paths.push_back(path);
       }
       else
       {
+        if (rebound_margin_ > 0.) { soft_failed_ = true; return {}; }
         RCLCPP_ERROR(rclcpp::get_logger("bspline_opt"), "A-star failed; aborting optimization");
         return a_star_paths;
       }
@@ -291,7 +334,7 @@ namespace scan_planner
             {
               Eigen::Vector3d sample_pt = (a / length) * intersection_point + (1 - a / length) * cps_.points.col(j);
               double sample_yaw = estimateControlPointYaw(cps_.points, j);
-              occ = grid_map_->getInflateOccupancy(sample_pt, sample_yaw);
+              occ = grid_map_->getInflateOccupancyWithExtraMargin(sample_pt, sample_yaw, rebound_margin_);
 
               if (occ || a < grid_map_->getResolution())
               {
@@ -746,7 +789,10 @@ namespace scan_planner
     for (int i = order_ - 1; i <= i_end; ++i)
     {
 
-      bool occ = grid_map_->getInflateOccupancy(cps_.points.col(i), estimateControlPointYaw(cps_.points, i));
+      // Existing soft constraints already supply a gradient. Re-segmenting
+      // them during the solve can spuriously trap the fixed endpoints.
+      if (rebound_margin_ > 0. && (i < order_ || !cps_.direction[i].empty())) continue;
+      bool occ = grid_map_->getInflateOccupancyWithExtraMargin(cps_.points.col(i), estimateControlPointYaw(cps_.points, i), rebound_margin_);
 
       /*** check if the new collision will be valid ***/
       if (occ)
@@ -769,7 +815,7 @@ namespace scan_planner
         int j;
         for (j = i - 1; j >= 0; --j)
         {
-          occ = grid_map_->getInflateOccupancy(cps_.points.col(j), estimateControlPointYaw(cps_.points, j));
+          occ = grid_map_->getInflateOccupancyWithExtraMargin(cps_.points.col(j), estimateControlPointYaw(cps_.points, j), rebound_margin_);
           if (!occ)
           {
             in_id = j;
@@ -778,6 +824,7 @@ namespace scan_planner
         }
         if (j < 0) // fail to get the obs free point
         {
+          if (rebound_margin_ > 0.) { force_stop_type_ = STOP_FOR_ERROR; return false; }
           const auto blocker = grid_map_->envelopeBlocker(
               cps_.points.col(0), estimateControlPointYaw(cps_.points, 0));
           RCLCPP_ERROR(rclcpp::get_logger("bspline_opt"),
@@ -790,7 +837,7 @@ namespace scan_planner
 
         for (j = i + 1; j < cps_.size; ++j)
         {
-          occ = grid_map_->getInflateOccupancy(cps_.points.col(j), estimateControlPointYaw(cps_.points, j));
+          occ = grid_map_->getInflateOccupancyWithExtraMargin(cps_.points.col(j), estimateControlPointYaw(cps_.points, j), rebound_margin_);
 
           if (!occ)
           {
@@ -820,7 +867,7 @@ namespace scan_planner
       {
         /*** a star search ***/
         Eigen::Vector3d in(cps_.points.col(segment_ids[i].first)), out(cps_.points.col(segment_ids[i].second));
-        ASTAR_RET ret = a_star_->AstarSearch(grid_map_->getResolution(), in, out);
+        ASTAR_RET ret = a_star_->AstarSearch(grid_map_->getResolution(), in, out, rebound_margin_);
         if (ret == ASTAR_RET::SUCCESS)
         {
           vector<Eigen::Vector3d> path = a_star_->getPath();
@@ -844,6 +891,7 @@ namespace scan_planner
         }
         else
         {
+          if (rebound_margin_ > 0.) { force_stop_type_ = STOP_FOR_ERROR; return false; }
           RCLCPP_ERROR(rclcpp::get_logger("bspline_opt"), "A-star error");
           segment_ids.erase(segment_ids.begin() + i);
           i--;
@@ -914,7 +962,7 @@ namespace scan_planner
               {
                 Eigen::Vector3d sample_pt = (a / length) * intersection_point + (1 - a / length) * cps_.points.col(j);
                 double sample_yaw = estimateControlPointYaw(cps_.points, j);
-                bool occ = grid_map_->getInflateOccupancy(sample_pt, sample_yaw);
+                bool occ = grid_map_->getInflateOccupancyWithExtraMargin(sample_pt, sample_yaw, rebound_margin_);
 
                 if (occ || a < grid_map_->getResolution())
                 {
@@ -970,7 +1018,16 @@ namespace scan_planner
   {
     setBsplineInterval(ts);
 
-    bool flag_success = rebound_optimize();
+    Eigen::MatrixXd seed;
+    if (rebound_margin_ > 0.) seed = cps_.points;
+    bool flag_success = rebound_optimize(seed);
+    if (rebound_margin_ > 0. && (!flag_success || soft_failed_))
+    {
+      // Discard all soft constraints and solver updates before the hard retry.
+      rebound_margin_ = 0.;
+      initializeAttempt(seed, true);
+      flag_success = rebound_optimize(seed);
+    }
 
     optimal_points = cps_.points;
 
@@ -990,7 +1047,7 @@ namespace scan_planner
     return flag_success;
   }
 
-  bool BsplineOptimizer::rebound_optimize()
+  bool BsplineOptimizer::rebound_optimize(const Eigen::MatrixXd &seed)
   {
     iter_num_ = 0;
     int start_id = order_;
@@ -1007,7 +1064,7 @@ namespace scan_planner
     new_lambda2_ = lambda2_;
     constexpr int MAX_RESART_NUMS_SET = 2;
     constexpr int MAX_REBOUND_TIMES = 8;
-    constexpr double MAX_REBOUND_BUDGET_MS = 45.0;
+    const double MAX_REBOUND_BUDGET_MS = rebound_margin_ > 0. ? 12. : 45.;
     do
     {
       /* ---------- prepare ---------- */
@@ -1041,29 +1098,70 @@ namespace scan_planner
       {
         flag_force_return = false;
 
-        UniformBspline traj = UniformBspline(cps_.points, 3, bspline_interval_);
-        double tm, tmp;
-        traj.getTimeSpan(tm, tmp);
-        const Eigen::Vector3d start_pos = traj.evaluateDeBoorT(tm);
-        const bool start_in_inflation = (grid_map_->getInflateOccupancy(start_pos, grid_map_->getBodyYaw()) != 0);
-        const double span_dist = std::max(grid_map_->getResolution(), (traj.evaluateDeBoorT(tmp) - start_pos).norm());
-        double t_step = std::max(0.02, (tmp - tm) / (span_dist / grid_map_->getResolution()));
-        for (double t = tm; t < tmp * 2 / 3; t += t_step)
+        const auto hard_free = [&]() {
+          UniformBspline traj = UniformBspline(cps_.points, 3, bspline_interval_);
+          double tm, tmp;
+          traj.getTimeSpan(tm, tmp);
+          const Eigen::Vector3d start_pos = traj.evaluateDeBoorT(tm);
+          const bool start_in_inflation = (grid_map_->getInflateOccupancy(start_pos, grid_map_->getBodyYaw()) != 0);
+          const double span_dist = std::max(grid_map_->getResolution(), (traj.evaluateDeBoorT(tmp) - start_pos).norm());
+          double t_step = std::max(0.02, (tmp - tm) / (span_dist / grid_map_->getResolution()));
+          // A soft detour can also alter the return to the fixed end.
+          const double horizon = rebound_margin_ > 0. ? tmp : tmp * 2 / 3;
+          if (rebound_margin_ > 0.) t_step *= .25;
+          for (double t = tm; t < horizon; t += t_step)
+          {
+            Eigen::Vector3d pos = traj.evaluateDeBoorT(t);
+            Eigen::Vector3d pos_next = traj.evaluateDeBoorT(std::min(t + t_step, tmp));
+            // Only exempt the immediate start-escape buffer (<= 0.12 m) when the actual
+            // start pose is grazing an inflated layer; when start is free, check from 0 m
+            // so forward obstacles immediately trigger A* detour.
+            if (start_in_inflation && (pos - start_pos).head<2>().norm() <= 0.12)
+            {
+              continue;
+            }
+            if (grid_map_->getInflateOccupancy(pos, estimateSegmentYaw(pos, pos_next))) return false;
+          }
+          return true;
+        };
+        flag_occ = !hard_free();
+        if (flag_occ && rebound_margin_ > 0.)
         {
-          Eigen::Vector3d pos = traj.evaluateDeBoorT(t);
-          Eigen::Vector3d pos_next = traj.evaluateDeBoorT(std::min(t + t_step, tmp));
-          // Only exempt the immediate start-escape buffer (<= 0.12 m) when the actual
-          // start pose is grazing an inflated layer; when start is free, check from 0 m
-          // so forward obstacles immediately trigger A* detour.
-          if (start_in_inflation && (pos - start_pos).head<2>().norm() <= 0.12)
+          // A strong lateral push may swing the nose into a nearby wall.
+          // Limit the change in offset from each fixed end. Keep the
+          // interior push wherever the actual tangent still clears the wall.
+          for (int dir : {1, -1})
           {
-            continue;
+            Eigen::Vector3d offset = Eigen::Vector3d::Zero();
+            for (int i = dir > 0 ? start_id : end_id-1; i>=start_id && i<end_id; i+=dir)
+            {
+              const Eigen::Vector3d prev = cps_.points.col(i-dir);
+              const Eigen::Vector3d target = cps_.points.col(i) - seed.col(i);
+              if (target.norm() <= offset.norm()) break;
+              // Cubic interpolation starts changing yaw before reaching
+              // the next control point. Include the preceding half interval.
+              const Eigen::Vector3d approach = .5*(prev + cps_.points.col(i-2*dir));
+              const Eigen::Vector3d delta = target - offset;
+              double lo=0., hi=1.;
+              for (int k=0; k<8; ++k)
+              {
+                const double scale = k == 0 ? 1. : .5*(lo+hi);
+                const Eigen::Vector3d next = seed.col(i) + offset + scale*delta;
+                const double yaw = dir > 0 ? estimateSegmentYaw(prev,next) : estimateSegmentYaw(next,prev);
+                if (!grid_map_->getInflateOccupancy(approach,yaw) &&
+                    !grid_map_->getInflateOccupancy(prev,yaw) &&
+                    !grid_map_->getInflateOccupancy(next,yaw)) {
+                  lo = scale;
+                  if (lo == 1.) break;
+                } else hi = scale;
+              }
+              // Leave room for yaw interpolation across heading buckets.
+              offset += (lo == 1. ? lo : .8*lo)*delta;
+              cps_.points.col(i) = seed.col(i) + offset;
+            }
           }
-          flag_occ = grid_map_->getInflateOccupancy(pos, estimateSegmentYaw(pos, pos_next));
-          if (flag_occ)
-          {
-            break;
-          }
+          flag_occ = !hard_free();
+          if (flag_occ) return false;
         }
 
         if (!flag_occ)

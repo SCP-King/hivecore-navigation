@@ -64,9 +64,10 @@ private:
 	inline bool Coord2Index(const Eigen::Vector3d &pt, Eigen::Vector3i &idx) const;
 	inline GridNodePtr nodeAt(int ix, int iy) { return &node_pool_[static_cast<size_t>(iy) * POOL_SIZE_(0) + ix]; }
 
+	double extra_margin_{0.};
 	inline int checkOccupancy(const Eigen::Vector3d &pos, const double yaw)
 	{
-		return grid_map_->getInflateOccupancy(pos, yaw);
+		return grid_map_->getInflateOccupancyWithExtraMargin(pos, yaw, extra_margin_);
 	}
 
 	std::vector<GridNodePtr> retrievePath(GridNodePtr current);
@@ -103,7 +104,7 @@ public:
 	int preferredSide() const { return preferred_side_; }
 	bool lastStartEscaped() const { return last_start_escaped_; }
 
-	ASTAR_RET AstarSearch(const double step_size, Eigen::Vector3d start_pt, Eigen::Vector3d end_pt);
+	ASTAR_RET AstarSearch(const double step_size, Eigen::Vector3d start_pt, Eigen::Vector3d end_pt, double extra_margin = 0.);
 
 	std::vector<Eigen::Vector3d> getPath();
 };

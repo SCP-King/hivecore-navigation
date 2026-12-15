@@ -1,6 +1,6 @@
 """Compile the production pure A* function and test live obstacle rerouting.
 
-No ROS graph, sensor publishing or hardware; logging alone is stubbed out.
+No ROS graph, sensor publishing or hardware; logging and the unused preview message are stubbed out.
 """
 import pathlib
 import shlex
@@ -24,6 +24,19 @@ def test_production_astar_reroutes_current_hits_and_recovers_when_removed():
 #include <cassert>
 #include <iostream>
 #include <functional>
+using GlobalSegmentCheck = std::function<bool(const Eigen::Vector3d&, const Eigen::Vector3d&)>;
+namespace nav_msgs::msg {
+struct OccupancyGrid {
+  struct { std::string frame_id; } header;
+  struct {
+    int width, height;
+    double resolution;
+    struct { struct { double x,y,w; } position, orientation; } origin;
+  } info;
+  std::vector<int8_t> data;
+};
+}
+#define RCLCPP_WARN(...) ((void)0)
 #define RCLCPP_ERROR(...) ((void)0)
 '''
     main='''

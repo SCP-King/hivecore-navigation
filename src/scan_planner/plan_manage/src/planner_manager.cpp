@@ -71,7 +71,7 @@ namespace scan_planner
       const std::vector<Eigen::Vector2d> &footprint_polygon = {},
       bool extend_realtime_reference = false, std::string* error=nullptr,
       const std::vector<Eigen::Vector3d>& uncertain_points={},
-      std::function<bool(const Eigen::Vector3d&)>* free_check=nullptr,
+      GlobalSegmentCheck* free_check=nullptr,
       bool allow_start_clear=false, double start_clear_radius=0.40,
       bool allow_goal_clear=false, double goal_clear_radius=0.40,
       nav_msgs::msg::OccupancyGrid* preview=nullptr, bool has_reference=false,
@@ -153,18 +153,32 @@ namespace scan_planner
     inflation_offsets.erase(std::unique(inflation_offsets.begin(),inflation_offsets.end(),
         [](const Eigen::Vector2i &a,const Eigen::Vector2i &b) { return a==b; }),
         inflation_offsets.end());
-    if(!footprint_polygon.empty()) {
-      inflation_offsets=plan_env_detail::polygonOffsets(footprint_polygon,inflation,resolution);
-      for(auto &v:inflation_offsets)v=-v;
+    double inner = std::numeric_limits<double>::infinity(), outer = 0.;
+    for (size_t i = 0; i < footprint_polygon.size(); ++i) {
+      const auto &a = footprint_polygon[i];
+      const Eigen::Vector2d edge = footprint_polygon[(i+1)%footprint_polygon.size()] - a;
+      const double t = edge.isZero(0.) ? 0. : std::clamp(-a.dot(edge)/edge.squaredNorm(), 0., 1.);
+      inner = std::min(inner, (a + t*edge).norm());
+      outer = std::max(outer, a.norm());
     }
-    const auto inflate_layer=[&](const std::vector<uint8_t>& source) {
+    const auto disk = [resolution](double radius) {
+      std::vector<Eigen::Vector2i> offsets;
+      const int n = std::ceil(radius/resolution);
+      for (int y=-n; y<=n; ++y)
+        for (int x=-n; x<=n; ++x)
+          if ((x*x+y*y)*resolution*resolution <= radius*radius + 1e-12)
+            offsets.emplace_back(x,y);
+      return offsets;
+    };
+    if (!footprint_polygon.empty()) inflation_offsets = disk(inner + inflation);
+    const auto inflate_layer=[&](const std::vector<uint8_t>& source, const auto &offsets) {
     std::vector<uint8_t> result=source;
     for (int iy = 0; iy < height; ++iy)
     {
       for (int ix = 0; ix < width; ++ix)
       {
         if (!source[static_cast<size_t>(iy) * width + ix]) continue;
-        for (const auto &offset : inflation_offsets)
+        for (const auto &offset : offsets)
         {
           const int yy = iy + offset.y();
           if (yy < 0 || yy >= height) continue;
@@ -176,8 +190,10 @@ namespace scan_planner
     }
     return result;
     };
-    auto inflated=inflate_layer(occupied);
-    const auto reference_inflated=inflate_layer(reference);
+    auto inflated=inflate_layer(occupied, inflation_offsets);
+    auto circumscribed_inflated = footprint_polygon.empty() ? inflated :
+        inflate_layer(occupied, disk(outer + inflation));
+    const auto reference_inflated=inflate_layer(reference, inflation_offsets);
     // Phase 4.6.16: Block unknown / out-of-map cells (planningCellState < 0) without
     // double-inflating them into known-free narrow doorways, so global A* and shortcutting
     // never leak through wall gaps or the 1.0 m outer search border into outside-map space.
@@ -202,7 +218,7 @@ namespace scan_planner
     // blocked set; the extra edge cost decays with clearance.
     std::vector<int> clearance(static_cast<size_t>(width)*height, -1);
     std::deque<int> clearance_queue;
-    for(int i=0;i<width*height;++i) if(is_blocked(i)) {
+    for(int i=0;i<width*height;++i) if(circumscribed_inflated[i] || unknown_blocked[i]) {
       clearance[static_cast<size_t>(i)]=0;clearance_queue.push_back(i);
     }
     while(!clearance_queue.empty()) {
@@ -263,7 +279,6 @@ namespace scan_planner
                   "Global A* cleared stale goal inflation within %.2f m; local goal envelope is free",
                   goal_clear_radius);
     }
-    if(free_check)*free_check=[index,inflated,unknown_blocked](const Eigen::Vector3d& p){int id=index(p.x(),p.y());return id>=0 && !inflated[id] && !unknown_blocked[id];};
     if (preview) {
       preview->header.frame_id = "map";
       preview->info.width = width;
@@ -342,7 +357,8 @@ namespace scan_planner
             (is_blocked(cy * width + nx) || is_blocked(ny * width + cx)))
           continue;
         const double step = (d[0] != 0 && d[1] != 0) ? std::sqrt(2.0) : 1.0;
-        const double tentative = g_score[current] + clearance_cost(nid,step);
+        const double tentative = g_score[current] + clearance_cost(nid,step)
+            + (circumscribed_inflated[nid] ? 4.0*step : 0.);
         if (tentative + 1e-9 < g_score[nid])
         {
           g_score[nid] = tentative;
@@ -373,6 +389,41 @@ namespace scan_planner
     path.front() = start;
     path.back() = end;
 
+    // Only original corridor cells may use the soft envelope. Keep this
+    // mask fixed across smoothing iterations to prevent gradual corner cuts.
+    for (int id : ids)
+      if (circumscribed_inflated[id]) circumscribed_inflated[id] = 2;
+    GlobalSegmentCheck segment_free =
+        [index, width, height, resolution, inflation, footprint_polygon,
+         hard=std::move(inflated), unknown=std::move(unknown_blocked),
+         envelope=std::move(circumscribed_inflated), obstacles=std::move(occupied)]
+        (const Eigen::Vector3d &a, const Eigen::Vector3d &b) {
+      const Eigen::Vector2d delta = (b-a).head<2>();
+      const int steps = std::max(2, int(std::ceil(delta.norm()/(resolution*0.5))));
+      std::vector<Eigen::Vector2i> offsets;
+      int previous = -1;
+      for (int i=0; i<=steps; ++i) {
+        const Eigen::Vector2d p = a.head<2>() + (double(i)/steps)*delta;
+        const int id = index(p.x(), p.y());
+        if (id < 0 || hard[id] || unknown[id] || envelope[id] == 1) return false;
+        if (id == previous || !envelope[id] || footprint_polygon.empty()) continue;
+        previous = id;
+        // Outside the outer disk every orientation is collision-free.
+        // Inside, rasterize the actual tangent without heading quantization.
+        if (offsets.empty()) {
+          const Eigen::Rotation2Dd rotation(std::atan2(delta.y(),delta.x()));
+          auto polygon = footprint_polygon;
+          for (auto &v : polygon) v = rotation*v;
+          offsets = plan_env_detail::polygonOffsets(polygon, inflation, resolution);
+        }
+        for (const auto &v : offsets) {
+          const int x = id%width + v.x(), y = id/width + v.y();
+          if (x>=0 && x<width && y>=0 && y<height && obstacles[y*width+x]) return false;
+        }
+      }
+      return true;
+    };
+
     // Collapse the dense one-cell-per-0.05m A* path into collision-free
     // waypoints spaced up to `waypoint_spacing` apart.  minSnapTraj builds a
     // dense 6n x 6n system, so this is the difference between ~1 s and a few
@@ -381,22 +432,6 @@ namespace scan_planner
     // corner through an obstacle.
     if (waypoint_spacing > resolution * 1.5 && path.size() > 2)
     {
-      const auto cell_free = [&](double x, double y) {
-        const int id = index(x, y);
-        return id >= 0 && !is_blocked(id);
-      };
-      const auto segment_free = [&](const Eigen::Vector3d &a, const Eigen::Vector3d &b) {
-        const double d = (b - a).head<2>().norm();
-        const int steps = std::max(2, static_cast<int>(std::ceil(d / (resolution * 0.5))));
-        for (int s = 0; s <= steps; ++s)
-        {
-          const double t = static_cast<double>(s) / static_cast<double>(steps);
-          if (!cell_free(a.x() + t * (b.x() - a.x()), a.y() + t * (b.y() - a.y())))
-            return false;
-        }
-        return true;
-      };
-
       std::vector<Eigen::Vector3d> reduced;
       reduced.reserve(path.size());
       reduced.push_back(path.front());
@@ -416,6 +451,7 @@ namespace scan_planner
       }
       path.swap(reduced);
     }
+    if (free_check) *free_check = std::move(segment_free);
     return path;
   }
   } // namespace
@@ -477,24 +513,14 @@ namespace scan_planner
   // This is a local corner-rounding pass; it cannot move a point through an
   // obstacle and does not replace the later min-snap trajectory.
   bool smoothGlobalPath(std::vector<Eigen::Vector3d>& path, double min_turn_radius,
-                        double resolution,
-                        const std::function<bool(const Eigen::Vector3d&)>& free_check)
+                        const GlobalSegmentCheck& segment_free)
   {
     if (path.size() < 3 || !(min_turn_radius > 0.)) return true;
-    const auto segment_free = [&](const Eigen::Vector3d& a, const Eigen::Vector3d& b) {
-      const double d = (b-a).head<2>().norm();
-      const int steps = std::max(2, int(std::ceil(d / std::max(0.02, resolution * 0.5))));
-      for (int i=0;i<=steps;++i) {
-        const double t=double(i)/steps;
-        if (!free_check(a + t*(b-a))) return false;
-      }
-      return true;
-    };
     for (int iter=0; iter<40; ++iter) {
       bool changed=false;
       for (size_t i=1;i+1<path.size();++i) {
         Eigen::Vector3d cand=0.25*path[i-1]+0.5*path[i]+0.25*path[i+1];
-        if (free_check(cand) && segment_free(path[i-1],cand) && segment_free(cand,path[i+1])) {
+        if (segment_free(path[i-1],cand) && segment_free(cand,path[i+1])) {
           if ((cand-path[i]).norm()>1e-4) { path[i]=cand; changed=true; }
         }
       }
@@ -960,7 +986,7 @@ namespace scan_planner
 
   std::vector<Eigen::Vector3d> SCANPlannerManager::searchGlobal(
       const Eigen::Vector3d &start_pos, const Eigen::Vector3d &end_pos,
-      std::function<bool(const Eigen::Vector3d&)>* free_check, bool preview)
+      GlobalSegmentCheck* free_check, bool preview)
   {
     grid_map_->refreshGlobalGrid();
     grid_map_->rebuildPlanningGrid();
@@ -997,7 +1023,7 @@ namespace scan_planner
           start_pos.z() + grid_map_->getBodyUp(),
           pp_.global_waypoint_spacing_,
           start_pos, end_pos, grid_map_->getFootprintCenters(), grid_map_->getGroundCutoffPlane(),
-          grid_map_->usesStaticReferenceCost(),grid_map_->getLocalMinimum(),grid_map_->getLocalMaximum(),grid_map_->getFootprintPolygon(),(grid_map_->usesRealtimeReference()||grid_map_->extendsReferenceToGoal()),preview ? nullptr : &last_global_error_,grid_map_->getUnconfirmedPoints(),free_check,
+          grid_map_->usesStaticReferenceCost(),grid_map_->getLocalMinimum(),grid_map_->getLocalMaximum(),grid_map_->bodyFootprint(),(grid_map_->usesRealtimeReference()||grid_map_->extendsReferenceToGoal()),preview ? nullptr : &last_global_error_,grid_map_->getUnconfirmedPoints(),free_check,
           true,0.35,false,0.40,preview ? &grid : nullptr,
           planning_ready || grid_map_->hasStaticSource(), is_outside_known);
     static thread_local StageTiming astar;
@@ -1024,10 +1050,10 @@ namespace scan_planner
   {
     if (!grid_map_ || !grid_map_->hasStaticSource() || !grid_map_->footprintReady())
       return {};
-    std::function<bool(const Eigen::Vector3d&)> reference_free;
+    GlobalSegmentCheck reference_free;
     auto seg = searchGlobal(from, to, &reference_free, false);
     if (seg.size() >= 3) {
-      smoothGlobalPath(seg, pp_.min_turn_radius_, grid_map_->getResolution(), reference_free);
+      smoothGlobalPath(seg, pp_.min_turn_radius_, reference_free);
     }
     return seg;
   }
@@ -1226,7 +1252,7 @@ bool SCANPlannerManager::planGlobalTraj(const Eigen::Vector3d &start_pos, const 
 
     last_global_error_.clear();
     side_lock_.reset();
-    std::function<bool(const Eigen::Vector3d&)> reference_free;
+    GlobalSegmentCheck reference_free;
     // Global path: A* over the COMPLETE static PCD bounds (not the 10 m
     // sliding local GridMap and not a hard-coded pool size).
     std::vector<Eigen::Vector3d> inter_points;
@@ -1245,7 +1271,7 @@ bool SCANPlannerManager::planGlobalTraj(const Eigen::Vector3d &start_pos, const 
           "Realtime far goal retained: extending optimistic global reference; local execution still needs current scene");
       inter_points = searchGlobal(start_pos, end_pos, &reference_free, false);
       if (inter_points.size() >= 3 &&
-          !smoothGlobalPath(inter_points, pp_.min_turn_radius_, grid_map_->getResolution(), reference_free)) {
+          !smoothGlobalPath(inter_points, pp_.min_turn_radius_, reference_free)) {
         last_global_error_ = "global_path_curvature_exceeds_min_turn_radius";
         RCLCPP_ERROR(node_->get_logger(),
           "Global path rejected: curvature exceeds min_turn_radius=%.2f m", pp_.min_turn_radius_);

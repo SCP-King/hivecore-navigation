@@ -142,6 +142,7 @@ namespace scan_planner
     bool globalRouteBlocked();
     bool force_global_refresh_{false};
     bool detour_active_{false};
+    Eigen::Vector2d detour_start_xy_{Eigen::Vector2d::Zero()};
     Eigen::Vector2d detour_hit_xy_{Eigen::Vector2d::Zero()};
     double detour_side_{1.0};
     double detour_started_s_{0.0};

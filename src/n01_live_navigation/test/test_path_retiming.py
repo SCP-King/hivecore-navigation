@@ -50,3 +50,65 @@ def test_brief_start_cusp_does_not_crush_bypass_curve_to_crawl():
     result = four_wheel_steer_screen(pts, max_speed=0.40, allow_retime=True)
     assert result['necessary_conditions_pass']
     assert result['recommended_speed_mps'] >= 0.12
+
+
+def test_small_replan_start_hook_preserves_straight_cruise():
+    points = np.column_stack((np.linspace(0., 1., 51), np.zeros((51, 2))))
+    points[1, 1] = .02
+    result = four_wheel_steer_screen(points, max_speed=.40, allow_retime=True)
+    assert result['necessary_conditions_pass']
+    assert result['recommended_speed_mps'] == .40
+    assert result['max_abs_steering_rate_radps'] <= 1.570001
+
+
+def test_tight_120_degree_turn_preserves_straight_corridor_speed():
+    # A 20 cm radius arc followed by a tangent straight, 2.5 m in total.
+    s = np.linspace(0., 2.5, 126)
+    radius = .20
+    angle = np.deg2rad(120.)
+    yaw = np.minimum(s / radius, angle)
+    straight = np.maximum(0., s - radius * angle)
+    x = radius * np.sin(yaw) + straight * np.cos(angle)
+    y = radius * (1. - np.cos(yaw)) + straight * np.sin(angle)
+    points = np.column_stack((x, y, np.zeros_like(s)))
+    result = four_wheel_steer_screen(points, max_speed=.40, allow_retime=True)
+    assert result['necessary_conditions_pass'], result['kinematic_failures']
+    assert result['recommended_speed_mps'] >= .25
+    assert result['max_path_speed_mps'] >= .25
+
+
+def test_tight_corner_and_startup_kink_preserve_cruise(monkeypatch):
+    import n01_live_navigation.hive2_kinematics as native
+
+    screen = native.screen_sequence
+
+    def check_curvature(twists, *args):
+        assert np.all(np.abs(twists[:, 2]) <= 2.22 * twists[:, 0] + 1e-12)
+        return screen(twists, *args)
+
+    monkeypatch.setattr(native, 'screen_sequence', check_curvature)
+    # A 90-degree corner and a sub-5 cm startup hook, each followed by 2 m straight.
+    for radius, turn, accel in [(.18, np.pi / 2, .25), (.015, np.pi, .08)]:
+        angle = np.linspace(0., turn, 51)
+        arc = radius * np.column_stack((np.sin(angle), 1. - np.cos(angle)))
+        xy = np.vstack((arc, arc[-1] + 2. * np.array([np.cos(turn), np.sin(turn)])))
+        points = np.column_stack((xy, np.zeros(len(xy))))
+        result = four_wheel_steer_screen(points, max_speed=.40, max_accel=accel, allow_retime=True)
+        assert result['necessary_conditions_pass'], result['kinematic_failures']
+        assert result['recommended_speed_mps'] >= .30
+
+
+def test_grid_risk_only_throttles_near_approach():
+    from .test_scan_handoff import Monitor, monitor, spline
+
+    n = monitor()
+    n.max_accel = .25
+    n.risk_speed_scale = .65
+    states = [(x, 0., .775, 0.) for x in np.linspace(0., 4., 81)]
+    # The same obstacle enters the footprint preview as stopping distance grows.
+    for speed, distance, scale in [(.4, 3., 1.), (.4, .8, .65), (.2, 1.9, 1.), (.4, 1.9, .65)]:
+        n.max_speed = speed
+        n.unconfirmed_risk = np.array([[distance, 0., .4]])
+        Monitor.publish_trajectory(n, spline(), None, states, {}, True)
+        packet = n.trajectory_pub.publish.call_args.args[0]
+        assert packet.max_speed == n.max_speed * scale

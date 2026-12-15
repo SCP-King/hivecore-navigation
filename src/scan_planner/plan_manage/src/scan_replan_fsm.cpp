@@ -2,6 +2,7 @@
 #include <nlohmann/json.hpp>
 
 #include <plan_manage/scan_replan_fsm.h>
+#include <plan_manage/detour_policy.h>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -1439,6 +1440,7 @@ namespace scan_planner
   void SCANReplanFSM::clearGlobalPath()
   {
     detour_active_ = false;
+    detour_start_xy_.setZero();
     global_path_samples_.clear();global_path_versions_.clear();
     nav_msgs::msg::Path empty;
     empty.header.frame_id="map";empty.header.stamp=node_->now();
@@ -1623,32 +1625,34 @@ namespace scan_planner
       return planner_manager_->grid_map_->getInflateOccupancy(pt, estimateYawFromSegment(odom_pos_, pt));
     };
 
-    // Decoupled Local Detour Mode:
-    // 1) If already detouring, check if we have cleared the blocked obstacle
-    //    (>0.9 m away AND front 1.5 m clear) or timed out (>8 s); once clear,
-    //    exit detour and trigger a fresh global A* re-anchor from current odom.
+    // 1) Turning in place can clear the body heading while the goal corridor is blocked.
     const double now_s = node_->now().seconds();
+    const double odom_yaw = getOdomYaw();
+    const bool final_handoff = (end_pt_ - odom_pos_).head<2>().norm() <= final_handoff_radius_;
+    bool finished_detour = false;
     if (detour_active_) {
+      const double traveled = (odom_pos_.head<2>() - detour_start_xy_).norm();
       const double departed = (odom_pos_.head<2>() - detour_hit_xy_).norm();
-      const double odom_yaw = getOdomYaw();
-      bool front_clear = true;
-      for (double d = 0.30; d <= 1.50; d += 0.25) {
-        Eigen::Vector3d probe(odom_pos_.x() + d * std::cos(odom_yaw),
-                              odom_pos_.y() + d * std::sin(odom_yaw),
-                              odom_pos_.z());
-        if (planner_manager_->grid_map_->getInflateOccupancy(probe, odom_yaw) != 0) {
-          front_clear = false;
-          break;
+      auto corridorClear = [&](double yaw) {
+        const Eigen::Vector3d direction(std::cos(yaw), std::sin(yaw), 0.);
+        for (int cm = 30; cm <= 150; cm += 20) {
+          const Eigen::Vector3d probe = odom_pos_ + (cm * 0.01) * direction;
+          if (planner_manager_->grid_map_->getInflateOccupancy(probe, yaw) != 0) return false;
         }
-      }
-      if ((departed >= 0.90 && front_clear) || (now_s - detour_started_s_ > 8.0) ||
-          (end_pt_ - odom_pos_).head<2>().norm() <= final_handoff_radius_) {
+        return true;
+      };
+      const bool heading_clear = corridorClear(odom_yaw);
+      const bool goal_clear = corridorClear(estimateYawFromSegment(odom_pos_, end_pt_));
+      finished_detour = detour::complete(traveled, departed, heading_clear, goal_clear,
+                                         now_s - detour_started_s_, final_handoff);
+      if (finished_detour) {
         detour_active_ = false;
+        detour_start_xy_.setZero();
         force_global_refresh_ = true;
         publishPlanningStatus("DETOUR_COMPLETE", "reanchor_global_from_odom");
         RCLCPP_INFO(node_->get_logger(),
-                    "Local detour complete (departed=%.2fm, front_clear=%d); re-anchoring global path from current odom",
-                    departed, front_clear ? 1 : 0);
+                    "Local detour complete (traveled=%.2fm departed=%.2fm, front_clear=%d); re-anchoring global path from current odom",
+                    traveled, departed, heading_clear && goal_clear ? 1 : 0);
       }
     }
 
@@ -1680,7 +1684,8 @@ namespace scan_planner
 
     const Eigen::Vector2d chord = (local_target_pt_ - start_pt_).head<2>();
     const double chord_len = chord.norm();
-    if (obstacle_blocking_global && chord_len > 0.15) {
+    if (!finished_detour && !final_handoff && (detour_active_ || obstacle_blocking_global) &&
+        chord_len > 0.15) {
       const Eigen::Vector3d normal(-chord.y() / chord_len, chord.x() / chord_len, 0.);
       double robot_radius = 0.30;
       const auto poly = planner_manager_->grid_map_->getFootprintPolygon();
@@ -1689,42 +1694,36 @@ namespace scan_planner
 
       if (!detour_active_) {
         detour_active_ = true;
+        detour_start_xy_ = odom_pos_.head<2>();
         detour_hit_xy_ = blocking_xy;
         detour_started_s_ = now_s;
         const Eigen::Vector2d rel = blocking_xy - start_pt_.head<2>();
         const double cross = chord.x() * rel.y() - chord.y() * rel.x();
-        double preferred_side = std::abs(cross) > 0.05 ? (cross > 0. ? -1. : 1.) : 1.;
-        // Verify preferred side has free space; otherwise pick the opposite side.
-        auto sideFreeCount = [&](double s) {
-          int cnt = 0;
-          for (double off : {0.45, 0.70, 0.95}) {
-            if (targetOccupancy(local_target_pt_ + s * off * normal) == 0) ++cnt;
+        const Eigen::Vector3d forward(chord.x() / chord_len, chord.y() / chord_len, 0.);
+        auto clearance = [&](double side) {
+          detour::Clearance result;
+          for (double d : {0.8, 1.4}) {
+            if (targetOccupancy(odom_pos_ + d * forward + side * 0.55 * normal) == 0)
+              ++result.near_free;
           }
-          return cnt;
+          for (double off : {0.45, 0.70, 0.95}) {
+            if (targetOccupancy(local_target_pt_ + side * off * normal) == 0)
+              ++result.far_free;
+          }
+          return result;
         };
-        if (sideFreeCount(-preferred_side) > sideFreeCount(preferred_side)) {
-          preferred_side = -preferred_side;
-        }
-        detour_side_ = preferred_side;
+        const double heading_lateral = normal.x() * std::cos(odom_yaw) + normal.y() * std::sin(odom_yaw);
+        detour_side_ = detour::chooseSide(clearance(1.), clearance(-1.), heading_lateral, cross);
         publishPlanningStatus("LOCAL_DETOUR", "decoupled_lateral_detour");
       }
 
       const Eigen::Vector2d rel = detour_hit_xy_ - start_pt_.head<2>();
       const double hit_lateral = std::abs(chord.x() * rel.y() - chord.y() * rel.x()) / chord_len;
-      const double base_offset = std::clamp(robot_radius - hit_lateral + 0.18, 0.25, 1.05);
-      bool shifted = false;
-      for (double s : {detour_side_, -detour_side_}) {
-        for (double scale : {0.80, 1.0, 1.35, 0.50}) {
-          const Eigen::Vector3d candidate = local_target_pt_ + s * (base_offset * scale) * normal;
-          if (targetOccupancy(candidate) == 0) {
-            local_target_pt_ = candidate;
-            detour_side_ = s;
-            shifted = true;
-            break;
-          }
-        }
-        if (shifted) break;
-      }
+      const double base_offset = std::clamp(robot_radius - hit_lateral + 0.14, 0.25, 0.75);
+      const double offset = detour::lockedOffset(detour_side_, base_offset, [&](double shift) {
+        return targetOccupancy(local_target_pt_ + shift * normal) == 0;
+      });
+      local_target_pt_ += offset * normal;
     }
 
     if (planner_manager_->grid_map_->usesRealtimeReference()) {
