@@ -316,7 +316,8 @@ def test_real_monitor_service_and_typed_handoff():
         executor.shutdown();monitor.destroy_node();source.destroy_node();rclpy.shutdown()
 
 
-def test_fresh_blocked_trajectory_does_not_timeout(tmp_path):
+@pytest.mark.parametrize('scenario', ['blocked', 'short_blocked', 'short_feedback_timeout'])
+def test_fresh_blocked_trajectory_does_not_timeout(tmp_path, scenario):
     assert os.environ.get('ROS_DOMAIN_ID')=='215', 'must use isolated domain 215'
     import rclpy
     from rclpy.qos import QoSProfile,ReliabilityPolicy,DurabilityPolicy
@@ -417,10 +418,33 @@ def test_fresh_blocked_trajectory_does_not_timeout(tmp_path):
 
     try:
         step(1.5)
-        goal(1.,0.,0.)
-        packet.obstacles=obstacles([Point(x=0.,y=.24,z=.775)])
+        goal({'blocked':1., 'short_blocked':.75, 'short_feedback_timeout':.37}[scenario],0.,0.)
+        if scenario != 'short_feedback_timeout':
+            packet.obstacles=obstacles([Point(x=0.,y=.24,z=.775)])
         pubs['/n01/navigation/enable'].publish(Bool(data=True))
+        if scenario == 'short_feedback_timeout':
+            until(lambda:command[0]>0.,timeout=5)
+            feedback_delay=4.
+            until(lambda:current.get('safety_hold_reason')=='feedback_timeout',timeout=8)
+            mark=len(statuses)
+            step(21.)
+            assert statuses[mark:] and all(
+                v['state']=='SAFETY_HOLD' and v['safety_hold_reason']=='feedback_timeout'
+                for v in statuses[mark:])
+            feedback_delay=0.
+            until(lambda:command[0]>0.,timeout=5)
+            until(lambda:current.get('state')=='ARRIVED',timeout=12)
+            return
+
         until(lambda:current.get('waiting_for_corridor_clearance'),timeout=8)
+        if scenario == 'short_blocked':
+            until(lambda:current.get('safety_hold_reason')=='no_escape_route_operator',timeout=6)
+            step(1.)
+            assert current['state']=='SAFETY_HOLD' and command==[0.,0.]
+            packet.obstacles=obstacles([])
+            until(lambda:command[0]>0.,timeout=5)
+            until(lambda:current.get('state')=='ARRIVED',timeout=12)
+            return
         mark=len(statuses)
         step(3.2)
         window=statuses[mark:]

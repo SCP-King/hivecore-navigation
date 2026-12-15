@@ -74,9 +74,9 @@
     reloc_fitness_score_threshold: 0.03
     # Vendor Tracking threshold is independent of the Reloc threshold.
     tracking_fitness_score_threshold: 0.05
-    # Preserve N-01 one-shot-only Reloc with the new async FCSM switch.
-    reloc_unseated_hunt_async_enable: false
-    reloc_unseated_hunt_fcsm_search: local
+    # 甲方引擎异步搜索全图（47 m × 42 m） / Native asynchronous full-map FCSM.
+    reloc_unseated_hunt_async_enable: true
+    reloc_unseated_hunt_fcsm_search: full
     reloc_unseated_hunt_fcsm_local_half_yaw_deg: 180.0
     reloc_async_prior_max_age_s: 2.0
     reloc_seated_fail_reopen_scans: 3
@@ -99,8 +99,10 @@
     fe_max_delta_trans_m: 10.0
     fe_max_delta_rot_deg: 120.0
     tracking_gate_reject_policy: hold
+    # 连续 3 帧匹配后进入跟踪 / Track after 3 accepted scans.
     auto_enter_tracking_enable: true
     auto_enter_tracking_ok_scans: 3
+    # 沿用 slam3d_20261207 默认值，避免连续 5 帧通过普通阈值但未达强阈值时反复触发全图搜索。
     auto_enter_relocalization_enable: false
     auto_enter_relocalization_reject_scans: 5
     pose_coast_enable: false

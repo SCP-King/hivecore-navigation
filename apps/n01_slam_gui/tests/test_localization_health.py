@@ -45,7 +45,7 @@ def test_health_drift_for_fresh_frozen_drift():
 
 
 def test_health_drift_for_persistently_low_inlier():
-    status = scene(prior_inlier_ratio=0.42,
+    status = scene(prior_inlier_ratio=0.34,
                    _low_inlier_since_monotonic=NOW - 2.0)
     assert compute_localization_health(LOCKED, status, NOW)[0] == "DRIFT"
 

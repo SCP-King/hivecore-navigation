@@ -1,3 +1,4 @@
+#include <navigation/lattice_4ws.hpp>
 #include <navigation/tracking.hpp>
 #include <cassert>
 #include <limits>
@@ -38,4 +39,36 @@ int main(){
   assert(std::abs(wrap(north.samples.back().yaw-M_PI/2.0))<1e-3);
   curve.control[0][0]=std::numeric_limits<double>::quiet_NaN();rejected=false;
   try{curve.build();}catch(...){rejected=true;}assert(rejected);
+
+  // Compare the actual first arc with and without the soft clearance cost.
+  SceneSnapshot scene;
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{1., .06}});
+  const auto arc_clearance = [&](FourWsLatticePlanner planner) {
+    const auto cmd = planner.select_command(scene, 0., 0., 0., .30, 0., 2., 0., .10, .34, .25);
+    if (!cmd.active || cmd.v <= 0. || std::abs(cmd.w) < 1e-6) return 0.;
+    const double k = cmd.w / cmd.v;
+    double clearance = 1.;
+    for (int i = 0; i <= 90; ++i) {
+      const double yaw = k * i * .01;
+      clearance = std::min(clearance, scene.min_signed_clearance(
+          std::sin(yaw) / k, (1. - std::cos(yaw)) / k, yaw));
+    }
+    return clearance;
+  };
+  FourWsLatticePlanner baseline;
+  baseline.cfg.soft_clear_weight = 0.;
+  const double grazing = arc_clearance(baseline);
+  assert(grazing >= .03 && grazing <= .05 && arc_clearance(FourWsLatticePlanner{}) > .10);
+
+  // A nominal turn hits the wall. The straight alternative has only 5 cm per side.
+  std::vector<std::array<double, 2>> walls;
+  for (int i = -5; i <= 25; ++i) {
+    walls.push_back({i * .10, .20});
+    walls.push_back({i * .10, -.20});
+  }
+  scene.build(hull, {-5., -5., 5., 5.}, {0., 0.}, 4., .03, walls);
+  const auto narrow = FourWsLatticePlanner{}.select_command(
+      scene, 0., 0., 0., .30, .15, 2., 0., .10, .34, .25);
+  assert(narrow.active && narrow.v > 0. && std::abs(narrow.w) < 1e-6 &&
+         narrow.selected_clear_m >= 1.90);
 }

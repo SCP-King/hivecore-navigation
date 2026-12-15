@@ -52,11 +52,28 @@ def test_no_new_runtime_sources_or_polling_architecture():
     assert "ui_sync_guard(" in SOURCE
 
 
+def test_localization_controls_are_outside_advanced_panel():
+    main = SOURCE.split("UI['loc_map_action'] = ui.button", 1)[1].split('ui.expansion("高级手动干预"', 1)[0]
+    assert 'ui.button("自动重定位"' in main
+    assert 'ui.button("进入跟踪"' in main
+    assert 'UI["auto_reloc_on"] = ui.checkbox("加载后自动重定位"' in main
+
+
 def test_low_frequency_tools_are_collapsed():
     assert all(label in SOURCE for label in (
         "图层与视图微调", "建图路径与详情",
-        "高级手动干预（甲方步进 / 核验）", "多点巡航路线",
+        "高级手动干预", "多点巡航路线",
         "高级导航设置与恢复策略", "实时话题与节点链路",
         "参数管理与一键标定", "节点普查与停止工具",
         "Foxglove 桥", "完整诊断信息", "运行日志",
     ))
+
+
+def test_localization_lite_tracking_and_search_policy():
+    import yaml
+    config = ROOT / "config/n01_localization_lite.yaml"
+    params = yaml.safe_load(config.read_text(encoding="utf-8"))["/**"]["ros__parameters"]
+    assert params["auto_enter_relocalization_enable"] is False
+    assert params["auto_enter_tracking_enable"] is True
+    assert params["reloc_unseated_hunt_async_enable"] is True
+    assert params["reloc_unseated_hunt_fcsm_search"] == "full"

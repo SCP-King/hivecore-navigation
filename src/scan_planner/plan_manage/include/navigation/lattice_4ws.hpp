@@ -391,8 +391,8 @@ class PlanarCbfFilter {
 };
 
 struct FourWsLatticeConfig {
-  double stage1_len_m = 0.75;        // Compact Stage-1 obstacle avoidance arc length (m)
-  double stage2_len_m = 0.85;        // Compact Stage-2 return-to-route S-curve length (m)
+  double stage1_len_m = 0.90;        // Compact Stage-1 obstacle avoidance arc length (m)
+  double stage2_len_m = 1.00;        // Compact Stage-2 return-to-route S-curve length (m)
   double blend_len_m = 0.20;         // Smooth curvature transition length between k1 and k2 (m)
   double step_m = 0.08;              // Exact URDF polygon collision check spacing (m)
   double max_curvature = 1.75;       // Max 4WS curvature (rad/m, R >= 0.57 m, well within 2.22 4WS limit)
@@ -404,6 +404,8 @@ struct FourWsLatticeConfig {
   double cross_track_weight = 0.45;  // Penalize Stage-1 midpoint lateral swing off reference chord
   double side_hysteresis = 0.35;     // Penalty for flipping dodge side mid-maneuver
   double speed_weight = 0.25;        // Penalty for dropping speed below v_nom
+  double soft_clear_target_m = 0.22;
+  double soft_clear_weight = 3.2;
 };
 
 struct FourWsLatticePathResult {
@@ -755,6 +757,18 @@ class FourWsLatticePlanner {
       }
     }
 
+    const auto clearance_at = [&](double px, double py, double pyaw) {
+      if (oncoming) return cfg.soft_clear_target_m;
+      const double c = scene.min_signed_clearance(px, py, pyaw, cfg.soft_clear_target_m);
+      return has_fast ? std::min(c, fast_scene->min_signed_clearance(
+          px, py, pyaw, cfg.soft_clear_target_m)) : c;
+    };
+    const auto soft_clear_penalty = [&](double min_clear) {
+      return !oncoming
+          ? cfg.soft_clear_weight * std::max(0.0, cfg.soft_clear_target_m - std::max(0.0, min_clear))
+          : 0.0;
+    };
+
     const auto oncoming_score = [&](double mx, double my, double ex, double ey,
                                     double first_heading, double vc) {
       if (!oncoming) return 0.0;
@@ -863,6 +877,7 @@ class FourWsLatticePlanner {
         double s1_static_fast_clear = 0.0;
         double s1_min_dyn_sep = 1e9;
         bool s1_full = true;
+        std::array<double, 3> mid{x, y, yaw}, last_clear = mid;
         double t_acc = 0.0;
         double v_sim = vc;
         bool escaping_slow = !start_slow_clear;
@@ -872,6 +887,8 @@ class FourWsLatticePlanner {
         if (start_in_close && !can_close_escape) continue;
 
         for (int i = 1; i <= n1; ++i) {
+          last_clear = {px, py, pyaw};
+          if (i == n1 / 2 + 1) mid = last_clear;
           const double dth = eff_k1 * eff_ds;
           px += eff_ds * std::cos(pyaw + 0.5 * dth);
           py += eff_ds * std::sin(pyaw + 0.5 * dth);
@@ -964,6 +981,9 @@ class FourWsLatticePlanner {
           if (s1_clear < min_safe_m) continue;
           if (!needs_sidestep && !nom_hit_dyn && s1_clear <= nom_clear + 0.15) continue;
           if (!needs_sidestep && nom_hit_dyn && s1_clear + 1e-3 < nom_clear) continue;
+          // A failed step leaves px at the rejected pose. Score only the clear prefix.
+          const double min_clear = std::min(clearance_at(mid[0], mid[1], mid[2]),
+              clearance_at(last_clear[0], last_clear[1], last_clear[2]));
           const double dist_goal = std::hypot(px - goal_x, py - goal_y);
           const double eff_dk = eff_k1 - kappa_nom;
           double side_pen = 0.0;
@@ -989,7 +1009,7 @@ class FourWsLatticePlanner {
               goal_weight * dist_goal
               - cfg.clear_bonus * (s1_clear / horizon)
               + cfg.smooth_weight * std::abs(eff_dk)
-              + side_pen + dyn_pen
+              + side_pen + dyn_pen + soft_clear_penalty(min_clear)
               + oncoming_score(px, py, px, py, yaw + eff_k1 * std::min(0.48, s1_clear), vc)
               + (oncoming ? 5.0 : 0.0)
               + cfg.speed_weight * std::max(0.0, v_nom - vc);
@@ -1010,6 +1030,9 @@ class FourWsLatticePlanner {
             (chord_len > 0.20)
                 ? std::abs((mx - x) * (-(goal_y - y) / chord_len) + (my - y) * ((goal_x - x) / chord_len))
                 : 0.0;
+        // Reuse both Stage-1 samples across all return curvatures.
+        const double s1_min_clear = std::min(clearance_at(mid[0], mid[1], mid[2]),
+                                             clearance_at(mx, my, myaw));
         const double rem_d = std::hypot(goal_x - mx, goal_y - my);
         const double aim_err = wrap_angle(std::atan2(goal_y - my, goal_x - mx) - myaw);
         const double k2_aim = std::clamp(
@@ -1023,7 +1046,7 @@ class FourWsLatticePlanner {
           double qx = mx, qy = my, qyaw = myaw;
           double total_clear = s1_clear;
           double min_dyn_sep = s1_min_dyn_sep;
-          double end_x = mx, end_y = my;
+          double end_x = mx, end_y = my, end_yaw = myaw;
           double t_s2 = t_acc;
           double v_s2 = v_sim;
           for (int i = 1; i <= n2; ++i) {
@@ -1038,10 +1061,12 @@ class FourWsLatticePlanner {
             total_clear = s1_clear + i * eff_ds;
             end_x = qx;
             end_y = qy;
+            end_yaw = qyaw;
           }
           if (total_clear < min_safe_m) continue;
           if (!needs_sidestep && total_clear <= nom_clear + 0.15 && total_clear < horizon - 1e-3) continue;
 
+          const double min_clear = std::min(s1_min_clear, clearance_at(end_x, end_y, end_yaw));
           const double dist_goal = std::hypot(qx - goal_x, qy - goal_y);
           const double end_aim = std::abs(wrap_angle(std::atan2(goal_y - qy, goal_x - qx) - qyaw));
           const double eff_dk = eff_k1 - kappa_nom;
@@ -1056,7 +1081,7 @@ class FourWsLatticePlanner {
               - cfg.clear_bonus * (total_clear / horizon)
               + cfg.smooth_weight * (std::abs(eff_dk) + 0.30 * std::abs(k2 - eff_k1))
               + cfg.cross_track_weight * s1_cross_track
-              + side_pen + dyn_pen
+              + side_pen + dyn_pen + soft_clear_penalty(min_clear)
               + oncoming_score(mx, my, end_x, end_y, yaw + eff_k1 * std::min(0.48, s1_clear), vc)
               + (oncoming && total_clear < std::min(horizon, 1.20) ? 5.0 : 0.0)
               + cfg.speed_weight * std::max(0.0, v_nom - vc);

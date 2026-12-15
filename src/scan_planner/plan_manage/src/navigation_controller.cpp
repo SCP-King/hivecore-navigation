@@ -85,8 +85,8 @@ struct ControllerTuning {
   int arc_max_reductions = 7;
 
   // Obstruction / reverse recovery & stagnation
-  double reverse_yield_wait_s = 2.0;
-  double reverse_retry_cooldown_s = 2.0;
+  double reverse_yield_wait_s = 1.2;
+  double reverse_retry_cooldown_s = 1.2;
   double reverse_min_travel_m = 0.05;
   double reverse_align_blocked_s = 1.0;
   double reverse_budget_reset_forward_m = 1.5;
@@ -215,7 +215,7 @@ class NavigationController : public rclcpp::Node {
     pivot_policy_.start_align_progress_m = kTune.start_align_progress_m;
     recovery_policy_.yield_wait_s = kTune.reverse_yield_wait_s;
     recovery_policy_.corridor_yield_wait_s = kTune.reverse_yield_wait_s;
-    recovery_policy_.close_intrusion_yield_wait_s = 1.2;
+    recovery_policy_.close_intrusion_yield_wait_s = 0.8;
     recovery_policy_.retry_cooldown_s = kTune.reverse_retry_cooldown_s;
     recovery_policy_.max_attempts_per_window = reverse_max_attempts_;
     recovery_policy_.progress_reset_m = kTune.reverse_budget_reset_forward_m;
@@ -1534,19 +1534,24 @@ class NavigationController : public rclcpp::Node {
       bool can_release = true;
       if (no_escape_latched) {
         // Release from a fully blocked corridor only when scan_planner produces a
-        // genuinely new bypass revision OR the forward 1.0 m corridor actually clears.
+        // genuinely new bypass revision OR the next meter (or remaining path) actually clears.
         const bool new_revision = (safety_hold_revision_ >= 0 && revision_ != safety_hold_revision_);
         bool forward_clear = false;
         if (!new_revision && curve_ && scene_snapshot_.valid()) {
           const double s0 = curve_->nearest(x_, y_);
-          if (curve_->length - s0 >= 1.0) {
-            forward_clear = true;
-            const auto* fast_p = (fast_scene_.valid() && (now_s - fast_scene_rx_ <= 0.35)) ? &fast_scene_ : nullptr;
-            for (double cs = s0; cs <= s0 + 1.0 + 1e-6; cs += 0.12) {
-              const auto cp = curve_->at(cs);
-              if (!scene_snapshot_.clear(cp.x, cp.y, cp.yaw, 0.02) ||
-                  (fast_p && !fast_p->clear(cp.x, cp.y, cp.yaw, 0.02))) {
-                forward_clear = false;
+          const double rem = std::max(0.0, curve_->length - s0);
+          const auto* fast_p = (fast_scene_.valid() && (now_s - fast_scene_rx_ <= 0.35)) ? &fast_scene_ : nullptr;
+          const auto pose_clear = [&](double x, double y, double yaw) {
+            return clear(x, y, yaw, 0.02) && (!fast_p || fast_p->clear(x, y, yaw, 0.02));
+          };
+          if (rem > 0.02 || (std::hypot(packet_->goal.x - x_, packet_->goal.y - y_) <= final_approach_radius_ &&
+                             pose_clear(x_, y_, yaw_))) {
+            const double check_len = std::min(1.0, rem);
+            for (double ds = 0.; ; ds = std::min(ds + 0.12, check_len)) {
+              const auto cp = curve_->at(s0 + ds);
+              if (!pose_clear(cp.x, cp.y, cp.yaw)) break;
+              if (ds == check_len) {
+                forward_clear = true;
                 break;
               }
             }
@@ -1557,7 +1562,7 @@ class NavigationController : public rclcpp::Node {
       if (can_release) {
         if (!safety_release_since_)
           safety_release_since_ = now_s;
-        else if (now_s - safety_release_since_ >= .5) {
+        else if (now_s - safety_release_since_ >= .25) {
           state_ = "MOVING";
           safety_release_since_ = 0.;
           safety_hold_reason_.clear();
@@ -1572,7 +1577,7 @@ class NavigationController : public rclcpp::Node {
     } else {
       safety_release_since_ = 0.;
       constexpr double kAntiLockEscapeS = 10.0;
-      if (stagnation_s >= kAntiLockEscapeS && anti_lock_resets_ < 1) {
+      if (stagnation_s >= kAntiLockEscapeS && anti_lock_resets_ < 1 && sensors_and_scene_fresh()) {
         ++anti_lock_resets_;
         recovery_policy_.reset();
         has_last_reverse_hit_ = false;
@@ -1581,9 +1586,10 @@ class NavigationController : public rclcpp::Node {
         reason = "anti_lock_recovery_reset";
         safety_hold_reason_.clear();
         request_replan();
-      } else if (stagnation_s >= kAntiLockEscapeS * 2.0) {
+      } else if (stagnation_s >= kAntiLockEscapeS * 2.0 && sensors_and_scene_fresh() && blockedish) {
         state_ = "SAFETY_HOLD";
         safety_hold_reason_ = "no_escape_route_operator";
+        safety_hold_revision_ = revision_;
         reason = "no_escape_route_operator";
       } else {
         request_replan();
@@ -1820,7 +1826,7 @@ class NavigationController : public rclcpp::Node {
       // Phase 4.6.2: Arm forward_detour_until_s_ ONCE (never std::max(now_s + 1.5)
       // on every 50 Hz tick, which pushed the deadline forward forever!).
       if (forward_detour_until_s_ <= 0.) {
-        forward_detour_until_s_ = now_s + (close_pivot_intrusion ? 1.2 : 1.5);
+        forward_detour_until_s_ = now_s + (close_pivot_intrusion ? 0.8 : 1.0);
       }
       state_ = "WAITING_FOR_REPLAN";
       reason = "blocked_pivot_forward_detour_required";
@@ -2059,7 +2065,7 @@ class NavigationController : public rclcpp::Node {
         // extra clearance to exit dodge so boundary noise never chatters straight <-> dodge.
         const double clear_hyst_m =
             (lattice_active_since_ > 0.0 || (now_s - last_speed_cap_s_) <= 1.0) ? 0.06 : 0.0;
-        const double check_end = std::min(curve_->length, progress_s_ + 1.40);
+        const double check_end = std::min(curve_->length, progress_s_ + 2.00);
         for (double cs = progress_s_; cs <= check_end + 1e-6; cs += 0.12) {
           const auto cp = curve_->at(cs);
           if (!scene_snapshot_.clear(cp.x, cp.y, cp.yaw, clear_hyst_m) ||
@@ -2073,7 +2079,7 @@ class NavigationController : public rclcpp::Node {
         planned_clear_since_s_ = 0.0;
         // Align lattice lookahead with the active planned curve_ first (only fall back
         // to global_guide_ near the tail of curve_) so dodge direction matches the planner.
-        const double guide_look = dyn_ptr ? 2.30 : 1.60;
+        const double guide_look = dyn_ptr ? 2.30 : 2.00;
         auto rollout_goal = curve_->at(std::min(curve_->length, progress_s_ + guide_look));
         double gx = rollout_goal.x, gy = rollout_goal.y;
         if (remaining < 0.80 && global_guide_.size() >= 2) {
@@ -2141,7 +2147,7 @@ class NavigationController : public rclcpp::Node {
         if (!oncoming_threat) {
           if (planned_clear_since_s_ <= 0.0) {
             planned_clear_since_s_ = now_s;
-          } else if (now_s - planned_clear_since_s_ >= 0.80) {
+          } else if (now_s - planned_clear_since_s_ >= 0.45) {
             lattice_planner_.reset();
           }
         } else {
@@ -2195,7 +2201,7 @@ class NavigationController : public rclcpp::Node {
         ? std::clamp(packet_->max_steering_rate /
                          (smooth_4ws_.cfg.wheel_base_x_m * smooth_4ws_.cfg.max_dkappa_dt),
                      1.0, 2.0)
-        : 1.0;
+        : (!oncoming_threat && (arc_rollout_active_ || cbf_active_) ? 1.35 : 1.0);
     smooth_4ws_.filter_translating(v, w, dt, meas_q, min_cruise_v, wmax_, escape_curvature_rate_scale);
     if (!from_standstill_escape) {
       const double eff_w_slew = (oncoming_threat && certified_dynamic_escape)
@@ -2269,7 +2275,7 @@ class NavigationController : public rclcpp::Node {
           }
           waiting_for_corridor_clearance_ = true;
           const bool close_now = !clear(x_, y_, yaw_, .01);
-          const double detour_wait = close_now ? 1.2 : 1.5;
+          const double detour_wait = close_now ? 0.8 : 1.0;
           if (forward_detour_until_s_ <= 0.) {
             forward_detour_until_s_ = now_s + detour_wait;
           } else if (close_now) {
