@@ -161,6 +161,45 @@ void test_corridor_clearance_gate_debounce_and_fast_recovery() {
   std::cout << "PASS CorridorClearanceGate: 2-frame debounce + distinct-scan 0.5s release\n";
 }
 
+void test_obstruction_recovery_micro_creeps() {
+  using navigation::RecoveryDecision;
+  navigation::ObstructionRecoveryPolicy rec;
+  rec.yield_wait_s = 1.5;
+  auto blocked = [&](double t) { return rec.evaluate(true, true, true, t); };
+  for (int i = 0; i < 3; ++i) {
+    const double t = 1.0 + i * 0.5;
+    rec.record_blocked_pose(i * 0.04, 0.0);
+    assert(blocked(t) == RecoveryDecision::kYieldWait);
+    assert(blocked(t + 0.4) == RecoveryDecision::kYieldWait);
+    rec.note_moving_clear((i + 1) * 0.04, 0.0, t + 0.4);
+    rec.evaluate(false, true, true, t + 0.4);
+  }
+  assert(blocked(2.5) == RecoveryDecision::kYieldWait);
+  assert(blocked(2.79) == RecoveryDecision::kYieldWait);
+  assert(blocked(2.81) == RecoveryDecision::kStartReverse);
+
+  rec.record_reverse_not_beneficial(2.81);
+  assert(blocked(2.83) == RecoveryDecision::kYieldWait);
+  assert(!rec.can_reverse(4.0));
+  assert(rec.can_reverse(4.02));
+
+  auto check_reset = [&](double distance, double duration, bool force) {
+    rec.reset();
+    rec.record_blocked_pose(0.0, 0.0);
+    blocked(1.0);
+    blocked(2.0);
+    rec.note_moving_clear(0.04, 0.0, 2.0);
+    rec.record_blocked_pose(0.04, 0.0);
+    rec.note_moving_clear(distance, 0.0, 2.0 + duration, force);
+    blocked(4.0);
+    assert(blocked(5.0) == RecoveryDecision::kYieldWait);
+    assert(blocked(5.5) == RecoveryDecision::kStartReverse);
+  };
+  check_reset(0.15, 0.1, false);
+  check_reset(0.05, 1.5, false);
+  check_reset(0.05, 0.1, true);
+}
+
 void test_obstruction_recovery_continuous_human_blocking() {
   navigation::ObstructionRecoveryPolicy rec;
   rec.yield_wait_s = 1.5;
@@ -726,6 +765,7 @@ void test_front_side_soft_margin_passthrough_4612() {
 }  // namespace
 
 int main() {
+  test_obstruction_recovery_micro_creeps();
   test_shared_margin_applied_once();
   test_scene_snapshot_performance_and_accuracy();
   test_pivot_hysteresis_eliminates_boundary_livelock();

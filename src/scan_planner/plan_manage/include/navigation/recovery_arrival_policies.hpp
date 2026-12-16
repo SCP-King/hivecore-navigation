@@ -113,6 +113,8 @@ class ObstructionRecoveryPolicy {
   double yield_wait_s = 1.2;
   double corridor_yield_wait_s = yield_wait_s;
   double close_intrusion_yield_wait_s = 1.5;
+  double block_escape_dist_m = 0.15;
+  double block_clear_hold_s = 1.50;
   double retry_cooldown_s = 1.2;
   double rear_look_cooldown_s = 30.0;
   double rear_look_fail_cooldown_s = 8.0;
@@ -124,14 +126,40 @@ class ObstructionRecoveryPolicy {
   void reset() {
     window_attempts_.clear();
     total_attempts_ = 0;
-    blocked_since_s_ = 0.0;
+    clear_blocked_timer();
     cooldown_until_s_ = 0.0;
     rear_look_cooldown_until_s_ = 0.0;
     has_anchor_ = false;
   }
 
+  void record_reverse_not_beneficial(double now_s) {
+    clear_blocked_timer();
+    cooldown_until_s_ = std::max(cooldown_until_s_, now_s + retry_cooldown_s);
+  }
+
+  void record_blocked_pose(double x, double y) {
+    if (!has_block_anchor_) {
+      block_anchor_x_ = x;
+      block_anchor_y_ = y;
+      has_block_anchor_ = true;
+    }
+  }
+
+  void note_moving_clear(double x, double y, double now_s, bool force_clear = false) {
+    if (force_clear) {
+      clear_blocked_timer();
+      return;
+    }
+    last_blocked_eval_s_ = 0.0;
+    if (clear_since_s_ <= 0.0) clear_since_s_ = now_s;
+    const bool escaped = has_block_anchor_ &&
+                         std::hypot(x - block_anchor_x_, y - block_anchor_y_) >= block_escape_dist_m;
+    const bool held_clear = now_s - clear_since_s_ >= block_clear_hold_s;
+    if (escaped || held_clear) clear_blocked_timer();
+  }
+
   void note_moving_clear() {
-    blocked_since_s_ = 0.0;
+    clear_blocked_timer();
   }
 
   void update_forward_progress(double x, double y) {
@@ -176,7 +204,7 @@ class ObstructionRecoveryPolicy {
     prune(now_s);
     window_attempts_.push_back(now_s);
     ++total_attempts_;
-    blocked_since_s_ = 0.0;
+    clear_blocked_timer();
   }
 
   void record_reverse_finished(double travelled_m, double min_travel_m, double now_s) {
@@ -193,12 +221,12 @@ class ObstructionRecoveryPolicy {
   }
 
   void record_rear_look_started(double now_s) {
-    blocked_since_s_ = 0.0;
+    clear_blocked_timer();
     rear_look_cooldown_until_s_ = now_s + rear_look_cooldown_s;
   }
 
   void record_rear_look_completed(double now_s, bool success) {
-    blocked_since_s_ = 0.0;
+    clear_blocked_timer();
     if (success) {
       // Rear environment has just been visually confirmed by forward LiDAR:
       // refresh the reverse quota so the robot can safely back up or detour.
@@ -219,16 +247,20 @@ class ObstructionRecoveryPolicy {
                             bool close_front_intrusion = false,
                             bool can_pivot_for_rear_look = true) {
     if (!blocked) {
-      blocked_since_s_ = 0.0;
+      last_blocked_eval_s_ = 0.0;
+      if (clear_since_s_ <= 0.0) clear_since_s_ = now_s;
+      if (now_s - clear_since_s_ >= block_clear_hold_s) clear_blocked_timer();
       return RecoveryDecision::kNone;
     }
-    if (blocked_since_s_ <= 0.0) {
-      blocked_since_s_ = now_s;
+    clear_since_s_ = 0.0;
+    if (last_blocked_eval_s_ > 0.0 && now_s > last_blocked_eval_s_) {
+      blocked_accum_s_ += now_s - last_blocked_eval_s_;
     }
+    last_blocked_eval_s_ = now_s;
     const double wait_s = close_front_intrusion
                               ? close_intrusion_yield_wait_s
                               : (corridor_blocked ? corridor_yield_wait_s : yield_wait_s);
-    if (now_s - blocked_since_s_ < wait_s) {
+    if (blocked_accum_s_ < wait_s) {
       return RecoveryDecision::kYieldWait;
     }
     if (reverse_enabled && rear_potentially_clear && can_reverse(now_s)) {
@@ -247,6 +279,13 @@ class ObstructionRecoveryPolicy {
   }
 
  private:
+  void clear_blocked_timer() {
+    blocked_accum_s_ = 0.0;
+    last_blocked_eval_s_ = 0.0;
+    clear_since_s_ = 0.0;
+    has_block_anchor_ = false;
+  }
+
   void prune(double now_s) {
     while (!window_attempts_.empty() && now_s - window_attempts_.front() > quota_window_s) {
       window_attempts_.pop_front();
@@ -255,7 +294,11 @@ class ObstructionRecoveryPolicy {
 
   std::deque<double> window_attempts_;
   int total_attempts_ = 0;
-  double blocked_since_s_ = 0.0;
+  double blocked_accum_s_ = 0.0;
+  double last_blocked_eval_s_ = 0.0;
+  double clear_since_s_ = 0.0;
+  bool has_block_anchor_ = false;
+  double block_anchor_x_ = 0.0, block_anchor_y_ = 0.0;
   double cooldown_until_s_ = 0.0;
   double rear_look_cooldown_until_s_ = 0.0;
   bool has_anchor_ = false;

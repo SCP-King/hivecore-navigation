@@ -697,6 +697,7 @@ class NavigationController : public rclcpp::Node {
       // reverse motion actually starts; otherwise future recoveries deadlock.
       state_ = "WAITING_FOR_REPLAN";
       physical_reason_ = "reverse_not_beneficial";
+      recovery_policy_.record_reverse_not_beneficial(now_s);
       request_replan();
       return;
     }
@@ -2692,8 +2693,10 @@ class NavigationController : public rclcpp::Node {
               (close_front_intrusion || waiting_for_corridor_clearance_);
           if (blocked_with_fresh_scene) {
             const bool can_pivot_now = legs_home();
+            const bool blocked_now = !reverse_active_ && !rear_look_active_;
+            if (blocked_now && have_pose_) recovery_policy_.record_blocked_pose(x_, y_);
             const auto rec = recovery_policy_.evaluate(
-                !reverse_active_ && !rear_look_active_,
+                blocked_now,
                 reverse_enabled_,
                 history_reverse_safe(began) || scene_snapshot_.has_observed_free(),
                 began,
@@ -2778,9 +2781,12 @@ class NavigationController : public rclcpp::Node {
 
           const std::string blocked = physical_reason_.empty() ? last_blocked_reason_ : physical_reason_;
           const bool wants_reverse_escape = is_obstruction_reason(blocked);
-          if (state_ == "FINAL_APPROACH" || (state_ == "MOVING" && v_ >= min_moving_speed_)) {
+          if (state_ == "FINAL_APPROACH") {
             blocked_since_s_ = 0.;
             recovery_policy_.note_moving_clear();
+          } else if (state_ == "MOVING" && v_ >= min_moving_speed_) {
+            blocked_since_s_ = 0.;
+            recovery_policy_.note_moving_clear(x_, y_, began, /*force_clear=*/oncoming_now || close_moving_track);
           }
           const bool close_front_intrusion = !clear(x_, y_, yaw_, .01) ||
                                              (fast_scene_.valid() && (began - fast_scene_rx_ <= 0.35) &&
@@ -2791,6 +2797,7 @@ class NavigationController : public rclcpp::Node {
               (state_ == "WAITING_FOR_REPLAN" ||
                (state_ == "WAITING_FOR_FEEDBACK" && waiting_for_corridor_clearance_)) &&
               wants_reverse_escape && !reverse_active_ && !rear_look_active_;
+          if (can_try_reverse_now && have_pose_) recovery_policy_.record_blocked_pose(x_, y_);
           const auto recovery_decision = recovery_policy_.evaluate(
               can_try_reverse_now,
               reverse_enabled_,
