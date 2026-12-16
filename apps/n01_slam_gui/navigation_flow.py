@@ -4,6 +4,15 @@ import html
 import json
 
 REASONS={
+ 'rear_look_scan_start':'开始转向扫描后方',
+ 'rear_look_scanning_rear':'正在扫描后方区域',
+ 'rear_look_confirming_rear_map':'正在确认后方地图',
+ 'rear_look_scan_complete_replan':'后方扫描完成，正在重新规划',
+ 'rear_look_swept_volume_occupied':'后方扫描转动范围被占用',
+ 'rear_look_wheel_model_rejected':'底盘转向模型无法执行后方扫描',
+ 'rear_look_timeout_replan':'后方扫描超时，正在重新规划',
+ 'rear_look_leg_gate_blocked':'支腿未归位，暂停后方扫描',
+ 'braking_before_rear_look_scan':'正在制动，准备扫描后方',
  'ready':'融合地图已就绪',
  'occupancy_stale':'占用图的原始扫描过期',
  'occupancy_missing':'尚未取得占用图',
@@ -157,6 +166,7 @@ EXEC_STATE_LABELS = {
  'FINAL_APPROACH': '终点低速进近中',
  'ALIGN': '原地朝向对准中',
  'ALIGN_PATH': '路径朝向对准中',
+ 'REAR_LOOK_SCAN': '正在扫描后方区域',
  'ROTATING': '原地旋转中',
  'SETTLING': '旋转后停稳确认中',
  'VERIFYING_ARRIVAL': '到达区停稳确认中',
@@ -320,6 +330,7 @@ def describe_execution_reason(state, reason):
     raw = str(reason or "").strip()
     described = describe(raw) if raw else ""
     state_fallbacks = {
+        "REAR_LOOK_SCAN": "正在扫描后方区域",
         "WAITING_FOR_REPLAN": "正在根据最新场景等待重新规划安全轨迹",
         "FINAL_APPROACH": "正在低速完成终点进近",
         "SAFETY_HOLD": "安全条件尚未恢复，保持零速等待",

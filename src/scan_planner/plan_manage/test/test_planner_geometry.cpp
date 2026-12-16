@@ -105,6 +105,10 @@ struct PlannerGeometryFixture {
 };
 
 static void stationaryDetour() {
+  assert(!detour::complete(.6, .44, false, true, 4.9, false));
+  assert(detour::complete(.6, .44, false, true, 5., false));
+  assert(!detour::complete(.6, .44, true, true, 5., false));
+  assert(!detour::complete(.6, .45, false, true, 5., false));
   assert(!detour::complete(0., 1., true, true, 9., false));
   assert(detour::complete(0., 1., false, false, 14., false));
   assert(detour::complete(0., 1., false, false, 1., true));
@@ -129,6 +133,8 @@ static void tightDetour() {
 }
 
 static void lockedDetour() {
+  assert(detour::chooseSide({2, 3, false}, {2, 0, true}, .5, 0.) == -1.);
+  assert(detour::chooseSide({2, 1}, {2, 1}, .5, 0., -.5) == -1.);
   assert(detour::chooseSide({2, 1}, {1, 3}, -.5, 0.) == 1.);
   assert(detour::chooseSide({2, 1}, {2, 1}, -.5, 0.) == -1.);
   for (double side : {-1., 1.}) {

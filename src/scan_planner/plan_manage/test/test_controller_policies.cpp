@@ -427,12 +427,12 @@ void test_oncoming_dynamic_threat_suppresses_midroute_pivot() {
   for (const bool already_pivoting : {false, true}) {
     assert(pivot.should_pivot(already_pivoting, true, false, false, false, false,
                               true, 1., 1.3, .1, .1, .05));
-    assert(!pivot.should_pivot(already_pivoting, true, false, false, false, false,
-                               true, 1., 1.3, .1, .1, .05, threat));
   }
-  // An oncoming threat interrupts a moderate pivot but preserves a large turn.
+  // A threat prevents entry, but cannot interrupt a turn above the entry threshold.
+  assert(!pivot.should_pivot(false, true, false, false, false, false,
+                             true, 1., 1.3, .1, .1, .05, threat));
   assert(pivot.should_pivot(true, true, false, false, false, false,
-                            true, 1., 2.0, .1, .1, .05, threat));
+                            true, 1., 1.2, .1, .1, .05, threat));
   assert(!pivot.should_pivot(true, true, false, false, false, false,
                              true, 1., 0.7, .1, .1, .05, threat));
   assert(pivot.should_pivot(true, true, true, false, true, false,

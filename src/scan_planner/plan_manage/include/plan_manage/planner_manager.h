@@ -45,6 +45,7 @@ namespace scan_planner
     bool planGlobalTrajWaypoints(const Eigen::Vector3d &start_pos, const Eigen::Vector3d &start_vel, const Eigen::Vector3d &start_acc,
                                  const std::vector<Eigen::Vector3d> &waypoints, const Eigen::Vector3d &end_vel, const Eigen::Vector3d &end_acc);
     // Read-only local-segment repair on the current planning grid (never mutates global_data_ or homotopy lock).
+    bool smoothGlobalWaypoints(std::vector<Eigen::Vector3d>& waypoints, double* out_worst_radius = nullptr);
     std::vector<Eigen::Vector3d> searchGlobalSegment(const Eigen::Vector3d &from, const Eigen::Vector3d &to);
 
     void refreshSearchPreview(const Eigen::Vector3d &position);
@@ -88,7 +89,7 @@ namespace scan_planner
     rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr search_grid_pub_;
     double last_preview_s_{-1.};
     std::vector<Eigen::Vector3d> searchGlobal(const Eigen::Vector3d&, const Eigen::Vector3d&,
-        GlobalSegmentCheck*, bool preview);
+        GlobalSegmentCheck*, bool preview, const std::vector<Eigen::Vector3d>* corridor = nullptr);
     /* main planning algorithms & modules */
     PlanningVisualization::Ptr visualization_;
 

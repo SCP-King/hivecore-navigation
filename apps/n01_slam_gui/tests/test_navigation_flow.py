@@ -87,3 +87,21 @@ def test_execution_reason_describes_final_approach_and_static_drift():
     drift = describe_execution_reason('WAITING_FOR_REPLAN', 'static_pcd_drift_detected')
     assert '静态底图漂移' in drift and '重定位' in drift
     assert '未登记原因' not in drift
+
+
+def test_rear_look_scan_reasons_are_registered():
+    from navigation_flow import describe
+
+    assert describe_execution_reason("REAR_LOOK_SCAN", "") == "正在扫描后方区域"
+    for reason in (
+        "rear_look_scan_start",
+        "rear_look_scanning_rear",
+        "rear_look_confirming_rear_map",
+        "rear_look_scan_complete_replan",
+        "rear_look_swept_volume_occupied",
+        "rear_look_wheel_model_rejected",
+        "rear_look_timeout_replan",
+        "rear_look_leg_gate_blocked",
+        "braking_before_rear_look_scan",
+    ):
+        assert "未登记原因" not in describe(reason)

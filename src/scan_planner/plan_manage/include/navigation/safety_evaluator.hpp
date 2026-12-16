@@ -13,6 +13,8 @@ struct PivotHysteresisPolicy {
   double enter_yaw_rad = 1.15;          // ~66 deg: 4WS turns <66 deg smoothly in Ackermann arc
   double start_align_progress_m = 0.20;
 
+  double oncoming_keep_pivot_rad() const { return std::min(enter_yaw_rad * 0.90, 1.05); }
+
   bool should_pivot(bool currently_pivoting,
                     bool can_pivot,
                     bool at_goal,
@@ -31,7 +33,7 @@ struct PivotHysteresisPolicy {
     if (at_goal || near_goal) return false;
 
     const double abs_err = std::abs(yaw_error);
-    if (oncoming_threat && !(currently_pivoting && abs_err > 1.35)) return false;
+    if (oncoming_threat && !(currently_pivoting && abs_err > oncoming_keep_pivot_rad())) return false;
     // Schmitt trigger latch: once in ALIGN/ROTATING, finish turning down to align_tol!
     if (currently_pivoting && abs_err > align_tol) {
       return true;

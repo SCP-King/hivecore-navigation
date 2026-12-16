@@ -75,7 +75,8 @@ namespace scan_planner
       bool allow_start_clear=false, double start_clear_radius=0.40,
       bool allow_goal_clear=false, double goal_clear_radius=0.40,
       nav_msgs::msg::OccupancyGrid* preview=nullptr, bool has_reference=false,
-      const std::function<bool(double, double)>& is_outside_known = nullptr)
+      const std::function<bool(double, double)>& is_outside_known = nullptr,
+      const std::vector<Eigen::Vector3d>* corridor = nullptr)
   {
     if(error)error->clear();
     const auto fail=[&](const char* reason){if(error)*error=reason;return std::vector<Eigen::Vector3d>{};};
@@ -323,6 +324,58 @@ namespace scan_planner
                    min_z, max_z);
       return fail(is_blocked(start_id)?"start_occupied":"goal_occupied");
     }
+    // Freeze the soft envelope to the original corridor before rounding corners.
+    const auto mark_corridor = [&](int id) {
+      if (id >= 0 && circumscribed_inflated[id]) circumscribed_inflated[id] = 2;
+    };
+    auto make_segment_check = [&]() -> GlobalSegmentCheck {
+      return [index, width, height, resolution, inflation, footprint_polygon,
+           hard=std::move(inflated), unknown=std::move(unknown_blocked),
+           envelope=std::move(circumscribed_inflated), obstacles=std::move(occupied)]
+          (const Eigen::Vector3d &a, const Eigen::Vector3d &b) {
+        const Eigen::Vector2d delta = (b-a).head<2>();
+        const int steps = std::max(2, int(std::ceil(delta.norm()/(resolution*0.5))));
+        std::vector<Eigen::Vector2i> offsets;
+        int previous = -1;
+        for (int i=0; i<=steps; ++i) {
+          const Eigen::Vector2d p = a.head<2>() + (double(i)/steps)*delta;
+          const int id = index(p.x(), p.y());
+          if (id < 0 || hard[id] || unknown[id] || envelope[id] == 1) return false;
+          if (id == previous || !envelope[id] || footprint_polygon.empty()) continue;
+          previous = id;
+          // Outside the outer disk every orientation is collision-free.
+          // Inside, rasterize the actual tangent without heading quantization.
+          if (offsets.empty()) {
+            const Eigen::Rotation2Dd rotation(std::atan2(delta.y(),delta.x()));
+            auto polygon = footprint_polygon;
+            for (auto &v : polygon) v = rotation*v;
+            offsets = plan_env_detail::polygonOffsets(polygon, inflation, resolution);
+          }
+          for (const auto &v : offsets) {
+            const int x = id%width + v.x(), y = id/width + v.y();
+            if (x>=0 && x<width && y>=0 && y<height && obstacles[y*width+x]) return false;
+          }
+        }
+        return true;
+      };
+    };
+    if (corridor) {
+      // Reuse the inflated grid without searching for a replacement route.
+      if (!corridor->empty()) {
+        mark_corridor(index(corridor->front().x(), corridor->front().y()));
+        for (size_t k = 1; k < corridor->size(); ++k) {
+          const Eigen::Vector2d a = (*corridor)[k - 1].head<2>();
+          const Eigen::Vector2d delta = (*corridor)[k].head<2>() - a;
+          const int steps = std::max(1, int(std::ceil(delta.norm() / (resolution * 0.5))));
+          for (int i = 1; i <= steps; ++i) {
+            const Eigen::Vector2d p = a + (double(i) / steps) * delta;
+            mark_corridor(index(p.x(), p.y()));
+          }
+        }
+      }
+      if (free_check) *free_check = make_segment_check();
+      return {};
+    }
     const int gx = goal_id % width, gy = goal_id / width;
     const auto heuristic = [gx, gy, width](int id) {
       const int x = id % width, y = id / width;
@@ -389,40 +442,8 @@ namespace scan_planner
     path.front() = start;
     path.back() = end;
 
-    // Only original corridor cells may use the soft envelope. Keep this
-    // mask fixed across smoothing iterations to prevent gradual corner cuts.
-    for (int id : ids)
-      if (circumscribed_inflated[id]) circumscribed_inflated[id] = 2;
-    GlobalSegmentCheck segment_free =
-        [index, width, height, resolution, inflation, footprint_polygon,
-         hard=std::move(inflated), unknown=std::move(unknown_blocked),
-         envelope=std::move(circumscribed_inflated), obstacles=std::move(occupied)]
-        (const Eigen::Vector3d &a, const Eigen::Vector3d &b) {
-      const Eigen::Vector2d delta = (b-a).head<2>();
-      const int steps = std::max(2, int(std::ceil(delta.norm()/(resolution*0.5))));
-      std::vector<Eigen::Vector2i> offsets;
-      int previous = -1;
-      for (int i=0; i<=steps; ++i) {
-        const Eigen::Vector2d p = a.head<2>() + (double(i)/steps)*delta;
-        const int id = index(p.x(), p.y());
-        if (id < 0 || hard[id] || unknown[id] || envelope[id] == 1) return false;
-        if (id == previous || !envelope[id] || footprint_polygon.empty()) continue;
-        previous = id;
-        // Outside the outer disk every orientation is collision-free.
-        // Inside, rasterize the actual tangent without heading quantization.
-        if (offsets.empty()) {
-          const Eigen::Rotation2Dd rotation(std::atan2(delta.y(),delta.x()));
-          auto polygon = footprint_polygon;
-          for (auto &v : polygon) v = rotation*v;
-          offsets = plan_env_detail::polygonOffsets(polygon, inflation, resolution);
-        }
-        for (const auto &v : offsets) {
-          const int x = id%width + v.x(), y = id/width + v.y();
-          if (x>=0 && x<width && y>=0 && y<height && obstacles[y*width+x]) return false;
-        }
-      }
-      return true;
-    };
+    for (int id : ids) mark_corridor(id);
+    auto segment_free = make_segment_check();
 
     // Collapse the dense one-cell-per-0.05m A* path into collision-free
     // waypoints spaced up to `waypoint_spacing` apart.  minSnapTraj builds a
@@ -513,10 +534,11 @@ namespace scan_planner
   // This is a local corner-rounding pass; it cannot move a point through an
   // obstacle and does not replace the later min-snap trajectory.
   bool smoothGlobalPath(std::vector<Eigen::Vector3d>& path, double min_turn_radius,
-                        const GlobalSegmentCheck& segment_free)
+                        const GlobalSegmentCheck& segment_free, double* out_worst_radius = nullptr)
   {
-    if (path.size() < 3 || !(min_turn_radius > 0.)) return true;
-    for (int iter=0; iter<40; ++iter) {
+    if (out_worst_radius) *out_worst_radius = 1e9;
+    if (path.size() < 3) return true;
+    for (int iter=0; min_turn_radius > 0. && iter<40; ++iter) {
       bool changed=false;
       for (size_t i=1;i+1<path.size();++i) {
         Eigen::Vector3d cand=0.25*path[i-1]+0.5*path[i]+0.25*path[i+1];
@@ -526,9 +548,7 @@ namespace scan_planner
       }
       if (!changed) break;
     }
-    // Reject a path that still contains a tighter corner than the chassis
-    // can track. The caller reports this as a global curvature failure.
-    double worst_k=0.;
+    double worst_radius = 1e9;
     for (size_t i=1;i+1<path.size();++i) {
       const Eigen::Vector3d a=path[i-1], b=path[i], c=path[i+1];
       const double ab=(b-a).head<2>().norm(), bc=(c-b).head<2>().norm(), ca=(c-a).head<2>().norm();
@@ -536,12 +556,13 @@ namespace scan_planner
       const double area=std::abs((b.x()-a.x())*(c.y()-a.y())-(b.y()-a.y())*(c.x()-a.x()))/2.;
       if (area<1e-9) continue;
       const double radius=ab*bc*ca/(4.0*area);
-      if (radius < min_turn_radius) worst_k=std::max(worst_k,1.0/radius);
+      worst_radius = std::min(worst_radius, radius);
     }
-    if (worst_k > 0.) {
+    if (out_worst_radius) *out_worst_radius = worst_radius;
+    if (worst_radius < min_turn_radius) {
       RCLCPP_WARN(rclcpp::get_logger("path_searching"),
         "Global polyline curvature: worst_radius=%.3f m (limit %.3f m; accepted for 4WS pivot-capable chassis)",
-        1.0 / worst_k, min_turn_radius);
+        worst_radius, min_turn_radius);
     }
     return true;
   }
@@ -986,7 +1007,7 @@ namespace scan_planner
 
   std::vector<Eigen::Vector3d> SCANPlannerManager::searchGlobal(
       const Eigen::Vector3d &start_pos, const Eigen::Vector3d &end_pos,
-      GlobalSegmentCheck* free_check, bool preview)
+      GlobalSegmentCheck* free_check, bool preview, const std::vector<Eigen::Vector3d>* corridor)
   {
     grid_map_->refreshGlobalGrid();
     grid_map_->rebuildPlanningGrid();
@@ -1025,7 +1046,7 @@ namespace scan_planner
           start_pos, end_pos, grid_map_->getFootprintCenters(), grid_map_->getGroundCutoffPlane(),
           grid_map_->usesStaticReferenceCost(),grid_map_->getLocalMinimum(),grid_map_->getLocalMaximum(),grid_map_->bodyFootprint(),(grid_map_->usesRealtimeReference()||grid_map_->extendsReferenceToGoal()),preview ? nullptr : &last_global_error_,grid_map_->getUnconfirmedPoints(),free_check,
           true,0.35,false,0.40,preview ? &grid : nullptr,
-          planning_ready || grid_map_->hasStaticSource(), is_outside_known);
+          planning_ready || grid_map_->hasStaticSource(), is_outside_known, corridor);
     static thread_local StageTiming astar;
     if (!preview) astar.record(node_->get_logger(), "astar", StageTiming::elapsed(search_start));
     if (preview && !grid.data.empty()) {
@@ -1043,6 +1064,15 @@ namespace scan_planner
       search_grid_pub_->publish(grid);
     }
     return path;
+  }
+
+  bool SCANPlannerManager::smoothGlobalWaypoints(std::vector<Eigen::Vector3d>& waypoints,
+                                                 double* out_worst_radius)
+  {
+    if (waypoints.size() < 2 || !grid_map_ || !grid_map_->footprintReady()) return false;
+    GlobalSegmentCheck free;
+    searchGlobal(waypoints.front(), waypoints.back(), &free, false, &waypoints);
+    return free && smoothGlobalPath(waypoints, pp_.min_turn_radius_, free, out_worst_radius);
   }
 
   std::vector<Eigen::Vector3d> SCANPlannerManager::searchGlobalSegment(

@@ -1,6 +1,7 @@
 #include "plan_env/stage_timing.hpp"
 // The only production navigation command owner. No path search runs here.
 #include <navigation/controller_policies.hpp>
+#include <string_view>
 #include <navigation/tracking.hpp>
 #include <chassis/chassis_kinematics.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -56,8 +57,8 @@ struct ControllerTuning {
   double candidate_max_offset_m = 0.60;
 
   // Alignment & 4WS steering smoothness
-  double cruise_pivot_yaw_rad = 1.35;         // ~77 deg in-place pivot threshold
   double mid_route_align_tol_rad = 0.18;      // ~10 deg alignment completion tolerance
+  double cruise_pivot_yaw_rad = 1.35;         // ~77 deg in-place pivot threshold
   double start_align_progress_m = 0.20;
   double steering_scale_floor = 0.45;
   double w_slew_rate_radps2 = 0.65;           // gentle angular acceleration limit to eliminate wheel whip
@@ -1255,19 +1256,20 @@ class NavigationController : public rclcpp::Node {
     return true;
   }
 
-  bool sweep_delta(double d) {
+  bool sweep_delta(double d, ClearanceFailure* out_failure = nullptr) {
+    if (out_failure) *out_failure = {};
     if (!packet_) return false;
     const double age = (now() - rclcpp::Time(packet_->rotation_stamp)).seconds();
     if (!packet_->rotation_observed || age < -.1 || age > live_limit("feedback.scene_max_age_s")) return false;
     int count = std::max(1, int(std::ceil(std::abs(d) / .035)));
     const double rho = scene_snapshot_.valid() ? scene_snapshot_.footprint_radius() : 0.;
     for (int i = 0; i <= count; i++)
-      if (!clear(x_, y_, yaw_ + d * i / count, rho * std::abs(d) / count / 2)) return false;
+      if (!clear(x_, y_, yaw_ + d * i / count, rho * std::abs(d) / count / 2, out_failure)) return false;
     return true;
   }
 
-  bool sweep(double target) {
-    return sweep_delta(wrap(target - yaw_));
+  bool sweep(double target, ClearanceFailure* out_failure = nullptr) {
+    return sweep_delta(wrap(target - yaw_), out_failure);
   }
 
   // Pick a safe in-place yaw that brings the rear ±15 deg LiDAR blind zone into
@@ -1805,7 +1807,31 @@ class NavigationController : public rclcpp::Node {
       reason = "braking before alignment";
       return;
     }
-    if (sweep(target_yaw)) {
+    ClearanceFailure sweep_fail;
+    const double short_err = wrap(target_yaw - yaw_);
+    double err = short_err;
+    bool certified = sweep(target_yaw, &sweep_fail);
+    if (!explicit_w.has_value()) {
+      const bool keep_direction = std::abs(short_err) > 2.4 && short_err * pivot_dir_ < 0.;
+      const double opp_err = short_err > 0. ? short_err - 2. * M_PI : short_err + 2. * M_PI;
+      if ((!certified || keep_direction) && sweep_delta(opp_err)) {
+        err = opp_err;
+        certified = true;
+      } else if (!certified && sweep_fail.cause) {
+        const std::string_view cause(sweep_fail.cause);
+        if (cause == "footprint_unobserved" || cause == "center_unobserved") {
+          for (double arc : {M_PI / 2., M_PI / 3.}) {
+            const double step = std::copysign(std::min(std::abs(short_err), arc), short_err);
+            if (sweep_delta(step)) {
+              err = step;
+              certified = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (certified) {
       double eff_wmax = wmax_;
       if (fine_dock_pivot || arrival_zone_) {
         const double error = std::abs(wrap(target_yaw - yaw_));
@@ -1816,18 +1842,18 @@ class NavigationController : public rclcpp::Node {
       if (explicit_w.has_value()) {
         requested = navigation::limit(*explicit_w, eff_wmax);
       } else {
-        double err = wrap(target_yaw - yaw_);
-        if (pivot_dir_ != 0 && std::abs(err) > 2.4) {
-          if (err * pivot_dir_ < 0.) err += (pivot_dir_ > 0 ? 2. * M_PI : -2. * M_PI);
-        } else if (std::abs(err) > 1e-3) {
-          pivot_dir_ = (err >= 0. ? 1 : -1);
-        }
+        if (std::abs(err) > 1e-3) pivot_dir_ = err > 0. ? 1 : -1;
         requested = navigation::limit(1.2 * err, eff_wmax);
       }
       // Smooth slew-rate ramp for in-place pivot: eliminates 0 -> +-0.22 rad/s
       // single-tick jumps (11 rad/s^2) while clearing the 0.01 rad/s native floor.
       const double max_step = std::max(0.025, kTune.w_slew_rate_radps2 * std::max(0.01, dt));
       const double ramped_w = std::clamp(requested, w_ - max_step, w_ + max_step);
+      if (!explicit_w && ramped_w * err < 0.) {
+        w = 0.;
+        reason = "braking before alignment";
+        return;
+      }
       double feasible = 0.;
       if (model_limited(0., ramped_w, feasible) && std::abs(feasible) > .01) {
         w = feasible;
@@ -2608,6 +2634,27 @@ class NavigationController : public rclcpp::Node {
           last_liveness_reset_s_ = began;
           reset_recovery_locks();
         }
+        std::optional<double> pending_pivot;
+        if ((state_ == "ROTATING" || state_ == "ALIGN") && !ready &&
+            scene_fresh_for_reverse && legs_home() && have_pose_ && packet_) {
+          if (arrival_zone_ && final_yaw_) {
+            pending_pivot = packet_->goal_yaw;
+          } else if (curve_) {
+            const double cur_s = std::max(progress_s_, curve_->nearest(x_, y_));
+            double route_yaw = curve_->at(cur_s).yaw;
+            if (curve_->length - cur_s > .30) {
+              const auto look = curve_->at(std::min(curve_->length, cur_s + kTune.pivot_chord_lookahead_m));
+              if (std::hypot(look.x - x_, look.y - y_) >= kTune.pivot_chord_min_dist_m)
+                route_yaw = std::atan2(look.y - y_, look.x - x_);
+            }
+            if (!suppress_pivot_oncoming ||
+                std::abs(wrap(route_yaw - yaw_)) > pivot_policy_.oncoming_keep_pivot_rad()) {
+              const double distance = std::hypot(packet_->goal.x - x_, packet_->goal.y - y_);
+              pending_pivot = !arrival_zone_ && distance <= final_approach_radius_
+                  ? std::atan2(packet_->goal.y - y_, packet_->goal.x - x_) : route_yaw;
+            }
+          }
+        }
         if (state_ == "SAFETY_HOLD" && safety_hold_reason_ == "replan_timeout" &&
             began - last_trajectory_response_rx_ >= watchdog_replan_s_) {
           v = w = 0.;
@@ -2621,31 +2668,11 @@ class NavigationController : public rclcpp::Node {
           handle_reversing(legs_home(), began, v, w, reason);
         } else if (state_ == "REAR_LOOK_SCAN" && scene_fresh_for_reverse) {
           handle_rear_look_scan(legs_home(), began, v, w, reason);
-        } else if ((state_ == "ROTATING" || state_ == "ALIGN") && !ready && !suppress_pivot_oncoming &&
-                   scene_fresh_for_reverse && legs_home() && have_pose_ && packet_ &&
-                   (curve_ || (arrival_zone_ && final_yaw_))) {
-          // Keep in-place pivot uninterrupted when a transient candidate trajectory
-          // packet is marked invalid while turning (e.g. a_star_init_zero_paths):
-          // rotational safety is independently certified by sweep(desired) on the
-          // fresh live scene_snapshot_ + full-azimuth rotation scan.
-          double desired = yaw_;
-          double align_tol = kTune.mid_route_align_tol_rad;
-          if (arrival_zone_ && final_yaw_) {
-            desired = packet_->goal_yaw;
-            align_tol = final_yaw_tolerance_;
-          } else if (curve_) {
-            const double cur_s = std::max(progress_s_, curve_->nearest(x_, y_));
-            double route_yaw = curve_->at(cur_s).yaw;
-            if (curve_->length - cur_s > .30) {
-              const auto look = curve_->at(std::min(curve_->length, cur_s + kTune.pivot_chord_lookahead_m));
-              if (std::hypot(look.x - x_, look.y - y_) >= kTune.pivot_chord_min_dist_m)
-                route_yaw = std::atan2(look.y - y_, look.x - x_);
-            }
-            const double distance = std::hypot(packet_->goal.x - x_, packet_->goal.y - y_);
-            const bool near_goal = !arrival_zone_ && distance <= final_approach_radius_;
-            const double approach_heading = std::atan2(packet_->goal.y - y_, packet_->goal.x - x_);
-            desired = near_goal ? approach_heading : route_yaw;
-          }
+        } else if (pending_pivot) {
+          // A fresh scene can certify rotation while a replacement route is pending.
+          const double desired = *pending_pivot;
+          const double align_tol = arrival_zone_ && final_yaw_ ? final_yaw_tolerance_
+                                                               : kTune.mid_route_align_tol_rad;
           if (std::abs(wrap(desired - yaw_)) <= align_tol) {
             state_ = "SETTLING";
             settle_since_ = 0.;

@@ -1525,6 +1525,7 @@ namespace scan_planner
       if(seg.size() < 2) continue;
       std::vector<Eigen::Vector3d> combined;
       combined.reserve(static_cast<size_t>(n_samples) + seg.size());
+      combined.push_back(odom_pos_);
       if (!anchor_at_odom) {
         for (int k = nearest + 1; k <= i0; ++k) combined.push_back(global_path_samples_[k]);
       }
@@ -1532,7 +1533,10 @@ namespace scan_planner
       if (i1 + 1 < n_samples) {
         combined.insert(combined.end(), global_path_samples_.begin() + i1 + 1, global_path_samples_.end());
       }
-      if (combined.empty()) continue;
+      double worst_r;
+      if (!planner_manager_->smoothGlobalWaypoints(combined, &worst_r)) continue;
+      if (expand < 3 && worst_r < 0.5 * planner_manager_->pp_.min_turn_radius_) continue;
+      combined.erase(combined.begin());  // planGlobalTrajWaypoints supplies the start.
       if(!planner_manager_->planGlobalTrajWaypoints(odom_pos_,odom_vel_,Eigen::Vector3d::Zero(),
                                                     combined,Eigen::Vector3d::Zero(),Eigen::Vector3d::Zero()))continue;
       force_global_refresh_ = false;
@@ -1703,11 +1707,25 @@ namespace scan_planner
         const Eigen::Vector2d rel = blocking_xy - start_pt_.head<2>();
         const double cross = chord.x() * rel.y() - chord.y() * rel.x();
         const Eigen::Vector3d forward(chord.x() / chord_len, chord.y() / chord_len, 0.);
+        Eigen::Vector3d goal_dir = end_pt_ - odom_pos_;
+        goal_dir.z() = 0.;
+        const double goal_dist = goal_dir.norm();
+        goal_dir = goal_dist < 0.10 ? forward : goal_dir / goal_dist;
+        const double goal_lateral = normal.x() * goal_dir.x() + normal.y() * goal_dir.y();
         auto clearance = [&](double side) {
           detour::Clearance result;
-          for (double d : {0.8, 1.4}) {
-            if (targetOccupancy(odom_pos_ + d * forward + side * 0.55 * normal) == 0)
-              ++result.near_free;
+          const Eigen::Vector3d offset = odom_pos_ + side * 0.55 * normal;
+          for (double d : {0.4, 0.8, 1.2, 1.6, 2.0}) {
+            if (targetOccupancy(offset + d * forward) != 0) break;
+            ++result.near_free;
+          }
+          const Eigen::Vector3d entry = offset + 0.6 * forward;
+          result.goal_free = true;
+          for (double g : {0.4, 0.8, 1.2}) {
+            if (targetOccupancy(entry + g * goal_dir) != 0) {
+              result.goal_free = false;
+              break;
+            }
           }
           for (double off : {0.45, 0.70, 0.95}) {
             if (targetOccupancy(local_target_pt_ + side * off * normal) == 0)
@@ -1716,7 +1734,7 @@ namespace scan_planner
           return result;
         };
         const double heading_lateral = normal.x() * std::cos(odom_yaw) + normal.y() * std::sin(odom_yaw);
-        detour_side_ = detour::chooseSide(clearance(1.), clearance(-1.), heading_lateral, cross);
+        detour_side_ = detour::chooseSide(clearance(1.), clearance(-1.), heading_lateral, cross, goal_lateral);
         publishPlanningStatus("LOCAL_DETOUR", "decoupled_lateral_detour");
       }
 
