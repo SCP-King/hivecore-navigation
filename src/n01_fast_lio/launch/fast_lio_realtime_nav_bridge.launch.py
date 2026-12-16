@@ -33,12 +33,14 @@ def generate_launch_description():
             "pose_topic": "/robot_pose", "status_topic": "/loc_status",
             "map_frame": "map", "fastlio_map_frame": "n01_fast_lio_map",
             "base_frame": "base_link", "imu_frame": "imu_link",
+            "operation_mode": LaunchConfiguration("operation_mode"),
             "require_alignment": False, "publish_tf": True,
         }],
     )
     adapter = Node(
         package="n01_live_navigation", executable="n01_localization_adapter",
         name="n01_localization_adapter", output="screen",
+        condition=IfCondition(LaunchConfiguration("enable_nav_bridge")),
         parameters=[{
             "status_input_topic": "/loc_status",
             "status_output_topic": "/n01/localization/status",
@@ -73,9 +75,10 @@ def generate_launch_description():
     return LaunchDescription([
         wheels,
         DeclareLaunchArgument("use_sim_time", default_value="false"),
+        DeclareLaunchArgument("operation_mode", default_value="realtime"),
         DeclareLaunchArgument(
             "enable_nav_bridge", default_value="true",
-            description=("Start n01_live_scan_bridge and n01_ground_reference. "
+            description=("Start n01_localization_adapter, n01_live_scan_bridge and n01_ground_reference. "
                          "Disable for low-CPU pure mapping; realtime remains "
                          "backward compatible by default.")),
         DeclareLaunchArgument(

@@ -21,9 +21,9 @@ class VoxelGaussianMap {
   bool load(const std::string &pcd_path, std::string *error=nullptr);
   std::pair<Eigen::Isometry3d, AlignmentMetrics> align(
       const PointVector &scan_pts, const Eigen::Isometry3d &init_pose,
-      bool coarse_to_fine=true, bool allow_z_adjust=true) const;
+      bool coarse_to_fine=true, bool allow_z_adjust=true, bool tracking_mode=false) const;
   AlignmentMetrics evaluateContinuous(const PointVector &scan_pts,
-                                      const Eigen::Isometry3d &pose) const;
+                                      const Eigen::Isometry3d &pose, bool tracking_mode=false) const;
   double localFloorZ(double x, double y) const;
   double scanFloorZ(const PointVector &scan) const;
   const PointVector &rawPoints() const { return raw_points_; }
@@ -32,7 +32,7 @@ class VoxelGaussianMap {
   Eigen::Vector3d minBound() const { return min_bound_; }
   Eigen::Vector3d maxBound() const { return max_bound_; }
   struct GridMap {
-    double voxel{0.25};
+    double voxel{0.15};
     int ox{0}, oy{0}, oz{0}, nx{0}, ny{0}, nz{0};
     std::vector<int32_t> index_grid;
     std::vector<VoxelGaussian, Eigen::aligned_allocator<VoxelGaussian>> voxels;

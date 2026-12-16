@@ -17,6 +17,10 @@ def generate_launch_description():
             FindPackageShare("n01_fast_lio"), "launch", "fast_lio_mapping.launch.py"
         ])),
         launch_arguments={
+            "publish_map": "false",
+            "pcd_save_en": "false",
+            "publish_path": "false",
+            "filter_size_surf": "0.25",
             "map_frame_id": "n01_fast_lio_map",
             "rviz": LaunchConfiguration("rviz"),
             "map_file_path": LaunchConfiguration("map_file_path"),
@@ -89,6 +93,7 @@ def generate_launch_description():
             "imu_frame": "imu_link",
             "alignment_topic": "/n01/fast_lio/map_alignment",
             "relocalization_status_topic": "/n01/fast_lio/relocalization_status",
+            "operation_mode": "localization",
             "require_alignment": True,
             "publish_tf": True,
         }],

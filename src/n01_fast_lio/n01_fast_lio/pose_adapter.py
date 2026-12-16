@@ -1,10 +1,10 @@
-"""FAST-LIO2 -> N-01 localization contract adapter.
+"""FAST-LIO2 -> N-01 pose and status contract adapter.
 
 FAST-LIO2 publishes its own map->imu_link odometry and does not publish TF.
 This adapter composes that pose with the existing static TF chain
-(imu_link -> base_link) and publishes the N-01 localization contract:
+(imu_link -> base_link) and publishes the N-01 pose and status contract:
   /robot_pose (map -> base_link)
-  /loc_status (synthetic tracking status while FAST-LIO is running)
+  /mapping_status in mapping mode, /loc_status otherwise
   map -> base_link TF
 It never broadcasts map->imu_link, so the existing TF tree keeps one parent.
 """
@@ -28,6 +28,11 @@ try:
     from hivecore_slam3d_lite_localization.msg import LocStatus
 except Exception:  # pragma: no cover - build environment without vendor msgs
     LocStatus = None
+
+try:
+    from hivecore_slam3d_lite_mapping.msg import MappingStatus
+except Exception:  # pragma: no cover - build environment without vendor msgs
+    MappingStatus = None
 
 
 def _qmul(a, b):
@@ -64,6 +69,8 @@ class FastLioPoseAdapter(Node):
         super().__init__("n01_fast_lio_pose_adapter")
         self.declare_parameter("input_topic", "/n01/fast_lio/odometry")
         self.declare_parameter("pose_topic", "/robot_pose")
+        self.declare_parameter("operation_mode", "localization")
+        self.declare_parameter("mapping_status_topic", "/mapping_status")
         self.declare_parameter("status_topic", "/loc_status")
         self.declare_parameter("map_frame", "map")
         self.declare_parameter("fastlio_map_frame", "n01_fast_lio_map")
@@ -81,7 +88,10 @@ class FastLioPoseAdapter(Node):
         self.fastlio_map_frame = str(self.get_parameter("fastlio_map_frame").value)
         self.base_frame = str(self.get_parameter("base_frame").value)
         self.imu_frame = str(self.get_parameter("imu_frame").value)
-        self.require_alignment = bool(self.get_parameter("require_alignment").value)
+        mode = str(self.get_parameter("operation_mode").value).strip().lower()
+        self.operation_mode = mode if mode in ("mapping", "realtime") else "localization"
+        self.require_alignment = (self.operation_mode != "mapping" and
+                                  bool(self.get_parameter("require_alignment").value))
         self.publish_tf = bool(self.get_parameter("publish_tf").value)
         self.wheel_zupt_enabled = bool(
             self.get_parameter("wheel_zupt_enabled").value)
@@ -101,7 +111,12 @@ class FastLioPoseAdapter(Node):
         self.pose_pub = self.create_publisher(
             Odometry, str(self.get_parameter("pose_topic").value), 10)
         self.status_pub = None
-        if LocStatus is not None:
+        self.mapping_status_pub = None
+        if self.operation_mode == "mapping":
+            if MappingStatus is not None:
+                self.mapping_status_pub = self.create_publisher(
+                    MappingStatus, str(self.get_parameter("mapping_status_topic").value), 10)
+        elif LocStatus is not None:
             self.status_pub = self.create_publisher(
                 LocStatus, str(self.get_parameter("status_topic").value), 10)
         self.tf_pub = TransformBroadcaster(self) if self.publish_tf else None
@@ -120,9 +135,9 @@ class FastLioPoseAdapter(Node):
         self.received = 0
         self.published = 0
         self.tf_misses = 0
-        self.get_logger().warn(
-            "FAST-LIO2 N-01 adapter: map->base_link composition; "
-            "tracking is gated by fresh relocalization status")
+        self.get_logger().info(
+            f"FAST-LIO2 N-01 adapter: operation_mode={self.operation_mode}, "
+            f"require_alignment={self.require_alignment}")
 
     def _compose(self, msg):
         if msg.header.frame_id.lstrip("/") != self.fastlio_map_frame:
@@ -221,6 +236,15 @@ class FastLioPoseAdapter(Node):
             <= self.max_reloc_status_age
         )
 
+    def _publish_mapping_status(self, session: str) -> None:
+        if self.mapping_status_pub is None:
+            return
+        status = MappingStatus()
+        status.header.stamp = self.get_clock().now().to_msg()
+        status.header.frame_id = self.map_frame
+        status.session = session
+        self.mapping_status_pub.publish(status)
+
     def _publish_status(self, session: str, reloc_ok: bool, fitness: float) -> None:
         if self.status_pub is None:
             return
@@ -237,7 +261,10 @@ class FastLioPoseAdapter(Node):
         self.received += 1
         composed = self._compose(msg)
         if composed is None:
-            self._publish_status("relocalization", False, 0.0)
+            if self.operation_mode == "mapping":
+                self._publish_mapping_status("idle")
+            else:
+                self._publish_status("relocalization", False, 0.0)
             return
         p_fast, q_fast, src = composed
         if self.require_alignment and (
@@ -291,6 +318,9 @@ class FastLioPoseAdapter(Node):
             tf.transform.rotation.z = q_base[2]
             tf.transform.rotation.w = q_base[3]
             self.tf_pub.sendTransform(tf)
+        if self.operation_mode == "mapping":
+            self._publish_mapping_status("mapping")
+            return
         fitness = (self.relocalization_rmse if self.require_alignment else 0.0)
         self._publish_status("tracking", True, fitness)
 

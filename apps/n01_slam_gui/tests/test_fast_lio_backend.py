@@ -65,6 +65,35 @@ def test_fast_lio_body_cloud_is_throttled_and_only_falls_back_when_vendor_stale(
     assert len(decoded) == 1
 
 
+def test_fast_lio_mapping_refreshes_map_cloud_during_decode_throttle(monkeypatch):
+    gui = _gui()
+    worker = gui.RosWorker()
+    received = []
+    decoded = []
+    points = np.ones((20, 3))
+    msg = SimpleNamespace(header=SimpleNamespace(frame_id="n01_fast_lio_map"))
+    monkeypatch.setattr(gui, "PROCS", SimpleNamespace(desk_mode="fast_lio_mapping"))
+    monkeypatch.setattr(gui, "STATE", SimpleNamespace(
+        lock=gui.STATE.lock, loc={"session": "tracking"}, cloud_seq=0, recv=received.append))
+    monkeypatch.setattr(gui, "pc2_to_xyz", lambda msg: decoded.append(msg) or points)
+
+    worker._on_cloud(msg)
+    assert received == ["cloud_map"]
+    assert decoded == [msg]
+    assert gui.STATE.cloud_pts is points
+    assert gui.STATE.cloud_frame == "n01_fast_lio_map"
+
+    worker._on_cloud(msg)
+    assert received == ["cloud_map", "cloud_map"]
+    assert decoded == [msg]
+
+    gui.PROCS.desk_mode = "loc"
+    worker._cloud_decode_ts = {}
+    worker._on_cloud(msg)
+    assert received == ["cloud_map", "cloud_map"]
+    assert decoded == [msg]
+
+
 def test_fast_lio_localization_map_cloud_is_ignored_and_display_stays_localization(monkeypatch):
     gui = _gui()
     worker = gui.RosWorker()
@@ -87,3 +116,41 @@ def test_fast_lio_localization_map_cloud_is_ignored_and_display_stays_localizati
         "自动", navigation_live=True, mapping_live=True,
         localization_live=True, localization_locked=True,
     ) == "导航栅格"
+
+
+def test_external_mapper_accepts_cloud_without_saving_tracking_pose(monkeypatch):
+    gui = _gui()
+    received, saved = [], []
+    monkeypatch.setattr(gui, "PROCS", SimpleNamespace(desk_mode=""))
+    monkeypatch.setattr(gui, "STATE", SimpleNamespace(
+        lock=gui.STATE.lock, mapping={"session": "mapping"}, loc={"session": "tracking"},
+        age_of=lambda key: 0.1 if key == "mapping_status" else 10.0,
+        pose=(1, 2, 3), cloud_seq=0, recv=received.append))
+    monkeypatch.setattr(gui, "pc2_to_xyz", lambda msg: np.ones((20, 3)))
+    monkeypatch.setattr(gui, "loc_converged", lambda *args: True)
+    monkeypatch.setattr(gui, "UI", {"map_path": SimpleNamespace(value="test.pcd")})
+    monkeypatch.setitem(gui._AUTO_RELOC_STATE, "last_saved_s", 0.0)
+    monkeypatch.setattr(gui._LAST_POSE_STORE, "save", lambda *args: saved.append(args))
+
+    assert gui.effective_session_mode() == "mapping"
+    gui.RosWorker()._on_cloud(SimpleNamespace(header=SimpleNamespace(frame_id="n01_fast_lio_map")))
+    assert received == ["cloud_map"]
+    assert gui.STATE.cloud_frame == "n01_fast_lio_map"
+    gui._persist_last_reliable_pose()
+    assert not saved
+
+
+def test_fast_lio_mapping_status_contract():
+    root = APP_DIR.parents[1]
+    script = (root / "scripts/runtime/start_fast_lio_gui_backend.sh").read_text()
+    assert "operation_mode:=mapping" in script.split("  mapping)")[1].split(";;")[0]
+    package = root / "src/n01_fast_lio"
+    launch = (package / "launch/fast_lio_realtime_nav_bridge.launch.py").read_text()
+    assert '"operation_mode": LaunchConfiguration("operation_mode")' in launch
+    adapter = (package / "n01_fast_lio/pose_adapter.py").read_text()
+    mapping, localization = adapter.split('if self.operation_mode == "mapping":', 1)[1].split(
+        "elif LocStatus is not None:", 1)
+    assert "MappingStatus," in mapping and "LocStatus," not in mapping
+    assert "self.status_pub = self.create_publisher" in localization
+    assert 'self._publish_mapping_status("mapping")' in adapter
+    assert "self.mapping_status_pub.publish(status)" in adapter

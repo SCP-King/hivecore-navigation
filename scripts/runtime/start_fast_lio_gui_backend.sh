@@ -29,10 +29,10 @@ case "${MODE}" in
     # Keep pose/status and wheel visualization for the GUI, but omit the two
     # navigation-only point-cloud consumers during pure mapping.
     exec "${N01_LOC_EXEC_PREFIX[@]}" ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py \
-      enable_nav_bridge:=false "$@"
+      operation_mode:=mapping enable_nav_bridge:=false "$@"
     ;;
   realtime)
-    exec "${N01_LOC_EXEC_PREFIX[@]}" ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py "$@"
+    exec "${N01_LOC_EXEC_PREFIX[@]}" ros2 launch n01_fast_lio fast_lio_realtime_nav_bridge.launch.py operation_mode:=realtime "$@"
     ;;
   *)
     echo "usage: $0 {localization|mapping|realtime} [launch arguments...]" >&2

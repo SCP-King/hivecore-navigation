@@ -510,6 +510,35 @@ def publish_motion_events(events) -> None:
             push_log('warn', f'运动事件日志写入失败：{exc}')
 
 
+def effective_session_mode() -> str:
+    age_of = getattr(STATE, "age_of", None)
+
+    def fresh(key):
+        age = age_of(key)
+        return age is not None and age < 4.0
+
+    mapping = getattr(STATE, "mapping", {}).get("session") == "mapping"
+    locating = getattr(STATE, "loc", {}).get("session") in ("tracking", "relocalization")
+    if callable(age_of):
+        if mapping and fresh("mapping_status"):
+            return "mapping"
+        if locating and (fresh("loc_status") or fresh("fast_lio_relocalization")):
+            return "localization"
+    running_fn = getattr(PROCS, "running", None)
+    desk_running = bool(running_fn("desk")) if callable(running_fn) else True
+    desk = getattr(PROCS, "desk_mode", "") if desk_running else ""
+    if desk in ("mapping", "fast_lio_mapping"):
+        return "mapping"
+    if desk in ("loc", "fast_lio_loc"):
+        return "localization"
+    if not callable(age_of):
+        if mapping:
+            return "mapping"
+        if locating:
+            return "localization"
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # ROS 工作线程
 # ---------------------------------------------------------------------------
@@ -1186,18 +1215,15 @@ class RosWorker:
         if PROCS.desk_mode == "fast_lio_loc":
             return
         frame = str(msg.header.frame_id or "").lstrip("/")
-        with STATE.lock:
-            localization_mode = (PROCS.desk_mode in ("loc", "fast_lio_loc")
-                                 or str(STATE.loc.get("session", "")).lower()
-                                 in ("tracking", "relocalization"))
+        localization_mode = (effective_session_mode() == "localization")
         if localization_mode and frame != "map":
             with STATE.lock:
                 STATE.cloud_map_rejected_count = getattr(
                     STATE, "cloud_map_rejected_count", 0) + 1
             return
+        STATE.recv("cloud_map")
         if not self._allow_cloud_decode("cloud_map", 2.0):
             return
-        STATE.recv("cloud_map")
         xyz = pc2_to_xyz(msg)
         with STATE.lock:
             STATE.cloud_pts = xyz
@@ -4276,6 +4302,8 @@ _AUTO_RELOC_STATE = {"running": False, "last_saved_s": 0.0}
 
 def _persist_last_reliable_pose() -> None:
     """Periodically save the last reliable tracking pose for Tier-1 auto-relocalization."""
+    if effective_session_mode() != "localization":
+        return
     now = time.monotonic()
     if now - _AUTO_RELOC_STATE["last_saved_s"] < 5.0:
         return
@@ -5549,15 +5577,9 @@ def _grid_source():
                 getattr(STATE, 'scan_stamp_ns', 0),
                 getattr(STATE, 'scan_body_stamp_ns', 0), live_scan_active)
             STATE.scan_pose_skew_ms = scan_skew_ms
-        loc_session=str(STATE.loc.get('session','')).lower()
-        map_session=str(STATE.mapping.get('session','')).lower()
-        fast_reloc=dict(getattr(STATE,'fast_lio_relocalization',{}) or {})
         task_phase=str(getattr(getattr(STATE,'navigation_task',None),'phase','IDLE'))
         planner_running = any(row.get('name') == '/scan_planner_node' and row.get('count', 0) > 0
                               for row in getattr(STATE, 'node_rows', ()))
-        fast_relocalizer_active = any(
-            row.get('name') == '/n01_fast_lio_relocalizer' and row.get('count', 0) > 0
-            for row in getattr(STATE, 'node_rows', ()))
     if not live_scan_active:live=None
     scan=scan_freshness(getattr(STATE,'nav_scan_stamp_ns',0),time.time())
     now_mono=time.monotonic()
@@ -5568,15 +5590,10 @@ def _grid_source():
     # Liveness must follow data, not only process ownership: SLAM may be started
     # from a terminal, and a GUI-owned process can exist with no map data.
     nav_live=scan['scan_ready'] and fresh('nav_dynamic',3.)
-    mapping_live=(PROCS.running('desk') and
-                  (PROCS.desk_mode in ('mapping','fast_lio_mapping') or map_session=='mapping')) \
-                 or fresh('cloud_map')
-    loc_live=loc_session in ('tracking','relocalization') or fresh('loc_map')
-    explicit_mapping = PROCS.desk_mode in ('mapping','fast_lio_mapping')
-    localization_locked = (
-        PROCS.desk_mode in ('loc','fast_lio_loc')
-        or (not explicit_mapping
-            and (fast_relocalizer_active or bool(fast_reloc.get('valid')))))
+    mode = effective_session_mode()
+    localization_locked = mode == 'localization'
+    mapping_live = mode == 'mapping' or (not mode and fresh('cloud_map'))
+    loc_live = localization_locked or fresh('loc_map')
     # An observed empty room (0) is valid; an entirely unknown (-1) grid is not.
     def grid_has_data(layer):
         return (layer is not None and now_mono-layer[4]<4. and bool(np.any(layer[0]>=0)))
@@ -6295,7 +6312,10 @@ async def draw_3d(force: bool = False) -> None:
     cache["map_3d_busy"] = True
     try:
         body_age, scan_age = STATE.age_of("body_pose"), STATE.age_of("bridge_cloud")
-        in_mapping = False
+        in_mapping = (
+            UI["src"].value == "建图"
+            or (UI["src"].value == "自动" and effective_session_mode() == "mapping")
+        )
         floor_cells = None
         fitted_ground = None
         urdf_xml = None
@@ -6304,10 +6324,6 @@ async def draw_3d(force: bool = False) -> None:
         with STATE.lock:
             static = STATE.loc_pts
             static_seq = STATE.loc_seq
-            in_mapping = (
-                UI["src"].value == "建图"
-                or (UI["src"].value == "自动" and STATE.mapping.get("session") == "mapping")
-            )
             if static is None or not len(static) or in_mapping:
                 static = STATE.cloud_pts
                 static_seq = STATE.cloud_seq

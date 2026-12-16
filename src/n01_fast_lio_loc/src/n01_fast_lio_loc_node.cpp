@@ -80,7 +80,30 @@ class FastLioLocNode final : public rclcpp::Node {
   struct WheelSample{double stamp,vx,vy,wz;};
   struct CloudSample{double stamp{0};PointVector points;};
 
-  void odomCb(const nav_msgs::msg::Odometry::SharedPtr msg){std::lock_guard<std::mutex>l(mu_);const double s=seconds(msg->header.stamp);odom_.push_back({s,msg->twist.twist.angular.z,poseMatrix(msg->pose.pose)});while(!odom_.empty()&&s-odom_.front().stamp>4)odom_.pop_front();}
+  void odomCb(const nav_msgs::msg::Odometry::SharedPtr msg){
+    std::lock_guard<std::mutex> l(mu_);
+    const double s = seconds(msg->header.stamp);
+    const auto pose = poseMatrix(msg->pose.pose);
+    double rate = msg->twist.twist.angular.z;
+    if (!(std::abs(rate) > 1e-6)) {
+      rate = 0.0;
+      if (!odom_.empty()) {
+        const auto &prev = odom_.back();
+        const double dt = s - prev.stamp;
+        if (dt >= 0.01 && dt <= 0.5)
+          rate = wrapAngle(Pose4D::fromIsometry(pose).yaw - Pose4D::fromIsometry(prev.pose).yaw) / dt;
+      }
+    }
+    odom_.push_back({s,rate,pose});
+    while (!odom_.empty() && s-odom_.front().stamp > 4) odom_.pop_front();
+  }
+  double maxRecentWheelYawRate(double stamp) {
+    std::lock_guard<std::mutex> l(mu_);
+    double peak = 0.0;
+    for (const auto &w : wheel_)
+      if (std::abs(w.stamp - stamp) <= 0.25) peak = std::max(peak, std::abs(w.wz));
+    return peak;
+  }
   void wheelCb(const nav_msgs::msg::Odometry::SharedPtr msg){
     // Safety contract: wheel odometry contributes twist only. NEVER read msg->pose, ONLY msg->twist.twist!
     const auto&t=msg->twist.twist;std::lock_guard<std::mutex>l(mu_);const double s=seconds(msg->header.stamp);
@@ -109,13 +132,29 @@ class FastLioLocNode final : public rclcpp::Node {
   void tick(){
     const double now=this->now().seconds();if(now-last_tick_<icp_period_)return;last_tick_=now;CloudSample cl;OdomSample od;if(!map_loaded_){status("WAITING_MAP_OR_INITIALPOSE",load_error_);return;}if(!snapshot(cl,od)){status("ICP_SKIP_ODOM_TIME","no odom within 0.15s of cloud");return;}
     const PointVector pts_grav=gravityLevel(cl.points,od.pose.linear());
-    if(!valid_){autoRelocalize(cl,od,now);return;}if(wheel_aid_&&stationary(cl.stamp)){publishAlignment();status("ICP_SKIP_ZUPT","wheel twist stationary; keeping valid alignment");return;}if(std::abs(od.yaw_rate)>.25){publishAlignment();status("ICP_SKIP_ROTATING","FAST-LIO yaw rate exceeds 0.25 rad/s");return;}
-    Eigen::Isometry3d predicted_grav=T_map_fastlio_*Eigen::Translation3d(od.pose.translation());auto a=map_.align(pts_grav,predicted_grav,false,false);Pose4D pp=Pose4D::fromIsometry(predicted_grav),np=Pose4D::fromIsometry(a.first);const double jump=std::hypot(np.x-pp.x,np.y-pp.y),dyaw=std::abs(wrapAngle(np.yaw-pp.yaw));
+    if(!valid_){autoRelocalize(cl,od,now);return;}
+    if (std::abs(od.yaw_rate) > 0.25 || (wheel_aid_ && maxRecentWheelYawRate(cl.stamp) > 0.25)) {
+      publishAlignment();
+      status("ICP_SKIP_ROTATING","FAST-LIO or wheel yaw rate exceeds 0.25 rad/s");
+      return;
+    }
+    if (wheel_aid_ && stationary(cl.stamp)) {
+      last_icp_ok_s_ = now;
+      publishAlignment();
+      status("ICP_SKIP_ZUPT","wheel twist stationary; keeping valid alignment");
+      return;
+    }
+    Eigen::Isometry3d predicted_grav=T_map_fastlio_*Eigen::Translation3d(od.pose.translation());auto a=map_.align(pts_grav,predicted_grav,false,false,/*tracking_mode=*/true);Pose4D pp=Pose4D::fromIsometry(predicted_grav),np=Pose4D::fromIsometry(a.first);const double jump=std::hypot(np.x-pp.x,np.y-pp.y),dyaw=std::abs(wrapAngle(np.yaw-pp.yaw));
     if(jump>.6||dyaw>15*M_PI/180.){publishAlignment();status("ICP_JUMP_REJECTED","correction exceeds 0.6m/15deg");return;}if(tiltDeg(T_map_fastlio_)>10.){publishAlignment();status("ICP_VERIFY_REJECTED","map alignment tilt exceeds 10deg");return;}
-    if(a.second.degeneracy_ratio<.04){Eigen::Vector2d d(np.x-pp.x,np.y-pp.y),axis=a.second.degenerate_axis;d-=axis*axis.dot(d);np.x=pp.x+d.x();np.y=pp.y+d.y();a.first=np.isometry();a.second=map_.evaluateContinuous(pts_grav,a.first);}
-    PointVector world;world.reserve(pts_grav.size());for(const auto&p:pts_grav)world.push_back(a.first*p);a.second.ray_penetration_ratio=rays_->checkRays(a.first.translation(),world);a.second.ok=a.second.ok&&a.second.ray_penetration_ratio<=.12;
+    if(a.second.degeneracy_ratio<.04){Eigen::Vector2d d(np.x-pp.x,np.y-pp.y),axis=a.second.degenerate_axis;d-=axis*axis.dot(d);np.x=pp.x+d.x();np.y=pp.y+d.y();a.first=np.isometry();a.second=map_.evaluateContinuous(pts_grav,a.first,/*tracking_mode=*/true);}
+    PointVector world;world.reserve(pts_grav.size());for(const auto&p:pts_grav)world.push_back(a.first*p);a.second.ray_penetration_ratio=rays_->checkRays(a.first.translation(),world);
+    if (!(a.second.ray_penetration_ratio <= 0.22)) {
+      a.second.ok = false;
+      a.second.reason = "ray penetration exceeds tracking limit";
+    }
     if(!a.second.ok){metrics_=a.second;publishAlignment();status("ICP_VERIFY_REJECTED",a.second.reason);return;}
-    Pose4D sm{pp.x+.25*(np.x-pp.x),pp.y+.25*(np.y-pp.y),pp.z,wrapAngle(pp.yaw+.25*wrapAngle(np.yaw-pp.yaw))};lock(sm.isometry(),od,"ICP_OK",a.second);
+    const double alpha = a.second.inlier_ratio >= 0.65 ? 0.25 : 0.12;
+    Pose4D sm{pp.x+alpha*(np.x-pp.x),pp.y+alpha*(np.y-pp.y),pp.z,wrapAngle(pp.yaw+alpha*wrapAngle(np.yaw-pp.yaw))};lock(sm.isometry(),od,"ICP_OK",a.second);
   }
   void autoRelocalize(const CloudSample&cl,const OdomSample&od,double now){
     const PointVector pts_grav=gravityLevel(cl.points,od.pose.linear());
@@ -124,14 +163,20 @@ class FastLioLocNode final : public rclcpp::Node {
     last_global_=now;if(!priors_tried_){priors_tried_=true;std::vector<std::pair<std::string,Pose4D>> priors;Pose4D saved;if(readLast(saved))priors.push_back({"last_known_pose",saved});priors.push_back({"map_origin",Pose4D{0,0,map_.localFloorZ(0,0)-map_.scanFloorZ(pts_grav),0}});for(const auto&p:priors){auto r=bbs_->searchLocal(pts_grav,p.second,1.5,.65);if(r.status==GlobalStatus::LOCKED&&!r.hypotheses.empty()){lock(r.hypotheses[0].pose.isometry(),od,"AUTO_PRIOR_OK",r.hypotheses[0].metrics);return;}}}
     auto g=bbs_->searchGlobal(pts_grav);if(g.status==GlobalStatus::LOCKED&&!g.hypotheses.empty()){lock(g.hypotheses[0].pose.isometry(),od,"AUTO_GLOBAL_OK",g.hypotheses[0].metrics);return;}if(g.status==GlobalStatus::AMBIGUOUS){mht_->initialize(g.hypotheses);mht_active_=true;mht_origin_=od.pose.translation();mht_last_odom_=od.pose;}status(toString(g.status),g.hypotheses.empty()?"global search found no hypothesis":g.hypotheses[0].metrics.reason);
   }
-  void lock(const Eigen::Isometry3d&T_map_grav,const OdomSample&od,const std::string&state,const AlignmentMetrics&m){T_map_fastlio_=T_map_grav*Eigen::Translation3d(-od.pose.translation());metrics_=m;valid_=true;has_initial_=true;publishAlignment();saveLast(Pose4D::fromIsometry(T_map_grav));status(state,m.reason);}
+  void lock(const Eigen::Isometry3d&T_map_grav,const OdomSample&od,const std::string&state,const AlignmentMetrics&m){T_map_fastlio_=T_map_grav*Eigen::Translation3d(-od.pose.translation());metrics_=m;valid_=true;last_icp_ok_s_=this->now().seconds();has_initial_=true;publishAlignment();saveLast(Pose4D::fromIsometry(T_map_grav));status(state,m.reason);}
   void publishAlignment(){if(!valid_)return;geometry_msgs::msg::PoseStamped m;m.header.stamp=now();m.header.frame_id=map_frame_;m.pose=poseMsg(T_map_fastlio_);alignment_pub_->publish(m);}
-  void status(const std::string&state,const std::string&reason){std::ostringstream s;s<<std::fixed<<std::setprecision(4)<<"{\"state\":\""<<state<<"\",\"reason\":\"";for(char c:reason)s<<(c=='\"'?' ':c);s<<"\",\"map_file_path\":\""<<map_path_<<"\",\"map_loaded\":"<<(map_loaded_?"true":"false")<<",\"has_initialpose\":"<<(has_initial_?"true":"false")<<",\"valid\":"<<(valid_?"true":"false")<<",\"fitness\":"<<metrics_.inlier_ratio<<",\"tight_fitness\":"<<metrics_.inlier_ratio<<",\"inlier_rmse\":"<<(std::isfinite(metrics_.surface_rmse_m)?std::to_string(metrics_.surface_rmse_m):"null")<<",\"struct_fitness\":"<<metrics_.struct_inlier_ratio<<",\"ray_penetration\":"<<metrics_.ray_penetration_ratio<<",\"hypotheses\":"<<(mht_active_?mht_->hypotheses().size():0)<<"}";std_msgs::msg::String msg;msg.data=s.str();status_pub_->publish(msg);}
+  void status(std::string state,const std::string&reason){
+    const double now = this->now().seconds();
+    const double icp_stale_s = valid_ && last_icp_ok_s_ > 0 ? std::max(0.0, now - last_icp_ok_s_) : 0.0;
+    if (icp_stale_s > 15.0 && (state == "ICP_JUMP_REJECTED" || state == "ICP_VERIFY_REJECTED"))
+      state = "ICP_STALE_DEGRADED";
+    std::ostringstream s;s<<std::fixed<<std::setprecision(4)<<"{\"state\":\""<<state<<"\",\"reason\":\"";for(char c:reason)s<<(c=='\"'?' ':c);s<<"\",\"map_file_path\":\""<<map_path_<<"\",\"map_loaded\":"<<(map_loaded_?"true":"false")<<",\"has_initialpose\":"<<(has_initial_?"true":"false")<<",\"valid\":"<<(valid_?"true":"false")<<",\"icp_stale_s\":"<<icp_stale_s<<",\"fitness\":"<<metrics_.inlier_ratio<<",\"tight_fitness\":"<<metrics_.inlier_ratio<<",\"inlier_rmse\":"<<(std::isfinite(metrics_.surface_rmse_m)?std::to_string(metrics_.surface_rmse_m):"null")<<",\"struct_fitness\":"<<metrics_.struct_inlier_ratio<<",\"ray_penetration\":"<<metrics_.ray_penetration_ratio<<",\"hypotheses\":"<<(mht_active_?mht_->hypotheses().size():0)<<"}";std_msgs::msg::String msg;msg.data=s.str();status_pub_->publish(msg);}
   bool readLast(Pose4D&p){std::ifstream f(last_pose_path_);if(!f)return false;std::ostringstream ss;ss<<f.rdbuf();const std::string x=ss.str();const size_t at=x.find(map_path_);const std::string v=at==std::string::npos?x:x.substr(at);auto get=[&](const char*k,double&o){std::smatch m;std::regex r(std::string("\\\"")+k+"\\\"\\s*:\\s*([-+0-9.eE]+)");if(!std::regex_search(v,m,r))return false;o=std::stod(m[1]);return true;};return get("x",p.x)&&get("y",p.y)&&get("yaw",p.yaw)&&(p.z=map_.localFloorZ(p.x,p.y),true);}
   void saveLast(const Pose4D&p){try{std::filesystem::path path(last_pose_path_);if(path.has_parent_path())std::filesystem::create_directories(path.parent_path());std::filesystem::path temp=path;temp+=".tmp";{std::ofstream f(temp,std::ios::trunc);if(!f)return;f<<"{\n  \""<<map_path_<<"\": {\"x\": "<<p.x<<", \"y\": "<<p.y<<", \"yaw\": "<<p.yaw<<"}\n}\n";f.flush();if(!f)return;}std::filesystem::rename(temp,path);}catch(...) {}}
   void publishReference(){sensor_msgs::msg::PointCloud2 m;m.header.frame_id=map_frame_;m.height=1;m.is_bigendian=false;m.is_dense=true;m.point_step=12;m.fields.resize(3);const char*n[3]={"x","y","z"};for(int i=0;i<3;++i){m.fields[i].name=n[i];m.fields[i].offset=i*4;m.fields[i].datatype=sensor_msgs::msg::PointField::FLOAT32;m.fields[i].count=1;}std::unordered_set<uint64_t>seen;std::vector<Eigen::Vector3f>pts;for(const auto&p:map_.rawPoints())if(seen.insert(voxelKey(p,.2)).second)pts.push_back(p.cast<float>());m.width=pts.size();m.row_step=m.point_step*m.width;m.data.resize(m.row_step);std::memcpy(m.data.data(),pts.data(),m.data.size());reference_pub_->publish(m);}
 
   std::string map_path_,map_frame_,fastlio_frame_,base_frame_,imu_frame_,cloud_topic_,odom_topic_,wheel_topic_,initial_topic_,alignment_topic_,status_topic_,reference_topic_,last_pose_path_,load_error_;
+  double last_icp_ok_s_ = 0.0;
   double icp_period_{.2},global_period_{2},last_tick_{0},last_global_{0};bool auto_relocalize_{true},wheel_aid_{true},map_loaded_{false},has_initial_{false},valid_{false},priors_tried_{false},mht_active_{false};
   VoxelGaussianMap map_;std::unique_ptr<OccupancyRayChecker>rays_;std::unique_ptr<BBS3DGlobal>bbs_;std::unique_ptr<MultiHypothesisTracker>mht_;AlignmentMetrics metrics_;Eigen::Isometry3d T_map_fastlio_{Eigen::Isometry3d::Identity()},mht_last_odom_{Eigen::Isometry3d::Identity()};Eigen::Vector3d mht_origin_{Eigen::Vector3d::Zero()};
   std::mutex mu_;std::deque<OdomSample>odom_;std::deque<WheelSample>wheel_;CloudSample cloud_;

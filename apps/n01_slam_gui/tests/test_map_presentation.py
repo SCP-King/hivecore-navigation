@@ -28,7 +28,7 @@ def test_solid_render_preserves_unknown_and_highlights_current_observations():
 
 def test_real_source_function_uses_control_pose_and_does_not_reenter_state_lock():
     source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
-    f=next(n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name=='_grid_source')
+    functions=[n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name in ('effective_session_mode','_grid_source')]
     lock=threading.Lock()
     def age(k):
         assert lock.acquire(blocking=False), 'state lock reentered'
@@ -43,7 +43,7 @@ def test_real_source_function_uses_control_pose_and_does_not_reenter_state_lock(
         choose_map=choose_map,scan_freshness=scan_freshness,np=np,time=time,os=os,_GRID_DIAG={},
         _GRID_BASE_PTS={'pts':None,'window':None},
         push_log=lambda *a,**k:None)
-    exec(compile(ast.Module(body=[f],type_ignores=[]),'source_selection','exec'),scope)
+    exec(compile(ast.Module(body=functions,type_ignores=[]),'source_selection','exec'),scope)
     p,label,seq,dyn,pose,z,trail,grids,style=scope['_grid_source']()
     assert grids is None and p is None, 'low-cost mode waits for grids instead of point clouds'
     assert style is not None and style[2] is True, 'low-cost raster is the default'
@@ -105,7 +105,7 @@ def test_search_inflation_is_visible_and_live_obstacles_keep_priority():
 
 def test_low_cost_navigation_never_falls_back_to_point_cloud():
     source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
-    f=next(n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name=='_grid_source')
+    functions=[n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name in ('effective_session_mode','_grid_source')]
     state=S(lock=threading.Lock(),age_of=lambda k:.1,loc_pts=None,cloud_pts=None,nav_static_pts=None,
         nav_fused_pts=None,nav_dyn_pts=None,live_pts=None,loc_seq=0,cloud_seq=0,nav_map_seq=0,live_seq=0,
         pose=(0,0,0),control_pose=(0,0,0),pose_z=.2,body_pose_xyz=None,trail=[],
@@ -114,7 +114,7 @@ def test_low_cost_navigation_never_falls_back_to_point_cloud():
         STATE=state,PROCS=S(running=lambda _:True,desk_mode='mapping'),
         choose_map=choose_map,scan_freshness=scan_freshness,np=np,time=time,os=os,_GRID_DIAG={},
         _GRID_BASE_PTS={'pts':None,'window':None},push_log=lambda *a,**k:None)
-    exec(compile(ast.Module(body=[f],type_ignores=[]),'source_selection','exec'),scope)
+    exec(compile(ast.Module(body=functions,type_ignores=[]),'source_selection','exec'),scope)
     points,label,seq,dyn,pose,z,trail,grids,style=scope['_grid_source']()
     assert points is None and grids is None, 'low-cost navigation must not render point clouds'
     assert '等待局部栅格' in label

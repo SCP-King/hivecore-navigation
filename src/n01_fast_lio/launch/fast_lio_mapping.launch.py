@@ -82,6 +82,14 @@ def generate_launch_description():
                 "use_sim_time": ParameterValue(
                     LaunchConfiguration("use_sim_time"), value_type=bool),
                 "map_file_path": LaunchConfiguration("map_file_path"),
+                "publish.map_en": ParameterValue(
+                    LaunchConfiguration("publish_map"), value_type=bool),
+                "pcd_save.pcd_save_en": ParameterValue(
+                    LaunchConfiguration("pcd_save_en"), value_type=bool),
+                "publish.path_en": ParameterValue(
+                    LaunchConfiguration("publish_path"), value_type=bool),
+                "filter_size_surf": ParameterValue(
+                    LaunchConfiguration("filter_size_surf"), value_type=float),
                 "common.publish_tf": False,
                 "common.map_frame_id": LaunchConfiguration("map_frame_id"),
                 "common.imu_frame_id": "imu_link",
@@ -145,6 +153,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "rviz", default_value="false",
             description="Start the optional FAST-LIO private-frame RViz view."),
+        DeclareLaunchArgument("publish_map", default_value="true"),
+        DeclareLaunchArgument("pcd_save_en", default_value="true"),
+        DeclareLaunchArgument("publish_path", default_value="true"),
+        DeclareLaunchArgument("filter_size_surf", default_value="0.12"),
         LogInfo(msg=[
             "[N-01 FAST-LIO2] Mapping/odometry backend only. ",
             "Reads /livox/lidar PointCloud2 + /livox/imu. ",
