@@ -29,10 +29,14 @@ PY_RESOLVED
 # One normal navigation output owner per ROS domain; lock releases on exit.
 N01_CONTROLLER_DOMAIN="${ROS_DOMAIN_ID:-0}"
 [[ "$N01_CONTROLLER_DOMAIN" =~ ^[0-9]+$ ]] || exit 2
+telemetry_args=()
+if [[ "${N01_RESEARCH_TELEMETRY:-}" == 1 ]]; then
+  telemetry_args=(-p research_telemetry_enabled:=true)
+fi
 nav_prefix=()
 if (( $(getconf _NPROCESSORS_ONLN) >= 8 )); then
   nav_prefix=(taskset -c "${N01_NAV_CPU_SET:-3-5}")
 fi
 exec "${nav_prefix[@]}" flock -n "/tmp/n01-navigation-${UID}-${N01_CONTROLLER_DOMAIN}.lock" \
   ros2 run scan_planner n01_navigation_controller --ros-args \
-  --params-file "$N01_PROJECT_ROOT/config/navigation.yaml" "$@"
+  --params-file "$N01_PROJECT_ROOT/config/navigation.yaml" "${telemetry_args[@]}" "$@"

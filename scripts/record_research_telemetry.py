@@ -36,7 +36,7 @@ def main():
         parser.add_argument("--" + name, default="")
     parser.add_argument("--initial-wheel-deg", type=float)
     parser.add_argument("--controller-node", default="/n01_navigation_controller")
-    parser.add_argument("--no-auto-enable", action="store_true")
+    parser.add_argument("--auto-enable", action="store_true")
     args = parser.parse_args()
 
     import rclpy
@@ -94,12 +94,15 @@ def main():
             node.create_subscription(String, "/n01/research/decision_telemetry", decision,
                                      qos_profile_sensor_data)
             try:
-                if not args.no_auto_enable:
+                if args.auto_enable:
                     toggle("true")
+                print(f"输出文件 {path} | 等待 /n01/research/decision_telemetry 数据中"
+                      "（请确保用 N01_RESEARCH_TELEMETRY=1 启动 GUI，任务到达后按 Ctrl+C 结束）...",
+                      flush=True)
                 while not stopped and rclpy.ok():
                     rclpy.spin_once(node, timeout_sec=0.2)
             finally:
-                if not args.no_auto_enable:
+                if args.auto_enable:
                     toggle("false", strict=False)
     finally:
         node.destroy_node()
