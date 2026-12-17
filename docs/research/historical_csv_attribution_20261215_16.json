@@ -1,0 +1,4809 @@
+{
+  "notes": [
+    "按当前行到下一行计时，优先使用单调时钟。每步最多计 0.5 秒，超出部分单列为 telemetry_gap_s。活动时间剔除末尾连续 ARRIVED。",
+    "轨迹 ID 变化与指令角速度反号仅为路径或侧向切换代理。确认切换需要候选路径遥测，指令 CSV 无法证明旧路径可行性。",
+    "无法从指令推断实测轮角 q_meas[4] 或底盘实测位移。",
+    "steering_throttle_cmd_loss_s 是指令侧损失时间上界代理，不代表实测位移或可节省时间。转向类包含正常旋转。",
+    "事件按活动行统计，状态事件可包含暂停行。零活动时长的运行不参与单次占比统计。"
+  ],
+  "runs": [
+    {
+      "file": "run_20261215_112855_point_dbf9c8b6df5b4ea9957a156a35843bc9.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 127.22487210100007,
+      "active_s": 126.20075168200037,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 2.0293181039996853,
+        "obstacle_block_safety": 36.64396917000158,
+        "wheel_align_or_steering": 19.21789570999772,
+        "normal_motion_or_arrival": 68.30956869800139,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.01608007937316526,
+        "obstacle_block_safety": 0.2903625270183553,
+        "wheel_align_or_steering": 0.1522803585070778,
+        "normal_motion_or_arrival": 0.5412770351014016,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 7.944175983235145,
+      "trajectory_id_switches": 110,
+      "yaw_rate_sign_flips": 0,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 2.200496952999856,
+          "duration_s": 0.4575659930005713,
+          "prev_state": "MOVING",
+          "top_reason": "no_safe_command_above_native_translation_threshold"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 6.672763278000275,
+          "duration_s": 0.801705834999666,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 8.818323251000038,
+          "duration_s": 0.09341401399979077,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 10.640017587999864,
+          "duration_s": 0.23893595500067022,
+          "prev_state": "MOVING",
+          "top_reason": "blocked_pivot_forward_detour_required"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 10.878953543000534,
+          "duration_s": 1.0383572929995353,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": ""
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 13.206543860999773,
+          "duration_s": 2.5408557690007,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 16.400862397999845,
+          "duration_s": 0.866220056000202,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 17.499143623000236,
+          "duration_s": 0.690486485999827,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 21.155475769000077,
+          "duration_s": 2.6438647639997725,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 25.56755619500018,
+          "duration_s": 0.2372401760003413,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 26.854110758999923,
+          "duration_s": 4.746652819000701,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 31.600763578000624,
+          "duration_s": 1.256231798999579,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 32.8569953770002,
+          "duration_s": 4.737865017999866,
+          "prev_state": "REVERSING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 39.72002688199973,
+          "duration_s": 0.08462012800009688,
+          "prev_state": "MOVING",
+          "top_reason": "corrected_command_collision_unknown_or_outside_scene"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 39.92110837600012,
+          "duration_s": 0.46818207900014386,
+          "prev_state": "MOVING",
+          "top_reason": "corrected_command_collision_unknown_or_outside_scene"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 40.551937963000455,
+          "duration_s": 0.9694919579997077,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 42.1869972100003,
+          "duration_s": 2.7583106000001862,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 45.773342035000496,
+          "duration_s": 0.47157088199946884,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 46.295331017000535,
+          "duration_s": 5.405989777999821,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 51.701320795000356,
+          "duration_s": 0.6626832499996453,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 52.364004045,
+          "duration_s": 1.3358308750002834,
+          "prev_state": "REVERSING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 54.505150674000106,
+          "duration_s": 0.44725104099961754,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 55.31306612200024,
+          "duration_s": 0.2507733370002825,
+          "prev_state": "MOVING",
+          "top_reason": "corrected_command_collision_unknown_or_outside_scene"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 55.668111402999784,
+          "duration_s": 2.794853996000711,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 59.56416425899988,
+          "duration_s": 0.9080784620000486,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 61.47185680500024,
+          "duration_s": 0.8687081139996735,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 69.6803722730001,
+          "duration_s": 0.12004124099985347,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 70.98054567000054,
+          "duration_s": 0.11561402400002407,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 72.2801320970002,
+          "duration_s": 0.7005331689997547,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 81.76087774000007,
+          "duration_s": 0.11994652500015945,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 109.56061614700047,
+          "duration_s": 1.0199728069992489,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 121.96073820600031,
+          "duration_s": 1.2599591669995789,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 3.318289266998363,
+      "nominal_rotation_s": 5.773147259000325,
+      "steering_throttled_translation_s": 10.126459183999032
+    },
+    {
+      "file": "run_20261215_114949_point_66fccac7c5ce4f49b03cb456b5b77648.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 137.00760735099993,
+      "active_s": 135.96008040500055,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 10.303037224002765,
+        "obstacle_block_safety": 40.15448064500197,
+        "wheel_align_or_steering": 33.74274434099607,
+        "normal_motion_or_arrival": 51.75981819499975,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.0757798700420879,
+        "obstacle_block_safety": 0.2953402243172335,
+        "wheel_align_or_steering": 0.24818126203281524,
+        "normal_motion_or_arrival": 0.3806986436078634,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 3.1527486066038293,
+      "trajectory_id_switches": 112,
+      "yaw_rate_sign_flips": 1,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 15.299486038000396,
+          "duration_s": 1.118518356000095,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 22.900935634000234,
+          "duration_s": 0.4382617740002388,
+          "prev_state": "MOVING",
+          "top_reason": "no_safe_command_above_native_translation_threshold"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 24.219198536000476,
+          "duration_s": 0.34898225300003105,
+          "prev_state": "MOVING",
+          "top_reason": "no_safe_command_above_native_translation_threshold"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 25.44357915100045,
+          "duration_s": 0.8813691989998915,
+          "prev_state": "MOVING",
+          "top_reason": "no_safe_command_above_native_translation_threshold"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 28.72187169300014,
+          "duration_s": 0.3211450190001415,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 30.619824651000272,
+          "duration_s": 0.34262072300043656,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 32.22035001200038,
+          "duration_s": 2.4611280769995574,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 34.68147808899994,
+          "duration_s": 2.936911271000099,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 37.61838936000004,
+          "duration_s": 0.10193368399995961,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 39.70790253599989,
+          "duration_s": 2.2800168070007203,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 42.46030881700062,
+          "duration_s": 4.098636405999969,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 46.55894522300059,
+          "duration_s": 1.9979395430000295,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 51.33530697900005,
+          "duration_s": 0.8714082100004816,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 53.00604179699985,
+          "duration_s": 0.5538721420007278,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 53.68144446699989,
+          "duration_s": 2.4195085660003315,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 56.10095303300022,
+          "duration_s": 1.3599524780001957,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 57.78049000300052,
+          "duration_s": 10.266568477999499,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 68.16030793400023,
+          "duration_s": 0.8690048990001742,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 71.24298959299995,
+          "duration_s": 2.4376744680002957,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 73.68066406100024,
+          "duration_s": 1.7785403079997195,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 75.45920436899996,
+          "duration_s": 3.9020977590007533,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 79.36130212800072,
+          "duration_s": 0.5716416489995026,
+          "prev_state": "WAITING_FOR_FEEDBACK",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 80.02725050300069,
+          "duration_s": 2.9192983749999257,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 100.71997188200021,
+          "duration_s": 1.199611850999645,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 105.09976085800008,
+          "duration_s": 0.340038426999854,
+          "prev_state": "ROTATING",
+          "top_reason": "scene_or_admission_stale"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 126.56033149199993,
+          "duration_s": 1.0996835900004953,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 133.36077732600006,
+          "duration_s": 0.09926886999983253,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "scene_or_admission_stale"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 3.4178137970002354,
+      "nominal_rotation_s": 22.239279053000246,
+      "steering_throttled_translation_s": 8.085651490995588
+    },
+    {
+      "file": "run_20261215_134442_point_9b83790d34ef42c78bef654426a1650c.csv",
+      "terminal_state": "WAITING_FOR_REPLAN",
+      "total_s": 929.3654647089988,
+      "active_s": 929.3654647089988,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 4.904965916999572,
+        "obstacle_block_safety": 832.9015451330015,
+        "wheel_align_or_steering": 13.440788465000878,
+        "normal_motion_or_arrival": 78.1181651939969,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.005277757893161444,
+        "obstacle_block_safety": 0.8962045360635367,
+        "wheel_align_or_steering": 0.014462328303978277,
+        "normal_motion_or_arrival": 0.08405537773932359,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.6399275071303456,
+      "trajectory_id_switches": 2312,
+      "yaw_rate_sign_flips": 1,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 0.0,
+          "duration_s": 0.10254678199999034,
+          "prev_state": null,
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 17.640076034998856,
+          "duration_s": 1.560039959000278,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 24.540267149999636,
+          "duration_s": 0.8200121289992239,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 25.840521201998854,
+          "duration_s": 0.3197563880003145,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 26.700493677999475,
+          "duration_s": 0.2397080509999796,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 27.500468009000542,
+          "duration_s": 0.2197799359983037,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 28.181137188999855,
+          "duration_s": 0.5793168809996132,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 29.18041544799962,
+          "duration_s": 0.33987074899960135,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 29.940393397999287,
+          "duration_s": 0.34003040100105864,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 30.700460403999386,
+          "duration_s": 0.3599906800009194,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 31.500308585998937,
+          "duration_s": 0.34001114100101404,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 32.280285525999716,
+          "duration_s": 0.34006167799998366,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 33.18036387599932,
+          "duration_s": 1.0799701340001775,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 34.72162999200009,
+          "duration_s": 2.039852763999079,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 48.46056854299968,
+          "duration_s": 0.10161519999928714,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 51.40138135199959,
+          "duration_s": 0.21918076799920527,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 52.073920759999965,
+          "duration_s": 0.34658478799974546,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 53.08173730499948,
+          "duration_s": 0.43892830000004324,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 53.94064728500052,
+          "duration_s": 0.3697442999982741,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 54.74055296299957,
+          "duration_s": 0.46026022600017313,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 55.64131549599915,
+          "duration_s": 0.21928454699991562,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 55.98410180999963,
+          "duration_s": 0.34168565300024056,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 56.98223359199983,
+          "duration_s": 0.19955691399991338,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 57.66061448099936,
+          "duration_s": 0.559974843999953,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 58.64062808699964,
+          "duration_s": 0.4202401860002283,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 59.52342031700027,
+          "duration_s": 0.41720737899959204,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 60.40294626399918,
+          "duration_s": 0.43779221499971754,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 61.201664026999424,
+          "duration_s": 0.3601930799995898,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 62.02145664099953,
+          "duration_s": 0.3205295620009565,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 62.88079422800001,
+          "duration_s": 0.12053670499881264,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 63.58066646599946,
+          "duration_s": 0.10078747199986537,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 64.3008243789991,
+          "duration_s": 0.19986474800134602,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 64.94099917499989,
+          "duration_s": 2.6797631369990995,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 67.94094800600033,
+          "duration_s": 3.1404071649994876,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 71.4007644939993,
+          "duration_s": 10.560738420999769,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 82.4210119269992,
+          "duration_s": 6.080046488001244,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 88.50105841500044,
+          "duration_s": 0.22007516299890995,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "scene_or_admission_stale"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 88.72113357799935,
+          "duration_s": 39.7205120159997,
+          "prev_state": "WAITING_FOR_FEEDBACK",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 129.08184419600002,
+          "duration_s": 3.0058380989994475,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 132.52157458299916,
+          "duration_s": 36.42085573700024,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 169.4020855790004,
+          "duration_s": 22.881281355999818,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 192.7024453569993,
+          "duration_s": 1.5012350930010143,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 194.52241306900032,
+          "duration_s": 24.5204998600002,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 219.2827483259989,
+          "duration_s": 2.620172103001096,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 222.223384040999,
+          "duration_s": 29.91980622900155,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 252.50316924399885,
+          "duration_s": 3.860326635000092,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 256.6833537499988,
+          "duration_s": 22.000635558000795,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 279.0039564159997,
+          "duration_s": 13.812307015999977,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 293.2266512749993,
+          "duration_s": 5.138214059999882,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 298.903886488999,
+          "duration_s": 12.600029892000748,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 311.9249621979998,
+          "duration_s": 3.261395597999581,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 315.74420543799897,
+          "duration_s": 4.120107025000834,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 320.18446363099974,
+          "duration_s": 0.9997891279999749,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 321.60469384799944,
+          "duration_s": 1.5593568069998582,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 323.62534359599886,
+          "duration_s": 0.9016388660002121,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 324.8642495280001,
+          "duration_s": 4.16315018899877,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 329.4640975679995,
+          "duration_s": 12.66023012200094,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 342.48424665200037,
+          "duration_s": 5.793302627998855,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 348.2775492799992,
+          "duration_s": 0.6669115349995991,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "scene_or_admission_stale"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 348.9444608149988,
+          "duration_s": 20.60820468700149,
+          "prev_state": "WAITING_FOR_FEEDBACK",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 369.8851943619993,
+          "duration_s": 8.640118831001018,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 379.0646996359992,
+          "duration_s": 2.260478067000804,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 381.7646038319999,
+          "duration_s": 0.9017182829993544,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 382.88470592199883,
+          "duration_s": 1.2200580640001135,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 384.5481082949991,
+          "duration_s": 13.556613746000949,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 398.6261420009996,
+          "duration_s": 3.679696139000953,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 402.725595169999,
+          "duration_s": 0.9992932350014598,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 404.0656379079992,
+          "duration_s": 0.8791639860010037,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 405.30663871199977,
+          "duration_s": 1.2985652890001802,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 407.0425395660004,
+          "duration_s": 0.7422360330001538,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 408.1456089639996,
+          "duration_s": 0.43925350999961665,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 408.7053934859996,
+          "duration_s": 0.22043533500072954,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 409.26561662600034,
+          "duration_s": 0.5612182869990647,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 410.26556599799915,
+          "duration_s": 0.6610721110009763,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 411.26514452599986,
+          "duration_s": 1.6600862870000128,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 413.2449700119996,
+          "duration_s": 1.0004443689995242,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 414.58489969999937,
+          "duration_s": 5.400234355000066,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 420.4455829059989,
+          "duration_s": 22.999784528001328,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 443.8053487189991,
+          "duration_s": 0.8076588190015173,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 445.02545375499903,
+          "duration_s": 3.7202042740009347,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 449.1864200780001,
+          "duration_s": 1.5497943359987403,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 450.9657749119997,
+          "duration_s": 0.7614475150003273,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 452.1874844220001,
+          "duration_s": 6.339163757000279,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 458.74572086599983,
+          "duration_s": 0.7705590700006724,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 459.60688769399894,
+          "duration_s": 15.318826753000394,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 475.36544968899943,
+          "duration_s": 6.808235751999746,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 482.5064787709998,
+          "duration_s": 1.1991426139993564,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 484.02711618399917,
+          "duration_s": 1.6786414979997062,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 485.94588896300047,
+          "duration_s": 1.3396718650001276,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 488.0658749909999,
+          "duration_s": 1.6997415069999988,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 490.1056892020006,
+          "duration_s": 3.960256249998565,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 494.5072638040001,
+          "duration_s": 2.3586956299986923,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 497.30579842599946,
+          "duration_s": 1.1202239369995368,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 498.6458397789993,
+          "duration_s": 1.5021430390006572,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 500.2459067489999,
+          "duration_s": 7.159929794999698,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 507.88588743999935,
+          "duration_s": 0.760078973000418,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 509.31004535099964,
+          "duration_s": 1.6960628279994125,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 511.4266410429991,
+          "duration_s": 7.819981366999855,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 519.5875268679993,
+          "duration_s": 1.6795204660011223,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 521.7061147679997,
+          "duration_s": 7.840324074999444,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 529.894603065999,
+          "duration_s": 3.4319500120000157,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 533.7662549010001,
+          "duration_s": 4.319945670000379,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 538.6668669760002,
+          "duration_s": 1.9998345069998322,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 541.146767278,
+          "duration_s": 7.4196009160004905,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 549.1263038010002,
+          "duration_s": 13.280672460999995,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 562.7544954690002,
+          "duration_s": 9.911967676000131,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 573.1065050119996,
+          "duration_s": 1.2402768200008722,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 574.8269341390005,
+          "duration_s": 0.8600164759991458,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 576.130237035999,
+          "duration_s": 2.8365789640010917,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 579.5067802310004,
+          "duration_s": 0.399851772999682,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 580.3490069870004,
+          "duration_s": 0.4507999409997865,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 581.3065990539999,
+          "duration_s": 0.5601270699989982,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 582.3066619469992,
+          "duration_s": 2.9400152289999824,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 585.666583156999,
+          "duration_s": 6.120050988000003,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 592.1073723999998,
+          "duration_s": 4.419709497999065,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 596.5270818979989,
+          "duration_s": 2.2195861730015167,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "scene_or_admission_stale"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 599.0669199389995,
+          "duration_s": 2.899829731999489,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 602.4067962329991,
+          "duration_s": 2.46003023600133,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 605.4067687139996,
+          "duration_s": 6.240137909000623,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 612.1075871649991,
+          "duration_s": 3.7993392890002724,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 616.5670611589994,
+          "duration_s": 6.1000063749997935,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 623.1272289230001,
+          "duration_s": 8.64103257699935,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 632.1318654669994,
+          "duration_s": 6.515429506000146,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 639.0873210499994,
+          "duration_s": 2.599928109000757,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 642.0073501499992,
+          "duration_s": 6.3399789270006295,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 648.7671495599989,
+          "duration_s": 3.280386577000172,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 652.167379773,
+          "duration_s": 9.219938390999232,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 661.9073232259998,
+          "duration_s": 1.560160506000102,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 664.0280585500004,
+          "duration_s": 1.3194439049984794,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 665.7074167030005,
+          "duration_s": 6.400094017999436,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 672.2283000539992,
+          "duration_s": 0.11915708400010772,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 672.6675668669996,
+          "duration_s": 6.100054391999947,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 679.327905049,
+          "duration_s": 8.203092386998833,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 687.8676420369993,
+          "duration_s": 1.5399512599997252,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 689.8277854909993,
+          "duration_s": 12.519946906000769,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 702.5478886929995,
+          "duration_s": 26.08053076000033,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 729.0683577719992,
+          "duration_s": 1.1000590920011746,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 730.5880263870004,
+          "duration_s": 1.6000832109984913,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 732.6681065140001,
+          "duration_s": 0.9603283579999697,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 734.0684554660002,
+          "duration_s": 17.461720956000136,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 751.8483652180003,
+          "duration_s": 7.143619344999024,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 759.3286273550002,
+          "duration_s": 1.3398828899989894,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 761.0886702789994,
+          "duration_s": 1.8998970590000681,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 763.5487480230004,
+          "duration_s": 1.09987065399946,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 765.002162023,
+          "duration_s": 47.007543146999524,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 812.5690948470001,
+          "duration_s": 2.520078483999896,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 815.4291779180003,
+          "duration_s": 1.979707081000015,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 817.8489359129999,
+          "duration_s": 0.7801551449992985,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 818.7496069200006,
+          "duration_s": 3.1013122029999067,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 822.1889601879993,
+          "duration_s": 0.7801761589998932,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 823.2890321599989,
+          "duration_s": 4.620435642000302,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 828.3490049989996,
+          "duration_s": 1.3201875089998794,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 829.8889820379991,
+          "duration_s": 2.2203006890013057,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 832.2294113139997,
+          "duration_s": 0.09996215399951325,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 832.6893207169996,
+          "duration_s": 5.619815177000419,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 838.8898969109996,
+          "duration_s": 2.9409565210007713,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 841.94946489,
+          "duration_s": 8.202993140999752,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 850.1524580309997,
+          "duration_s": 1.6967778460002592,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "scene_or_admission_stale"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 851.849235877,
+          "duration_s": 0.46003855299932184,
+          "prev_state": "WAITING_FOR_FEEDBACK",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 852.8706296330001,
+          "duration_s": 4.8994781829987915,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 858.3323836660002,
+          "duration_s": 53.3574131309997,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 911.9096668410002,
+          "duration_s": 1.1038953779989242,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 913.3498235989991,
+          "duration_s": 8.039988804001041,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 921.7297959219995,
+          "duration_s": 0.7457447470005718,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 922.9098596169988,
+          "duration_s": 0.9999603880005452,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 924.3499388130003,
+          "duration_s": 1.1000780109989137,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 925.8898253850002,
+          "duration_s": 3.475639323998621,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_no_safe_direct_command"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 1.6625867410002684,
+      "nominal_rotation_s": 10.917871212999671,
+      "steering_throttled_translation_s": 0.8603305110009387
+    },
+    {
+      "file": "run_20261215_144951_point_bf977a9e03ab44a2af124e11882d4033.csv",
+      "terminal_state": "WAITING_FOR_FEEDBACK",
+      "total_s": 923.2930637989994,
+      "active_s": 923.2930637989994,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 831.1574952989904,
+        "obstacle_block_safety": 5.816022615999827,
+        "wheel_align_or_steering": 46.42479809600263,
+        "normal_motion_or_arrival": 39.8947477880065,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.9002098335701709,
+        "obstacle_block_safety": 0.006299216190435905,
+        "wheel_align_or_steering": 0.05028175767397436,
+        "normal_motion_or_arrival": 0.04320919256541883,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.040004616719584385,
+      "trajectory_id_switches": 55,
+      "yaw_rate_sign_flips": 4,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 0.0,
+          "duration_s": 1.1200001210017945,
+          "prev_state": null,
+          "top_reason": "steering_limited_rotation"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 13.764209567001672,
+          "duration_s": 2.8238516220008023,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 16.588061189002474,
+          "duration_s": 2.992170993999025,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 19.5802321830015,
+          "duration_s": 0.22505808300047647,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 37.60072059899903,
+          "duration_s": 0.09972315300183254,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 37.92056270300236,
+          "duration_s": 0.09996278899780009,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 40.020491056002356,
+          "duration_s": 1.2400585249997675,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 60.88115961099902,
+          "duration_s": 0.9997657140011142,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 77.36109105899959,
+          "duration_s": 1.3200426650000736,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 95.96120609100035,
+          "duration_s": 827.331857707999,
+          "prev_state": "VERIFYING_ARRIVAL",
+          "top_reason": "static_pcd_drift_detected"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 4.67986702500275,
+      "nominal_rotation_s": 40.64511472400045,
+      "steering_throttled_translation_s": 1.0998163469994324
+    },
+    {
+      "file": "run_20261215_151342_point_bff80e9792b54c388b362d9b53106890.csv",
+      "terminal_state": "WAITING_FOR_FEEDBACK",
+      "total_s": 243.34044970399918,
+      "active_s": 243.34044970399918,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 242.3411162880002,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 0.99933341599899,
+        "normal_motion_or_arrival": 0.0,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.9958932704479893,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 0.004106729552010713,
+        "normal_motion_or_arrival": 0.0,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.0,
+      "trajectory_id_switches": 468,
+      "yaw_rate_sign_flips": 0,
+      "segments": [
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 0.99933341599899,
+          "duration_s": 242.3411162880002,
+          "prev_state": "ROTATING",
+          "top_reason": "static_pcd_drift_detected"
+        }
+      ],
+      "has_waiting_replan": false,
+      "has_reversing": false,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": false,
+      "steering_limited_rotation_s": 0.0,
+      "nominal_rotation_s": 0.99933341599899,
+      "steering_throttled_translation_s": 0.0
+    },
+    {
+      "file": "run_20261215_152828_point_4f537cf3e28240d29c032c3aed13e9f2.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 53.926490633002686,
+      "active_s": 52.33871891400122,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 3.28674874299395,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 24.769331432002218,
+        "normal_motion_or_arrival": 24.28263873900505,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.06279765365282386,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 0.47325062489017344,
+        "normal_motion_or_arrival": 0.4639517214570027,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.04000028185715417,
+      "trajectory_id_switches": 14,
+      "yaw_rate_sign_flips": 2,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 18.511994806001894,
+          "duration_s": 1.2799149140009831,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 33.85494990799998,
+          "duration_s": 1.017205650001415,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 41.59223695200126,
+          "duration_s": 1.319938626998919,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": false,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 3.6170591910013172,
+      "nominal_rotation_s": 20.172866971002804,
+      "steering_throttled_translation_s": 0.9794052699980966
+    },
+    {
+      "file": "run_20261215_152944_point_486b30c81ce4420fa3d6d446e4a23b0d.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 73.91017673599708,
+      "active_s": 72.35668205800175,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 4.000608800000919,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 40.048610593003104,
+        "normal_motion_or_arrival": 28.30746266499773,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.05529010847669874,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 0.5534887650168894,
+        "normal_motion_or_arrival": 0.39122112650641194,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.014315192622725278,
+      "trajectory_id_switches": 5,
+      "yaw_rate_sign_flips": 6,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 17.916501239000354,
+          "duration_s": 1.3205064389985637,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 34.0163785069999,
+          "duration_s": 1.1004795730004844,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 39.58230102900052,
+          "duration_s": 1.2340364340016095,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 55.45738087399877,
+          "duration_s": 1.0425523670019174,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 61.016656763000356,
+          "duration_s": 1.1200733309997304,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": false,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 5.817648144002305,
+      "nominal_rotation_s": 33.25123603500106,
+      "steering_throttled_translation_s": 0.9797264139997424
+    },
+    {
+      "file": "run_20261215_154153_point_c4f3e33df09c42ed8712b4d9f12ba541.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 87.65504949699971,
+      "active_s": 86.680946632001,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 8.989368956998078,
+        "obstacle_block_safety": 2.0248786409974855,
+        "wheel_align_or_steering": 24.78607469799681,
+        "normal_motion_or_arrival": 50.88062433600862,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.10370640038302685,
+        "obstacle_block_safety": 0.023360135297021987,
+        "wheel_align_or_steering": 0.28594605459518885,
+        "normal_motion_or_arrival": 0.5869874097247623,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.08541609335064686,
+      "trajectory_id_switches": 21,
+      "yaw_rate_sign_flips": 6,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 13.585522063000099,
+          "duration_s": 1.3548553319997154,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 16.652250658000412,
+          "duration_s": 0.21068377399933524,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 18.003528328001266,
+          "duration_s": 0.45933953499843483,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 33.7601377050014,
+          "duration_s": 1.200017327999376,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 50.84046242800105,
+          "duration_s": 1.0207293200001004,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 57.32087799000146,
+          "duration_s": 1.299910337998881,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 71.96067838399904,
+          "duration_s": 1.0403669639999862,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 77.7007516449994,
+          "duration_s": 1.32002705999912,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 5.8810510099974636,
+      "nominal_rotation_s": 16.46326414500072,
+      "steering_throttled_translation_s": 2.441759542998625
+    },
+    {
+      "file": "run_20261215_161101_point_0a4388c8cba140cebc9d4d6d51a1668c.csv",
+      "terminal_state": "SAFETY_HOLD",
+      "total_s": 1370.131451172998,
+      "active_s": 1370.131451172998,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 14.697196135999548,
+        "obstacle_block_safety": 1326.4479142869968,
+        "wheel_align_or_steering": 8.829914137000742,
+        "normal_motion_or_arrival": 20.156426613000804,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.010726851152432836,
+        "obstacle_block_safety": 0.968117265793291,
+        "wheel_align_or_steering": 0.006444574445350677,
+        "normal_motion_or_arrival": 0.01471130860892542,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.13044473578180563,
+      "trajectory_id_switches": 3943,
+      "yaw_rate_sign_flips": 4,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 8.081647721999616,
+          "duration_s": 0.369775840001239,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 8.672449969999434,
+          "duration_s": 0.5290776289984933,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 9.442224823000288,
+          "duration_s": 2.6778535619996546,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 12.120078384999943,
+          "duration_s": 3.1204371370004083,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 15.24051552200035,
+          "duration_s": 0.13305973800015636,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 30.004542212998786,
+          "duration_s": 1.5366433900017,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 34.56071600799987,
+          "duration_s": 0.21972178400028497,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 35.000548602998606,
+          "duration_s": 0.33987132599941106,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 36.16131467100058,
+          "duration_s": 0.1045650759988348,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 36.48070284200003,
+          "duration_s": 10.319863044998783,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "control_pose_stale"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 1.5366433900017,
+      "nominal_rotation_s": 5.69936565199896,
+      "steering_throttled_translation_s": 1.593905095000082
+    },
+    {
+      "file": "run_20261215_172253_point_1bbcaccdac7848a5ba21acec2da8ba0f.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 84.24496610999995,
+      "active_s": 83.30113669400089,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 2.0817101540051226,
+        "obstacle_block_safety": 3.3019477800007735,
+        "wheel_align_or_steering": 40.469609970998135,
+        "normal_motion_or_arrival": 37.44786878899686,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.024990177044667404,
+        "obstacle_block_safety": 0.03963868815056122,
+        "wheel_align_or_steering": 0.48582302207543154,
+        "normal_motion_or_arrival": 0.4495481127293398,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.15892220734636134,
+      "trajectory_id_switches": 17,
+      "yaw_rate_sign_flips": 5,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 0.0,
+          "duration_s": 0.3397523729981913,
+          "prev_state": null,
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 12.220066303998465,
+          "duration_s": 1.1608045089997177,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 21.267479365000327,
+          "duration_s": 1.0099010939993605,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 22.69810830300048,
+          "duration_s": 1.208231501001137,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 24.431138058000215,
+          "duration_s": 0.33712197299973923,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 25.305996719998802,
+          "duration_s": 0.47148272699996596,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 26.147908077000466,
+          "duration_s": 0.27521048500057077,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 29.743853896001383,
+          "duration_s": 1.2441480199995567,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 51.9005439499997,
+          "duration_s": 1.2201457119990664,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 69.82170569500158,
+          "duration_s": 1.0992559909973352,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 74.8609189480012,
+          "duration_s": 1.4208342459969572,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 6.484940850990824,
+      "nominal_rotation_s": 29.397320677009702,
+      "steering_throttled_translation_s": 4.587348442997609
+    },
+    {
+      "file": "run_20261215_185229_point_66af4a61c022444bb720e52a817e8bd5.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 65.61565588500162,
+      "active_s": 64.06060554500073,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 2.920874819996243,
+        "obstacle_block_safety": 2.217005785994843,
+        "wheel_align_or_steering": 28.907032128001447,
+        "normal_motion_or_arrival": 30.015692811008194,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.04559549188064438,
+        "obstacle_block_safety": 0.03460794301167604,
+        "wheel_align_or_steering": 0.4512450652327208,
+        "normal_motion_or_arrival": 0.4685514998749588,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.04351351377438758,
+      "trajectory_id_switches": 13,
+      "yaw_rate_sign_flips": 4,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 0.0,
+          "duration_s": 0.9002358379984798,
+          "prev_state": null,
+          "top_reason": ""
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 1.473668988001009,
+          "duration_s": 1.1665344139983063,
+          "prev_state": "ROTATING",
+          "top_reason": "no_safe_command_above_native_translation_threshold"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 13.312813634001941,
+          "duration_s": 1.0504713719965366,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 28.600405963999947,
+          "duration_s": 1.3271006530012528,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 38.16036213299958,
+          "duration_s": 1.0400246669996704,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 51.0605235160001,
+          "duration_s": 1.141164437001862,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 56.18058425900017,
+          "duration_s": 1.1199888349983667,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 5.528514429999632,
+      "nominal_rotation_s": 21.805544439001096,
+      "steering_throttled_translation_s": 1.5729732590007188
+    },
+    {
+      "file": "run_20261215_185403_point_d246bd44fc48410aa6b5be6d7575d5ac.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 69.84008245499717,
+      "active_s": 68.90050201099803,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 2.428480741997191,
+        "obstacle_block_safety": 1.2302303559990833,
+        "wheel_align_or_steering": 31.489171606001037,
+        "normal_motion_or_arrival": 33.752619307000714,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.035246198084442876,
+        "obstacle_block_safety": 0.017855172605312972,
+        "wheel_align_or_steering": 0.45702383418011494,
+        "normal_motion_or_arrival": 0.4898747951301292,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.22133405665644892,
+      "trajectory_id_switches": 20,
+      "yaw_rate_sign_flips": 6,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 13.740064507997886,
+          "duration_s": 1.3205888609991234,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 25.112762878998183,
+          "duration_s": 0.8738195449986961,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 26.084017650999158,
+          "duration_s": 0.3564108110003872,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 37.98022647099788,
+          "duration_s": 1.2999985450005624,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 52.080463392998354,
+          "duration_s": 1.1399021200013522,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 57.96045825799956,
+          "duration_s": 1.3599566919983772,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 5.120446217999415,
+      "nominal_rotation_s": 22.860528811997938,
+      "steering_throttled_translation_s": 3.5081965760036837
+    },
+    {
+      "file": "run_20261215_192805_point_6b28c55231944a5fa6856da793dc9833.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 155.8459606719989,
+      "active_s": 132.3213058199981,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 2.3401111630082596,
+        "obstacle_block_safety": 12.815627288997348,
+        "wheel_align_or_steering": 52.75470162098645,
+        "normal_motion_or_arrival": 63.97171403800894,
+        "undetermined": 0.43915170899708755
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.017685067030638327,
+        "obstacle_block_safety": 0.09685233386701121,
+        "wheel_align_or_steering": 0.3986863740050356,
+        "normal_motion_or_arrival": 0.48345739668736487,
+        "undetermined": 0.003318828409949967
+      },
+      "steering_throttle_cmd_loss_s": 0.5121510856516903,
+      "trajectory_id_switches": 61,
+      "yaw_rate_sign_flips": 6,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 8.660034334003285,
+          "duration_s": 1.3599985659966478,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 16.00013876199955,
+          "duration_s": 1.1399663429983775,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 32.98612166300154,
+          "duration_s": 1.5346043839963386,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 34.640350230001786,
+          "duration_s": 1.0030769879958825,
+          "prev_state": "MOVING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 36.320381363002525,
+          "duration_s": 0.9927950860001147,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 37.52058586200292,
+          "duration_s": 0.11977837299491512,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 38.18039484199835,
+          "duration_s": 0.22108400300203357,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 51.48039055299887,
+          "duration_s": 1.1200806729975739,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 64.38169356899743,
+          "duration_s": 1.539239108999027,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 65.92093267799646,
+          "duration_s": 0.36203840800590115,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 66.28297108600236,
+          "duration_s": 0.9262977679973119,
+          "prev_state": "REVERSING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 67.62270655199973,
+          "duration_s": 3.5305170150022605,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 71.36260591600148,
+          "duration_s": 4.7452542609971715,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 76.34347848500329,
+          "duration_s": 0.1776763439993374,
+          "prev_state": "MOVING",
+          "top_reason": "corrected_command_collision_unknown_or_outside_scene"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 84.08259302900115,
+          "duration_s": 0.3191014170006383,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 85.1409234620005,
+          "duration_s": 7.539932293002494,
+          "prev_state": "ALIGN",
+          "top_reason": "rotation swept volume occupied; SCAN replan requested"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 98.38090101099806,
+          "duration_s": 0.10003808500187006,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_distance_increased"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 102.72144555800332,
+          "duration_s": 0.09954444599861745,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_distance_increased"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 107.2814244350011,
+          "duration_s": 0.11982501299644355,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_distance_increased"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 118.26164717500069,
+          "duration_s": 0.1197441650001565,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "final_approach_distance_increased"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 119.24110105400177,
+          "duration_s": 1.0000524739953107,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 14.815866215983988,
+      "nominal_rotation_s": 29.728959056999884,
+      "steering_throttled_translation_s": 8.209876348002581
+    },
+    {
+      "file": "run_20261215_200951_point_af4da6bcfe87413e870ddbced4eaaa47.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 48.532981452997774,
+      "active_s": 46.98011281399522,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 4.102834492005059,
+        "obstacle_block_safety": 1.5211863730000914,
+        "wheel_align_or_steering": 12.348324353988573,
+        "normal_motion_or_arrival": 29.007767595001496,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.08733130352941251,
+        "obstacle_block_safety": 0.032379368245087206,
+        "wheel_align_or_steering": 0.26284152196224714,
+        "normal_motion_or_arrival": 0.6174478062632531,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.011011297396022903,
+      "trajectory_id_switches": 23,
+      "yaw_rate_sign_flips": 4,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 5.839965070998005,
+          "duration_s": 0.759867877997749,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 6.599832948995754,
+          "duration_s": 0.10024427199823549,
+          "prev_state": "ROTATING",
+          "top_reason": "no_safe_command_above_native_translation_threshold"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 16.121746872995573,
+          "duration_s": 0.9615333789988654,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 17.943043071994907,
+          "duration_s": 0.45940872200299054,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 26.739954124997894,
+          "duration_s": 1.5600863110012142,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 34.38006527000107,
+          "duration_s": 1.180037527999957,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 3.4999917169989203,
+      "nominal_rotation_s": 7.099869466997916,
+      "steering_throttled_translation_s": 1.7484631699917372
+    },
+    {
+      "file": "run_20261215_201103_point_59c6b9d4c3484d7bb34336b94c2cbc97.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 138.08521611800097,
+      "active_s": 137.09932856300293,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 4.619594390023849,
+        "obstacle_block_safety": 10.449014324993186,
+        "wheel_align_or_steering": 54.6144014490128,
+        "normal_motion_or_arrival": 67.41631839897309,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.03369523715720424,
+        "obstacle_block_safety": 0.07621491975572603,
+        "wheel_align_or_steering": 0.3983564472667361,
+        "normal_motion_or_arrival": 0.4917333958203336,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.12445486019529248,
+      "trajectory_id_switches": 48,
+      "yaw_rate_sign_flips": 9,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 14.803346983004303,
+          "duration_s": 1.6546374440004001,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 16.457984427004703,
+          "duration_s": 3.2220852879981976,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 19.6800697150029,
+          "duration_s": 0.08095887600211427,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 21.30676904500433,
+          "duration_s": 0.43581773700134363,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 22.214562281005783,
+          "duration_s": 1.0668536179946386,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 30.900250333004806,
+          "duration_s": 1.8842533269998967,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 34.621370653003396,
+          "duration_s": 1.165704820996325,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 36.00092951000261,
+          "duration_s": 1.0196620900023845,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 50.55892522400245,
+          "duration_s": 1.2395552239977405,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 78.55878856500203,
+          "duration_s": 1.3607330950035248,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 91.97880024200276,
+          "duration_s": 0.9804499649981153,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 97.93911188100174,
+          "duration_s": 1.1398063700034982,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 111.15921634300321,
+          "duration_s": 1.1998783590024686,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 121.57919762200618,
+          "duration_s": 1.0399587389983935,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 126.95924565200403,
+          "duration_s": 1.1000614709992078,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 8.060443223002949,
+      "nominal_rotation_s": 39.979747404999216,
+      "steering_throttled_translation_s": 6.574210821010638
+    },
+    {
+      "file": "run_20261215_204558_point_5fd2582fd8d746c3994f0bb28f75efe1.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 88.6377211700019,
+      "active_s": 87.66076237300149,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 3.0789223210085765,
+        "obstacle_block_safety": 6.654030064004473,
+        "wheel_align_or_steering": 29.592544457002077,
+        "normal_motion_or_arrival": 48.33526553098636,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.03512315245340428,
+        "obstacle_block_safety": 0.07590659588027765,
+        "wheel_align_or_steering": 0.3375802771493605,
+        "normal_motion_or_arrival": 0.5513899745169576,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.23694173034389412,
+      "trajectory_id_switches": 44,
+      "yaw_rate_sign_flips": 11,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 1.51984982900467,
+          "duration_s": 1.2002369149995502,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 14.840107886004262,
+          "duration_s": 1.1066606140011572,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 19.940098850005597,
+          "duration_s": 0.32102238599327393,
+          "prev_state": "ROTATING",
+          "top_reason": "blocked_pivot_forward_detour_required"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 20.602951897999446,
+          "duration_s": 0.35758989700116217,
+          "prev_state": "ROTATING",
+          "top_reason": "blocked_pivot_forward_detour_required"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 37.114689116999216,
+          "duration_s": 1.6657350450041122,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 38.78042416200333,
+          "duration_s": 2.7599240170020494,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 41.54034817900538,
+          "duration_s": 0.10101356299855979,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 55.01820407999912,
+          "duration_s": 0.8863591320041451,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 61.3145068599988,
+          "duration_s": 0.3303918120000162,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 62.43034866700327,
+          "duration_s": 0.33300777499971446,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 68.18211660200177,
+          "duration_s": 1.4785101200031932,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 75.70071615800407,
+          "duration_s": 1.2999758590012789,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 5.0853835080051795,
+      "nominal_rotation_s": 18.81721065599413,
+      "steering_throttled_translation_s": 5.689950293002767
+    },
+    {
+      "file": "run_20261215_215445_point_843bfc6eea4b41b38a646e90540da647.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 88.07242355999915,
+      "active_s": 87.00132628899883,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 3.3053066969951033,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 37.418610926004476,
+        "normal_motion_or_arrival": 46.277408665999246,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.03799145183161482,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 0.4300924195305744,
+        "normal_motion_or_arrival": 0.5319161286378108,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.030582125017856877,
+      "trajectory_id_switches": 15,
+      "yaw_rate_sign_flips": 5,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 13.740438437998819,
+          "duration_s": 0.3402086229980341,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 14.307673033996252,
+          "duration_s": 0.5530913770053303,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 42.74151192900172,
+          "duration_s": 0.4259092869979213,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 43.3807708519962,
+          "duration_s": 0.7002136549999705,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 51.320771279002656,
+          "duration_s": 0.23997921199770644,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 51.78147467099916,
+          "duration_s": 0.47930682500009425,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 70.24096712000028,
+          "duration_s": 0.09994420000293758,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 70.68093074300123,
+          "duration_s": 0.6599571949991514,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 76.68159470200044,
+          "duration_s": 0.21960497299733106,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 77.20151162199909,
+          "duration_s": 0.6874452310003107,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": false,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 4.405660577998788,
+      "nominal_rotation_s": 32.095504707001965,
+      "steering_throttled_translation_s": 0.9174456410037237
+    },
+    {
+      "file": "run_20261215_222853_point_2578640613104ef0aefb86cb546de836.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 50.52833022100094,
+      "active_s": 49.04057603600086,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 0.9614089589958894,
+        "obstacle_block_safety": 6.397972566992394,
+        "wheel_align_or_steering": 8.880477577993588,
+        "normal_motion_or_arrival": 32.800716932018986,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.019604356977579458,
+        "obstacle_block_safety": 0.130462834741085,
+        "wheel_align_or_steering": 0.18108428358334125,
+        "normal_motion_or_arrival": 0.6688485246979943,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.013511669647541498,
+      "trajectory_id_switches": 30,
+      "yaw_rate_sign_flips": 8,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 18.05660459199862,
+          "duration_s": 0.5286807439988479,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 20.167643578002753,
+          "duration_s": 0.11605930399673525,
+          "prev_state": "MOVING",
+          "top_reason": "corrected_command_collision_unknown_or_outside_scene"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 20.648751464999805,
+          "duration_s": 0.1208943689998705,
+          "prev_state": "MOVING",
+          "top_reason": "corrected_command_collision_unknown_or_outside_scene"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 20.908178208002937,
+          "duration_s": 0.7358196239947574,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 23.20064891799848,
+          "duration_s": 2.179958421002084,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 25.380607339000562,
+          "duration_s": 2.4996399020019453,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 27.880247241002508,
+          "duration_s": 0.10137218699674122,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 29.186197791001177,
+          "duration_s": 0.11692232499626698,
+          "prev_state": "MOVING",
+          "top_reason": "corrected_command_collision_unknown_or_outside_scene"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 35.04045113400207,
+          "duration_s": 0.3399795719960821,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 35.72043074200337,
+          "duration_s": 0.5602919649973046,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 36.50038005499664,
+          "duration_s": 0.09999787800188642,
+          "prev_state": "ROTATING",
+          "top_reason": "blocked_pivot_forward_detour_required"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 41.88036542700138,
+          "duration_s": 0.3201326659982442,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 42.52043855199736,
+          "duration_s": 2.2200537140015513,
+          "prev_state": "ROTATING",
+          "top_reason": "waiting for full-azimuth scan"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 3.440457916993182,
+      "nominal_rotation_s": 5.099873874998593,
+      "steering_throttled_translation_s": 0.34014578600181267
+    },
+    {
+      "file": "run_20261215_223014_point_2f09896aa48c4215aeda3f840130407b.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 96.95116122000036,
+      "active_s": 95.92120792499918,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 4.135311170008208,
+        "obstacle_block_safety": 0.7373777370012249,
+        "wheel_align_or_steering": 42.55593010098528,
+        "normal_motion_or_arrival": 48.49258891700447,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.0431115418525756,
+        "obstacle_block_safety": 0.007687327473792665,
+        "wheel_align_or_steering": 0.4436550687962538,
+        "normal_motion_or_arrival": 0.5055460618773779,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.04238782625811489,
+      "trajectory_id_switches": 18,
+      "yaw_rate_sign_flips": 10,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 24.362987260996306,
+          "duration_s": 0.7373777370012249,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 25.420232682998176,
+          "duration_s": 0.42010987200046657,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 29.000321551000525,
+          "duration_s": 0.34010352099721786,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 29.670394818000204,
+          "duration_s": 0.649923848999606,
+          "prev_state": "ROTATING",
+          "top_reason": "steering_limited_rotation"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 54.4005832049952,
+          "duration_s": 0.32006407800508896,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 55.621439732,
+          "duration_s": 0.3394407699961448,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 76.6102151199957,
+          "duration_s": 0.11070226900483249,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 77.04097710499627,
+          "duration_s": 0.6799666360020638,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 83.38104806799674,
+          "duration_s": 0.2201795660002972,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 83.94130861099984,
+          "duration_s": 0.520463868000661,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 3.6009544290063786,
+      "nominal_rotation_s": 37.65402721798455,
+      "steering_throttled_translation_s": 1.3009484539943514
+    },
+    {
+      "file": "run_20261215_225054_point_e48b2d38f32049c38c2899a400c1bd92.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 61.78782998600218,
+      "active_s": 60.32046696400357,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 4.480027161996986,
+        "obstacle_block_safety": 3.688056050996238,
+        "wheel_align_or_steering": 9.131689135996567,
+        "normal_motion_or_arrival": 43.02069461501378,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.07427043236701826,
+        "obstacle_block_safety": 0.061141039461731904,
+        "wheel_align_or_steering": 0.15138624741492684,
+        "normal_motion_or_arrival": 0.713202280756323,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.043150644178005536,
+      "trajectory_id_switches": 29,
+      "yaw_rate_sign_flips": 5,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 11.101123119005933,
+          "duration_s": 1.5018153249984607,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 21.69999577600538,
+          "duration_s": 0.21999673299433198,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 22.240239352999197,
+          "duration_s": 0.6399104880038067,
+          "prev_state": "ROTATING",
+          "top_reason": "steering_limited_rotation"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 31.02854201700393,
+          "duration_s": 0.5544668520014966,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 31.92663209100283,
+          "duration_s": 1.19973934799782,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 36.37125752700376,
+          "duration_s": 0.4320345259984606,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 47.42030930400506,
+          "duration_s": 0.2399820409991662,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 47.980343770002946,
+          "duration_s": 0.34019118700234685,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 1.4400804489996517,
+      "nominal_rotation_s": 6.480658248998225,
+      "steering_throttled_translation_s": 1.2109504379986902
+    },
+    {
+      "file": "run_20261215_225830_point_aec9f32f74ca40b6870b39af7caad9ed.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 81.25757773999794,
+      "active_s": 80.28076072499971,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 2.9991681600149604,
+        "obstacle_block_safety": 7.7641139900079,
+        "wheel_align_or_steering": 26.033683947003738,
+        "normal_motion_or_arrival": 43.48379462797311,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.03735849203383307,
+        "obstacle_block_safety": 0.09671201318836192,
+        "wheel_align_or_steering": 0.32428297529692884,
+        "normal_motion_or_arrival": 0.5416465194808762,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.03300902412112281,
+      "trajectory_id_switches": 36,
+      "yaw_rate_sign_flips": 7,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 1.6635660809988622,
+          "duration_s": 2.2963344380041235,
+          "prev_state": "ROTATING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 25.640323227002227,
+          "duration_s": 0.35983189899707213,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 26.220101270999294,
+          "duration_s": 0.5411376089978148,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 27.840233732000343,
+          "duration_s": 0.21983544399699895,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 28.500187523997738,
+          "duration_s": 0.3199588040006347,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 38.59820530399884,
+          "duration_s": 0.40782724800374126,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 58.740678973001195,
+          "duration_s": 0.32033061100082705,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 59.38054138000007,
+          "duration_s": 0.6403927080027643,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 2.401487074996112,
+      "nominal_rotation_s": 22.71266916600871,
+      "steering_throttled_translation_s": 0.9195277059989166
+    },
+    {
+      "file": "run_20261215_233536_point_09b0357848ca483daa16ce76ede03c30.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 49.420619347001775,
+      "active_s": 47.83980810399953,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 3.813844114993117,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 7.240291719004745,
+        "normal_motion_or_arrival": 36.78567227000167,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.07972114157945942,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 0.15134449752108095,
+        "normal_motion_or_arrival": 0.7689343608994597,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.017465813513033866,
+      "trajectory_id_switches": 13,
+      "yaw_rate_sign_flips": 4,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 34.45981593000033,
+          "duration_s": 0.3199231280013919,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 35.000497960005305,
+          "duration_s": 0.4594096059954609,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": false,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 0.7793327339968528,
+      "nominal_rotation_s": 6.020833910006331,
+      "steering_throttled_translation_s": 0.4401250750015606
+    },
+    {
+      "file": "run_20261215_233641_point_de334b5dc1ff4dde83da5d81592e64ad.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 83.83467809400463,
+      "active_s": 82.28140185300435,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 3.673841014991922,
+        "obstacle_block_safety": 10.31511988100101,
+        "wheel_align_or_steering": 25.648908736009616,
+        "normal_motion_or_arrival": 42.643532221001806,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.044649713449890355,
+        "obstacle_block_safety": 0.1253639297423367,
+        "wheel_align_or_steering": 0.31172182483997257,
+        "normal_motion_or_arrival": 0.5182645319678004,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.020651275159587684,
+      "trajectory_id_switches": 39,
+      "yaw_rate_sign_flips": 7,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 15.06477616399934,
+          "duration_s": 0.2154397640042589,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 15.600222526001744,
+          "duration_s": 0.5799855020013638,
+          "prev_state": "ROTATING",
+          "top_reason": "steering_limited_rotation"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 22.846566243999405,
+          "duration_s": 0.7735313980010687,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 24.643435066005623,
+          "duration_s": 1.9969221179999295,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 26.640357184005552,
+          "duration_s": 3.220400799997151,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 36.70124858700001,
+          "duration_s": 1.6395073130042874,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 38.3407559000043,
+          "duration_s": 2.8159663029946387,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 41.156722202998935,
+          "duration_s": 0.10382255000149598,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 41.26054475300043,
+          "duration_s": 0.5604900660036947,
+          "prev_state": "WAITING_FOR_FEEDBACK",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 49.377780854003504,
+          "duration_s": 0.9842777989979368,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 59.94082296400302,
+          "duration_s": 0.20001768299698597,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 60.460979127004975,
+          "duration_s": 0.45986641299532494,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 1.4553093619979336,
+      "nominal_rotation_s": 22.980725835004705,
+      "steering_throttled_translation_s": 1.2128735390069778
+    },
+    {
+      "file": "run_20261215_233829_point_859bcef60a454bc2909d7edd024c3d28.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 54.880295761002344,
+      "active_s": 53.360462138,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 0.899896696995711,
+        "obstacle_block_safety": 5.347743065998657,
+        "wheel_align_or_steering": 5.685267845001363,
+        "normal_motion_or_arrival": 41.42755453000427,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.01686448469408702,
+        "obstacle_block_safety": 0.1002192044770603,
+        "wheel_align_or_steering": 0.10654457658740306,
+        "normal_motion_or_arrival": 0.7763717342414496,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.014388893463832056,
+      "trajectory_id_switches": 52,
+      "yaw_rate_sign_flips": 8,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 11.1399800720028,
+          "duration_s": 0.3200906319980277,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 11.680156895999971,
+          "duration_s": 0.7598085620047641,
+          "prev_state": "ROTATING",
+          "top_reason": "steering_limited_rotation"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 30.049720346003596,
+          "duration_s": 1.630645124001603,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 31.6803654700052,
+          "duration_s": 2.760305324998626,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 36.5644654140051,
+          "duration_s": 0.5215279289986938,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 38.96737009299977,
+          "duration_s": 0.4352646879997337,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 1.0798991940027918,
+      "nominal_rotation_s": 3.9602996419998817,
+      "steering_throttled_translation_s": 0.6450690089986892
+    },
+    {
+      "file": "run_20261215_234132_point_f88326f56c2747b0b7e5ec5e91bcf55a.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 74.45866390600713,
+      "active_s": 71.60093020000204,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 4.002214547006588,
+        "obstacle_block_safety": 6.237692033006169,
+        "wheel_align_or_steering": 22.640884565997112,
+        "normal_motion_or_arrival": 38.599938311992446,
+        "undetermined": 0.12020074199972441
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.05589612503395206,
+        "obstacle_block_safety": 0.08711747201583132,
+        "wheel_align_or_steering": 0.3162093635202028,
+        "normal_motion_or_arrival": 0.5390982799269742,
+        "undetermined": 0.0016787595030395427
+      },
+      "steering_throttle_cmd_loss_s": 0.0,
+      "trajectory_id_switches": 44,
+      "yaw_rate_sign_flips": 4,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 0.24010691099829273,
+          "duration_s": 0.12009193400444929,
+          "prev_state": "ROTATING",
+          "top_reason": "blocked_pivot_forward_detour_required"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 0.46219001000281423,
+          "duration_s": 0.6578649389994098,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 24.001434470003005,
+          "duration_s": 1.659270142998139,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 25.660704613001144,
+          "duration_s": 3.259697314002551,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 28.920401927003695,
+          "duration_s": 0.12020074199972441,
+          "prev_state": "REVERSING",
+          "top_reason": "reverse_complete_replan"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 38.066600124002434,
+          "duration_s": 0.0943191830010619,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 38.26497750799899,
+          "duration_s": 0.09548038700449979,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 38.58084535400121,
+          "duration_s": 0.220022973997402,
+          "prev_state": "MOVING",
+          "top_reason": "control_pose_stale"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 40.12222038899927,
+          "duration_s": 1.19863264200103,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 49.54065552999964,
+          "duration_s": 0.32042618400009815,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 50.080682132997026,
+          "duration_s": 0.5200106390038854,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 1.4983017620033934,
+      "nominal_rotation_s": 20.4621496589898,
+      "steering_throttled_translation_s": 0.6804331450039172
+    },
+    {
+      "file": "run_20261215_234542_point_56684d854d2a4c73a33d1fc2a55fb3f1.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 54.08054022500437,
+      "active_s": 53.21978201800084,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 1.8378577120020054,
+        "obstacle_block_safety": 7.7002886020054575,
+        "wheel_align_or_steering": 0.882191580007202,
+        "normal_motion_or_arrival": 42.79944412398618,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.034533356626308166,
+        "obstacle_block_safety": 0.144688465642361,
+        "wheel_align_or_steering": 0.016576384692985273,
+        "normal_motion_or_arrival": 0.8042017930383456,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.028127941823247023,
+      "trajectory_id_switches": 45,
+      "yaw_rate_sign_flips": 6,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 20.689138749999984,
+          "duration_s": 0.7929518470045878,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 30.130493923999893,
+          "duration_s": 0.2929849770007422,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 30.523632135998923,
+          "duration_s": 1.1000259710053797,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 32.06496307499765,
+          "duration_s": 0.5578031969998847,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 32.72327830100403,
+          "duration_s": 1.1400153789945762,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 34.38447432799876,
+          "duration_s": 1.6154412350006169,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 35.99991556299938,
+          "duration_s": 2.20106599599967,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 48.69968728299864,
+          "duration_s": 0.22239034100493882,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 0.22239034100493882,
+      "nominal_rotation_s": 0.0,
+      "steering_throttled_translation_s": 0.6598012390022632
+    },
+    {
+      "file": "run_20261216_143654_point_cef4eb955cd64f168a789e686ab36673.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 52.85906222100084,
+      "active_s": 51.34061119299986,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 0.8997820219997266,
+        "obstacle_block_safety": 1.545209211999918,
+        "wheel_align_or_steering": 12.696863779000068,
+        "normal_motion_or_arrival": 36.198756180000146,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.017525736470437835,
+        "obstacle_block_safety": 0.030097211078986972,
+        "wheel_align_or_steering": 0.2473064399500419,
+        "normal_motion_or_arrival": 0.7050706125005333,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.020988855077185665,
+      "trajectory_id_switches": 24,
+      "yaw_rate_sign_flips": 7,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 0.21993068099982338,
+          "duration_s": 0.4599659900000006,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 21.58307129900004,
+          "duration_s": 1.2253873629997543,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 24.34349728899997,
+          "duration_s": 0.31982184900016364,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 36.22047045799991,
+          "duration_s": 0.3400181980000525,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 36.88044949799996,
+          "duration_s": 0.4601643089999925,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 42.40056773100014,
+          "duration_s": 0.3207946559996344,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 43.060538839999936,
+          "duration_s": 0.6400677030001134,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 2.2210108559997934,
+      "nominal_rotation_s": 9.739270780000425,
+      "steering_throttled_translation_s": 0.7365821429998505
+    },
+    {
+      "file": "run_20261216_144417_point_6b003548ce944986aeaaf24fe0d5eb6b.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 67.94079422699997,
+      "active_s": 66.98091926800043,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 3.2610683040002186,
+        "obstacle_block_safety": 11.061087146999853,
+        "wheel_align_or_steering": 20.78922764699928,
+        "normal_motion_or_arrival": 31.746361931001047,
+        "undetermined": 0.12317423900003632
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.04868652654574967,
+        "obstacle_block_safety": 0.16513788206971047,
+        "wheel_align_or_steering": 0.31037537069054766,
+        "normal_motion_or_arrival": 0.47396127550861494,
+        "undetermined": 0.0018389451853773194
+      },
+      "steering_throttle_cmd_loss_s": 0.03048348387531309,
+      "trajectory_id_switches": 37,
+      "yaw_rate_sign_flips": 4,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 14.762054179000188,
+          "duration_s": 1.0382592659998409,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 15.800313445000029,
+          "duration_s": 3.042540022999674,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 18.842853467999703,
+          "duration_s": 0.12317423900003632,
+          "prev_state": "REVERSING",
+          "top_reason": "reverse_complete_replan"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 20.280329265000546,
+          "duration_s": 0.34415557899956184,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 20.96029876600005,
+          "duration_s": 0.6399787070004095,
+          "prev_state": "ROTATING",
+          "top_reason": "steering_limited_rotation"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 30.90126043300006,
+          "duration_s": 2.4193632790002084,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 33.32062371200027,
+          "duration_s": 2.720077926999693,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 36.04070163899996,
+          "duration_s": 0.22085963400058972,
+          "prev_state": "REVERSING",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 43.34210562299995,
+          "duration_s": 1.8408466520004367,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 47.322201284000585,
+          "duration_s": 0.6984588269997403,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 48.34066838699982,
+          "duration_s": 0.44001522899998236,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 54.14082385399979,
+          "duration_s": 0.21994108900071296,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 54.68113818399979,
+          "duration_s": 0.5403395600005751,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 2.882888991000982,
+      "nominal_rotation_s": 17.119617733998894,
+      "steering_throttled_translation_s": 0.7867209219994038
+    },
+    {
+      "file": "run_20261216_225347_point_51aaa75288ca46ec965dc76296db331c.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 58.11452840999982,
+      "active_s": 56.560417063000386,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 3.462800586001322,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 24.700135953000427,
+        "normal_motion_or_arrival": 28.397480523998638,
+        "undetermined": 0.0
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.061223038404123624,
+        "obstacle_block_safety": 0.0,
+        "wheel_align_or_steering": 0.43670356824787787,
+        "normal_motion_or_arrival": 0.5020733933479985,
+        "undetermined": 0.0
+      },
+      "steering_throttle_cmd_loss_s": 0.025297483938116715,
+      "trajectory_id_switches": 4,
+      "yaw_rate_sign_flips": 3,
+      "segments": [
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 19.44001392700011,
+          "duration_s": 0.22018680400015,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 20.00003832900029,
+          "duration_s": 0.6600299299998369,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 35.94021971500024,
+          "duration_s": 0.12004263100016033,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 36.400311375,
+          "duration_s": 0.31988765100004457,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 43.20047863400032,
+          "duration_s": 0.22142382999982146,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 43.760463753000295,
+          "duration_s": 0.5198652529998071,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": false,
+      "has_reversing": false,
+      "has_waiting_feedback": false,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 2.0614360989998204,
+      "nominal_rotation_s": 22.058701444000235,
+      "steering_throttled_translation_s": 0.5799984100003712
+    },
+    {
+      "file": "run_20261216_225607_point_665ab456ec7c4326b69c86ea6416f372.csv",
+      "terminal_state": "ARRIVED",
+      "total_s": 52.77408804200013,
+      "active_s": 51.78058420900015,
+      "telemetry_gap_s": 0.0,
+      "bucket_s": {
+        "localization_feedback": 1.041568345000087,
+        "obstacle_block_safety": 6.145194581999931,
+        "wheel_align_or_steering": 12.124539467000432,
+        "normal_motion_or_arrival": 32.369130730999586,
+        "undetermined": 0.10015108400011741
+      },
+      "bucket_shares": {
+        "localization_feedback": 0.020115036570387875,
+        "obstacle_block_safety": 0.11867758303375446,
+        "wheel_align_or_steering": 0.2341522339350707,
+        "normal_motion_or_arrival": 0.6251210028907592,
+        "undetermined": 0.0019341435700277367
+      },
+      "steering_throttle_cmd_loss_s": 0.10764300441651045,
+      "trajectory_id_switches": 38,
+      "yaw_rate_sign_flips": 6,
+      "segments": [
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 16.707151567999972,
+          "duration_s": 0.3362399830002687,
+          "prev_state": "MOVING",
+          "top_reason": "confirming_corridor_clearance"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 18.700147427000047,
+          "duration_s": 0.24018525000019508,
+          "prev_state": "MOVING",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 19.260309304000202,
+          "duration_s": 0.3399960359997749,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 29.064754267000353,
+          "duration_s": 1.6212264419996245,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 31.032681826000044,
+          "duration_s": 1.4079288470002211,
+          "prev_state": "MOVING",
+          "top_reason": "forward_corridor_blocked"
+        },
+        {
+          "event": "REVERSING",
+          "start_rel_s": 32.440610673000265,
+          "duration_s": 2.7797993099998166,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "reverse_recovery"
+        },
+        {
+          "event": "WAITING_FOR_REPLAN",
+          "start_rel_s": 35.22040998300008,
+          "duration_s": 0.10015108400011741,
+          "prev_state": "REVERSING",
+          "top_reason": "reverse_complete_replan"
+        },
+        {
+          "event": "WAITING_FOR_FEEDBACK",
+          "start_rel_s": 35.3205610670002,
+          "duration_s": 0.12163408400010667,
+          "prev_state": "WAITING_FOR_REPLAN",
+          "top_reason": "waiting_for_native_scan_trajectory"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 47.54108531100019,
+          "duration_s": 0.3195733789998485,
+          "prev_state": "FINAL_APPROACH",
+          "top_reason": "braking before alignment"
+        },
+        {
+          "event": "steering_limited_rotation",
+          "start_rel_s": 48.200490452000395,
+          "duration_s": 0.5813195089999681,
+          "prev_state": "ROTATING",
+          "top_reason": ""
+        }
+      ],
+      "has_waiting_replan": true,
+      "has_reversing": true,
+      "has_waiting_feedback": true,
+      "has_steering_limited_rotation": true,
+      "steering_limited_rotation_s": 1.4810741739997866,
+      "nominal_rotation_s": 9.599000425000668,
+      "steering_throttled_translation_s": 1.0444648679999773
+    }
+  ],
+  "all": {
+    "count": 30,
+    "active_s": 5467.520616881007,
+    "buckets": {
+      "localization_feedback": {
+        "seconds": 1182.0564790410313,
+        "pooled_share": 0.21619607165109242,
+        "median_share": 0.040551496842095205,
+        "mean_share": 0.10323266288696628
+      },
+      "obstacle_block_safety": {
+        "seconds": 2349.1177073329977,
+        "pooled_share": 0.42964953805205247,
+        "median_share": 0.06852381767100478,
+        "mean_share": 0.13068146297068464
+      },
+      "wheel_align_or_steering": {
+        "seconds": 718.8639794539936,
+        "pooled_share": 0.1314789700535369,
+        "median_share": 0.29816071264286825,
+        "mean_share": 0.2747144750498771
+      },
+      "normal_motion_or_arrival": {
+        "seconds": 1216.6997732789878,
+        "pooled_share": 0.22253226984136446,
+        "median_share": 0.5119052969225892,
+        "mean_share": 0.49107904320352547
+      },
+      "undetermined": {
+        "seconds": 0.7826777739969657,
+        "pooled_share": 0.0001431504019537563,
+        "median_share": 0.0,
+        "mean_share": 0.00029235588894648554
+      }
+    },
+    "focus": [
+      {
+        "file": "run_20261215_112855_point_dbf9c8b6df5b4ea9957a156a35843bc9.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 1.9189150489992244,
+        "steering_limited_rotation_s": 3.318289266998363,
+        "trajectory_id_switches": 110,
+        "yaw_rate_sign_flips": 0
+      },
+      {
+        "file": "run_20261215_114949_point_66fccac7c5ce4f49b03cb456b5b77648.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 8.073343600000044,
+        "steering_limited_rotation_s": 3.4178137970002354,
+        "trajectory_id_switches": 112,
+        "yaw_rate_sign_flips": 1
+      },
+      {
+        "file": "run_20261215_134442_point_9b83790d34ef42c78bef654426a1650c.csv",
+        "terminal_state": "WAITING_FOR_REPLAN",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 1.6625867410002684,
+        "trajectory_id_switches": 2312,
+        "yaw_rate_sign_flips": 1
+      },
+      {
+        "file": "run_20261215_144951_point_bf977a9e03ab44a2af124e11882d4033.csv",
+        "terminal_state": "WAITING_FOR_FEEDBACK",
+        "reversing_s": 2.992170993999025,
+        "steering_limited_rotation_s": 4.67986702500275,
+        "trajectory_id_switches": 55,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_152828_point_4f537cf3e28240d29c032c3aed13e9f2.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 3.6170591910013172,
+        "trajectory_id_switches": 14,
+        "yaw_rate_sign_flips": 2
+      },
+      {
+        "file": "run_20261215_152944_point_486b30c81ce4420fa3d6d446e4a23b0d.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 5.817648144002305,
+        "trajectory_id_switches": 5,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261215_154153_point_c4f3e33df09c42ed8712b4d9f12ba541.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 5.8810510099974636,
+        "trajectory_id_switches": 21,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261215_161101_point_0a4388c8cba140cebc9d4d6d51a1668c.csv",
+        "terminal_state": "SAFETY_HOLD",
+        "reversing_s": 3.1204371370004083,
+        "steering_limited_rotation_s": 1.5366433900017,
+        "trajectory_id_switches": 3943,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_172253_point_1bbcaccdac7848a5ba21acec2da8ba0f.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 6.484940850990824,
+        "trajectory_id_switches": 17,
+        "yaw_rate_sign_flips": 5
+      },
+      {
+        "file": "run_20261215_185229_point_66af4a61c022444bb720e52a817e8bd5.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 5.528514429999632,
+        "trajectory_id_switches": 13,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_185403_point_d246bd44fc48410aa6b5be6d7575d5ac.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 5.120446217999415,
+        "trajectory_id_switches": 20,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261215_192805_point_6b28c55231944a5fa6856da793dc9833.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0.36203840800590115,
+        "steering_limited_rotation_s": 14.815866215983988,
+        "trajectory_id_switches": 61,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261215_200951_point_af4da6bcfe87413e870ddbced4eaaa47.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 3.4999917169989203,
+        "trajectory_id_switches": 23,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_201103_point_59c6b9d4c3484d7bb34336b94c2cbc97.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 3.2220852879981976,
+        "steering_limited_rotation_s": 8.060443223002949,
+        "trajectory_id_switches": 48,
+        "yaw_rate_sign_flips": 9
+      },
+      {
+        "file": "run_20261215_204558_point_5fd2582fd8d746c3994f0bb28f75efe1.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.7599240170020494,
+        "steering_limited_rotation_s": 5.0853835080051795,
+        "trajectory_id_switches": 44,
+        "yaw_rate_sign_flips": 11
+      },
+      {
+        "file": "run_20261215_215445_point_843bfc6eea4b41b38a646e90540da647.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 4.405660577998788,
+        "trajectory_id_switches": 15,
+        "yaw_rate_sign_flips": 5
+      },
+      {
+        "file": "run_20261215_222853_point_2578640613104ef0aefb86cb546de836.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.4996399020019453,
+        "steering_limited_rotation_s": 3.440457916993182,
+        "trajectory_id_switches": 30,
+        "yaw_rate_sign_flips": 8
+      },
+      {
+        "file": "run_20261215_223014_point_2f09896aa48c4215aeda3f840130407b.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 3.6009544290063786,
+        "trajectory_id_switches": 18,
+        "yaw_rate_sign_flips": 10
+      },
+      {
+        "file": "run_20261215_225054_point_e48b2d38f32049c38c2899a400c1bd92.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 1.4400804489996517,
+        "trajectory_id_switches": 29,
+        "yaw_rate_sign_flips": 5
+      },
+      {
+        "file": "run_20261215_225830_point_aec9f32f74ca40b6870b39af7caad9ed.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 2.401487074996112,
+        "trajectory_id_switches": 36,
+        "yaw_rate_sign_flips": 7
+      },
+      {
+        "file": "run_20261215_233536_point_09b0357848ca483daa16ce76ede03c30.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 0.7793327339968528,
+        "trajectory_id_switches": 13,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_233641_point_de334b5dc1ff4dde83da5d81592e64ad.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 6.03636710299179,
+        "steering_limited_rotation_s": 1.4553093619979336,
+        "trajectory_id_switches": 39,
+        "yaw_rate_sign_flips": 7
+      },
+      {
+        "file": "run_20261215_233829_point_859bcef60a454bc2909d7edd024c3d28.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.760305324998626,
+        "steering_limited_rotation_s": 1.0798991940027918,
+        "trajectory_id_switches": 52,
+        "yaw_rate_sign_flips": 8
+      },
+      {
+        "file": "run_20261215_234132_point_f88326f56c2747b0b7e5ec5e91bcf55a.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 3.259697314002551,
+        "steering_limited_rotation_s": 1.4983017620033934,
+        "trajectory_id_switches": 44,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_234542_point_56684d854d2a4c73a33d1fc2a55fb3f1.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.20106599599967,
+        "steering_limited_rotation_s": 0.22239034100493882,
+        "trajectory_id_switches": 45,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261216_143654_point_cef4eb955cd64f168a789e686ab36673.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 2.2210108559997934,
+        "trajectory_id_switches": 24,
+        "yaw_rate_sign_flips": 7
+      },
+      {
+        "file": "run_20261216_144417_point_6b003548ce944986aeaaf24fe0d5eb6b.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 5.762617949999367,
+        "steering_limited_rotation_s": 2.882888991000982,
+        "trajectory_id_switches": 37,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261216_225347_point_51aaa75288ca46ec965dc76296db331c.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 2.0614360989998204,
+        "trajectory_id_switches": 4,
+        "yaw_rate_sign_flips": 3
+      },
+      {
+        "file": "run_20261216_225607_point_665ab456ec7c4326b69c86ea6416f372.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.7797993099998166,
+        "steering_limited_rotation_s": 1.4810741739997866,
+        "trajectory_id_switches": 38,
+        "yaw_rate_sign_flips": 6
+      }
+    ],
+    "terminal_counts": {
+      "ARRIVED": 26,
+      "WAITING_FOR_REPLAN": 1,
+      "WAITING_FOR_FEEDBACK": 2,
+      "SAFETY_HOLD": 1
+    },
+    "event_counts": {
+      "has_waiting_replan": 24,
+      "has_reversing": 14,
+      "has_waiting_feedback": 13,
+      "has_steering_limited_rotation": 29
+    },
+    "totals": {
+      "total_s": 5523.617802526014,
+      "telemetry_gap_s": 0.0,
+      "steering_throttle_cmd_loss_s": 13.783049809154797,
+      "steering_limited_rotation_s": 107.49682868898572,
+      "nominal_rotation_s": 541.8339916249961,
+      "steering_throttled_translation_s": 69.53315914001178
+    }
+  },
+  "arrived": {
+    "count": 26,
+    "active_s": 2001.390187496012,
+    "buckets": {
+      "localization_feedback": {
+        "seconds": 88.95570540104154,
+        "pooled_share": 0.04444695789796801,
+        "median_share": 0.040551496842095205,
+        "mean_share": 0.04557200667481669
+      },
+      "obstacle_block_safety": {
+        "seconds": 183.9522252969996,
+        "pooled_share": 0.09191222503551229,
+        "median_share": 0.06852381767100478,
+        "mean_share": 0.07883934119512599
+      },
+      "wheel_align_or_steering": {
+        "seconds": 649.1691453399903,
+        "pooled_share": 0.32435911267866346,
+        "median_share": 0.3139655941800877,
+        "mean_share": 0.3140822639046538
+      },
+      "normal_motion_or_arrival": {
+        "seconds": 1078.5304336839836,
+        "pooled_share": 0.5388906373291253,
+        "median_share": 0.5355072042823925,
+        "mean_share": 0.5611690545073883
+      },
+      "undetermined": {
+        "seconds": 0.7826777739969657,
+        "pooled_share": 0.0003910670587309079,
+        "median_share": 0.0,
+        "mean_share": 0.0003373337180151756
+      }
+    },
+    "focus": [
+      {
+        "file": "run_20261215_112855_point_dbf9c8b6df5b4ea9957a156a35843bc9.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 1.9189150489992244,
+        "steering_limited_rotation_s": 3.318289266998363,
+        "trajectory_id_switches": 110,
+        "yaw_rate_sign_flips": 0
+      },
+      {
+        "file": "run_20261215_114949_point_66fccac7c5ce4f49b03cb456b5b77648.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 8.073343600000044,
+        "steering_limited_rotation_s": 3.4178137970002354,
+        "trajectory_id_switches": 112,
+        "yaw_rate_sign_flips": 1
+      },
+      {
+        "file": "run_20261215_152828_point_4f537cf3e28240d29c032c3aed13e9f2.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 3.6170591910013172,
+        "trajectory_id_switches": 14,
+        "yaw_rate_sign_flips": 2
+      },
+      {
+        "file": "run_20261215_152944_point_486b30c81ce4420fa3d6d446e4a23b0d.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 5.817648144002305,
+        "trajectory_id_switches": 5,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261215_154153_point_c4f3e33df09c42ed8712b4d9f12ba541.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 5.8810510099974636,
+        "trajectory_id_switches": 21,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261215_172253_point_1bbcaccdac7848a5ba21acec2da8ba0f.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 6.484940850990824,
+        "trajectory_id_switches": 17,
+        "yaw_rate_sign_flips": 5
+      },
+      {
+        "file": "run_20261215_185229_point_66af4a61c022444bb720e52a817e8bd5.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 5.528514429999632,
+        "trajectory_id_switches": 13,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_185403_point_d246bd44fc48410aa6b5be6d7575d5ac.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 5.120446217999415,
+        "trajectory_id_switches": 20,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261215_192805_point_6b28c55231944a5fa6856da793dc9833.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0.36203840800590115,
+        "steering_limited_rotation_s": 14.815866215983988,
+        "trajectory_id_switches": 61,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261215_200951_point_af4da6bcfe87413e870ddbced4eaaa47.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 3.4999917169989203,
+        "trajectory_id_switches": 23,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_201103_point_59c6b9d4c3484d7bb34336b94c2cbc97.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 3.2220852879981976,
+        "steering_limited_rotation_s": 8.060443223002949,
+        "trajectory_id_switches": 48,
+        "yaw_rate_sign_flips": 9
+      },
+      {
+        "file": "run_20261215_204558_point_5fd2582fd8d746c3994f0bb28f75efe1.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.7599240170020494,
+        "steering_limited_rotation_s": 5.0853835080051795,
+        "trajectory_id_switches": 44,
+        "yaw_rate_sign_flips": 11
+      },
+      {
+        "file": "run_20261215_215445_point_843bfc6eea4b41b38a646e90540da647.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 4.405660577998788,
+        "trajectory_id_switches": 15,
+        "yaw_rate_sign_flips": 5
+      },
+      {
+        "file": "run_20261215_222853_point_2578640613104ef0aefb86cb546de836.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.4996399020019453,
+        "steering_limited_rotation_s": 3.440457916993182,
+        "trajectory_id_switches": 30,
+        "yaw_rate_sign_flips": 8
+      },
+      {
+        "file": "run_20261215_223014_point_2f09896aa48c4215aeda3f840130407b.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 3.6009544290063786,
+        "trajectory_id_switches": 18,
+        "yaw_rate_sign_flips": 10
+      },
+      {
+        "file": "run_20261215_225054_point_e48b2d38f32049c38c2899a400c1bd92.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 1.4400804489996517,
+        "trajectory_id_switches": 29,
+        "yaw_rate_sign_flips": 5
+      },
+      {
+        "file": "run_20261215_225830_point_aec9f32f74ca40b6870b39af7caad9ed.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 2.401487074996112,
+        "trajectory_id_switches": 36,
+        "yaw_rate_sign_flips": 7
+      },
+      {
+        "file": "run_20261215_233536_point_09b0357848ca483daa16ce76ede03c30.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 0.7793327339968528,
+        "trajectory_id_switches": 13,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_233641_point_de334b5dc1ff4dde83da5d81592e64ad.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 6.03636710299179,
+        "steering_limited_rotation_s": 1.4553093619979336,
+        "trajectory_id_switches": 39,
+        "yaw_rate_sign_flips": 7
+      },
+      {
+        "file": "run_20261215_233829_point_859bcef60a454bc2909d7edd024c3d28.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.760305324998626,
+        "steering_limited_rotation_s": 1.0798991940027918,
+        "trajectory_id_switches": 52,
+        "yaw_rate_sign_flips": 8
+      },
+      {
+        "file": "run_20261215_234132_point_f88326f56c2747b0b7e5ec5e91bcf55a.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 3.259697314002551,
+        "steering_limited_rotation_s": 1.4983017620033934,
+        "trajectory_id_switches": 44,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261215_234542_point_56684d854d2a4c73a33d1fc2a55fb3f1.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.20106599599967,
+        "steering_limited_rotation_s": 0.22239034100493882,
+        "trajectory_id_switches": 45,
+        "yaw_rate_sign_flips": 6
+      },
+      {
+        "file": "run_20261216_143654_point_cef4eb955cd64f168a789e686ab36673.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 2.2210108559997934,
+        "trajectory_id_switches": 24,
+        "yaw_rate_sign_flips": 7
+      },
+      {
+        "file": "run_20261216_144417_point_6b003548ce944986aeaaf24fe0d5eb6b.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 5.762617949999367,
+        "steering_limited_rotation_s": 2.882888991000982,
+        "trajectory_id_switches": 37,
+        "yaw_rate_sign_flips": 4
+      },
+      {
+        "file": "run_20261216_225347_point_51aaa75288ca46ec965dc76296db331c.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 0,
+        "steering_limited_rotation_s": 2.0614360989998204,
+        "trajectory_id_switches": 4,
+        "yaw_rate_sign_flips": 3
+      },
+      {
+        "file": "run_20261216_225607_point_665ab456ec7c4326b69c86ea6416f372.csv",
+        "terminal_state": "ARRIVED",
+        "reversing_s": 2.7797993099998166,
+        "steering_limited_rotation_s": 1.4810741739997866,
+        "trajectory_id_switches": 38,
+        "yaw_rate_sign_flips": 6
+      }
+    ],
+    "terminal_counts": {
+      "ARRIVED": 26
+    },
+    "event_counts": {
+      "has_waiting_replan": 21,
+      "has_reversing": 12,
+      "has_waiting_feedback": 9,
+      "has_steering_limited_rotation": 26
+    },
+    "totals": {
+      "total_s": 2057.4873731410194,
+      "telemetry_gap_s": 0.0,
+      "steering_throttle_cmd_loss_s": 12.972672949523062,
+      "steering_limited_rotation_s": 99.617731532981,
+      "nominal_rotation_s": 483.572306619998,
+      "steering_throttled_translation_s": 65.97910718701132
+    }
+  }
+}
