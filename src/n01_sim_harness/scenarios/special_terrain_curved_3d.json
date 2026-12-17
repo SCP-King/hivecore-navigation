@@ -1,0 +1,34 @@
+{
+  "name": "special_terrain_curved_3d",
+  "stage": 3,
+  "map_spec": "special_terrain_curved_sbend_map.json",
+  "lidar": {
+    "offset_x_m": 0.295, "offset_y_m": 0.0, "offset_z_m": 0.146366,
+    "pitch_deg": 10.33, "min_range_m": 0.50, "max_range_m": 15.0,
+    "vertical_fov_min_deg": -7.0, "vertical_fov_max_deg": 40.0,
+    "num_rings": 8, "rays": 360,
+    "range_noise_std_m": 0.015, "far_dropout_rate": 0.03
+  },
+  "cases": [
+    {
+      "id": "TERRAIN-SBEND-REPLAN-01",
+      "description": "Drive through the narrow S-bend and replan through the southern detour when LiDAR detects the blocked direct branch.",
+      "start": [5.5, 18.0, 0.0],
+      "goal": [50.5, 20.5, 0.0],
+      "drift_std_m": 0.010,
+      "deadline_s": 280,
+      "timeout_s": 280,
+      "expect": {"result": "ARRIVED"},
+      "dynamic_obstacles": [
+        {"name": "direct_branch_pallet_south", "kind": "temp_pallet", "x": 44.2, "y": 19.0, "width_m": 1.0},
+        {"name": "direct_branch_pallet_center", "kind": "temp_pallet", "x": 44.2, "y": 20.0, "width_m": 1.0},
+        {"name": "direct_branch_pallet_north", "kind": "temp_pallet", "x": 44.2, "y": 21.0, "width_m": 1.0},
+        {"name": "human_launch_cross", "kind": "pedestrian", "yield_distance_m": 1.35, "waypoints": [[8.8, 13.5], [8.8, 22.5], [8.8, 13.5]], "speed_mps": 0.55, "loop": true},
+        {"name": "human_sbend_exit", "kind": "pedestrian", "yield_distance_m": 1.35, "waypoints": [[38.0, 17.5], [38.0, 22.5], [38.0, 17.5]], "speed_mps": 0.50, "loop": true, "trigger_robot_x_min": 31.0},
+        {"name": "human_detour_exit", "kind": "pedestrian", "yield_distance_m": 1.35, "waypoints": [[48.2, 13.2], [52.6, 13.2], [48.2, 13.2]], "speed_mps": 0.52, "loop": true, "trigger_robot_x_min": 38.0},
+        {"name": "human_east_bay_cross", "kind": "pedestrian", "yield_distance_m": 1.35, "waypoints": [[52.6, 15.2], [52.6, 23.6], [52.6, 15.2]], "speed_mps": 0.50, "loop": true, "trigger_robot_x_min": 42.0},
+        {"name": "r3_east_patrol", "kind": "r3_agv", "urdf_model": "r3", "yield_distance_m": 1.55, "waypoints": [[52.5, 23.4], [48.3, 23.4], [48.3, 15.8], [52.5, 15.8], [52.5, 23.4]], "speed_mps": 0.45, "loop": true}
+      ]
+    }
+  ]
+}

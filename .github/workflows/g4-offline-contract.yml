@@ -2,6 +2,31 @@ name: G4 offline pure-Python contracts
 on:
   push:
     paths:
+      - 'scripts/n01_collect_planning_readiness_audit.sh'
+      - 'scripts/deploy_n01_planning_fixes.sh'
+      - 'scripts/lib/ros_env.sh'
+      - 'scripts/lib/colcon_build_guard.sh'
+      - 'scripts/test_colcon_build_guard.sh'
+      - 'scripts/run_n01_live_stack_preflight.sh'
+      - 'scripts/run_n01_planning_smoke_test.sh'
+      - 'scripts/rebuild_and_run_n01_planning_smoke_test.sh'
+      - 'scripts/test_ros_env_compat.sh'
+      - 'scripts/n01_environment_preflight.sh'
+      - 'scripts/build_n01_fast_lio2.sh'
+      - 'scripts/run_n01_fast_lio2_bag.sh'
+      - 'docs/n01_development_environment.md'
+      - 'docs/n01_four_stage_navigation_delivery.md'
+      - 'src/n01_live_navigation/n01_live_navigation/planning_smoke_test.py'
+      - 'src/scan_planner/plan_env/**'
+      - 'scripts/n01_live_planning_ros_probe.py'
+      - 'scripts/n01_live_stack_preflight.py'
+      - 'scripts/run_n01_planning_acceptance.sh'
+      - 'scripts/n01_stop_live_stack.py'
+      - 'scripts/n01_navigation.sh'
+      - 'scripts/test_n01_stop_live_stack.py'
+      - 'docs/n01_live_planning_acceptance.md'
+      - 'scripts/README.md'
+      - 'docs/n01_planning_readiness_audit.md'
       - 'scripts/n01_g4_bag_start_preflight.py'
       - 'scripts/run_n01_g4_full_chain.sh'
       - 'src/n01_offline_integration/**'
@@ -16,6 +41,8 @@ on:
       - 'scripts/n01_fast_lio_bag_preflight.py'
       - 'scripts/run_n01_fast_lio2_bag.sh'
       - 'src/n01_fast_lio/**'
+      - 'src/n01_live_navigation/**'
+      - 'docs/n01_live_scan_integration.md'
       - 'docs/n01_fast_lio2_integration.md'
       - 'src/n01_offline_integration/test/test_fast_lio2_integration_contract.py'
       - '.github/workflows/g4-offline-contract.yml'
@@ -28,10 +55,73 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Enforce the two-branch repository policy
+        run: |
+          case "${GITHUB_REF_NAME}" in
+            main|dev/n01-current) ;;
+            *) echo "Forbidden branch: ${GITHUB_REF_NAME}. Use only main or dev/n01-current." >&2; exit 1 ;;
+          esac
+      - name: Static Bash syntax for all repository shell workflows
+        run: |
+          bash -n scripts/n01
+          while IFS= read -r -d '' script; do
+            echo "Checking $script"
+            bash -n "$script"
+          done < <(find scripts src -type f -name '*.sh' -print0)
       - name: Static Bash syntax (never launch ROS or control)
         run: |
           bash -n scripts/run_n01_g4_full_chain.sh
           bash -n scripts/run_n01_bag_functional.sh
+      - name: N-01 deploy, smoke-test and static-inflation validation
+        run: |
+          bash -n scripts/lib/ros_env.sh
+          bash -n scripts/lib/colcon_build_guard.sh
+          bash -n scripts/test_colcon_build_guard.sh
+          bash -n scripts/run_n01_live_stack_preflight.sh
+          bash -n scripts/run_n01_planning_smoke_test.sh
+          bash -n scripts/rebuild_and_run_n01_planning_smoke_test.sh
+          bash scripts/test_colcon_build_guard.sh
+          bash -n scripts/test_ros_env_compat.sh
+          bash -n scripts/n01_environment_preflight.sh
+          bash -n scripts/deploy_n01_planning_fixes.sh
+          bash -n scripts/build_n01_fast_lio2.sh
+          bash -n scripts/run_n01_fast_lio2_bag.sh
+          bash scripts/test_ros_env_compat.sh
+          bash -n scripts/deploy_n01_planning_fixes.sh
+          python3 -m py_compile src/n01_live_navigation/n01_live_navigation/planning_smoke_test.py
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+            -Isrc/scan_planner/plan_env/include \
+            src/scan_planner/plan_env/test/test_static_inflation.cpp \
+            -o /tmp/test_static_inflation
+          /tmp/test_static_inflation
+      - name: N-01 live preflight import failures remain valid JSON without ROS
+        run: |
+          set +e
+          python3 -S scripts/n01_live_stack_preflight.py > /tmp/n01_live_preflight_import.json 2> /tmp/n01_live_preflight_stderr.txt
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+          python3 - <<'PY'
+          import json
+          with open("/tmp/n01_live_preflight_import.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          assert report["schema"] == "n01.live_stack_preflight_import_error.v1"
+          assert report["status"] == "ROS_PYTHON_IMPORT_FAILED"
+          assert report["import_stage"] == "rclpy"
+          PY
+          test ! -s /tmp/n01_live_preflight_stderr.txt
+      - name: N-01 planning-readiness audit syntax (no ROS runtime or commands)
+        run: |
+          bash -n scripts/n01_collect_planning_readiness_audit.sh
+          python3 -m py_compile scripts/n01_live_planning_ros_probe.py scripts/n01_live_stack_preflight.py
+      - name: N-01 diagnostic entrypoint inventory (single supported planning audit)
+        run: |
+          test -f scripts/n01_collect_planning_readiness_audit.sh
+          test -f scripts/n01_live_stack_preflight.py
+          test -f scripts/n01_live_planning_ros_probe.py
+          test ! -e scripts/n01_capture_planning_blockers.sh
+          test ! -e scripts/n01_collect_pose_goal_diagnostics.sh
+          test ! -e scripts/n01_collect_full_runtime_diagnostics.sh
       - name: Hive2 29-frame four-wheel steer and fixed-pitch source contract
         run: python3 -m unittest discover -s src/n01_offline_integration/test -p 'test_wheel_only_tf_contract.py' -v
       - name: Hive2 authoritative wheel motion YAML audit and G3 mismatch contracts
@@ -79,3 +169,18 @@ jobs:
           bash -n scripts/run_n01_fast_lio2_bag.sh
           python3 -m py_compile scripts/patch_n01_fast_lio2.py scripts/n01_fast_lio_bag_preflight.py src/n01_fast_lio/launch/fast_lio_mapping.launch.py
           python3 -m unittest discover -s src/n01_offline_integration/test -p 'test_fast_lio2_integration_contract.py' -v
+
+      - name: Install NumPy for live bridge pure-Python contracts
+        run: python3 -m pip install --user numpy
+      - name: Live navigation Python syntax
+        run: |
+          bash -n scripts/n01_navigation.sh scripts/run_n01_planning_acceptance.sh
+          python3 -m py_compile scripts/n01_stop_live_stack.py
+          python3 -m unittest scripts/test_n01_stop_live_stack.py -v
+          python3 -m py_compile scripts/n01_stop_live_stack.py
+          python3 -m unittest scripts/test_n01_stop_live_stack.py -v
+          python3 -m py_compile src/n01_live_navigation/n01_live_navigation/core.py src/n01_live_navigation/n01_live_navigation/live_scan_bridge.py src/n01_live_navigation/n01_live_navigation/goal_gate.py src/n01_live_navigation/n01_live_navigation/runtime_supervisor.py src/n01_live_navigation/n01_live_navigation/dynamic_obstacle_tracker.py src/n01_live_navigation/n01_live_navigation/trajectory_monitor.py src/n01_live_navigation/n01_live_navigation/safety_supervisor.py src/n01_live_navigation/n01_live_navigation/acceptance.py src/n01_live_navigation/launch/live_scan.launch.py src/n01_live_navigation/setup.py src/n01_static_map/n01_static_map/static_map_node.py scripts/n01_live_stack_preflight.py
+      - name: Live navigation pure-Python unit and source contracts
+        run: PYTHONPATH=src/n01_live_navigation python3 -m unittest discover -s src/n01_live_navigation/test -v
+      - name: Live navigation has no actuator publisher
+        run: '! grep -R -E "create_publisher.*(cmd_vel|cmd_wheel|rt_command)|create_publisher.*Twist" src/n01_live_navigation/n01_live_navigation'

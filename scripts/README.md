@@ -1,33 +1,55 @@
-# G1 一键离线测试与进程清理
+# 启动入口
 
-只在与机器人底盘、真实 SLAM、真实控制 SDK 完全隔离的 Ubuntu 22.04 / ROS 2 Humble 电脑执行：
+日常在项目根目录执行：
 
 ```bash
-cd /home/demo/lyy/hivecore-navigation
-git pull --ff-only origin main
-bash -n scripts/run_g1_offline.sh && bash scripts/run_g1_offline.sh
+bash scripts/n01 gui
 ```
 
-脚本执行算法单元测试和构建、启动 SCAN/离线模拟/监测器、生成报告，并在退出时执行**进程清理验收**：
+只启动界面和系统监控，默认地址 `http://localhost:8123`。
+自定义端口：`bash scripts/n01 gui 8130`。
+实际GUI脚本为 `apps/n01_slam_gui/run_slam_lite_gui.sh`，桌面“GUI-SLAM启动”
+也指向它。建图、定位、导航、RViz与行驶由GUI按钮手动触发。
+底盘和雷达由桌面“ Hive2底盘启动 ”独立管理，GUI不接管。
 
-1. 给本轮测试启动的进程及其子进程分配唯一环境标识 `N01_G1_RUN_TOKEN`，在 Linux `/proc` 中精确查找。不会执行系统级 `pkill` 或 `killall`，也不会因 ROS 节点名称相同而结束其他项目的进程。
-2. 测试正常完成、失败或收到 Ctrl+C/SIGTERM/SIGHUP 后，按 INT、TERM、KILL 逐级停止仅属于这轮测试的进程。
-3. 验证本轮进程清零，再通过临时 `rclpy` 进程检查 ROS_DOMAIN_ID=88 的 ROS 节点图。检测到任何进程残留或 ROS 节点残留，就把结果标为 `CLEANUP_FAILED`，不虚报测试通过。
-4. 生成 `summary.txt`，包含 `owned_process_cleanup=CLEAN` 和 `post_cleanup_ros_graph=CLEAN`；生成清理前后进程快照、信号记录和 ROS 图记录。
+## 目录分工
 
-`CLEAN` 只表示脚本在结束时**观察不到本轮可识别的存活进程及隔离域内节点**，不能承诺断电、SIGKILL 强杀脚本、主动清除环境标识的后台进程等异常情况下的绝对保证；未识别或无法停止的进程须人工核实，脚本不会越权结束其他 ROS 项目。
+| 位置 | 用途 |
+|---|---|
+| `n01` | 统一命令路由；`bash scripts/n01 help`查看命令 |
+| `runtime/` | GUI内部调用的定位、FAST-LIO2、执行器环境辅助脚本 |
+| `n01_navigation.sh`、`n01_stop_live_stack.py` | 导航生命周期与精确清理；兼容既有验收工具 |
+| `lib/` | 公共ROS环境、构建保护 |
+| `archive/*.disabled` | 历史自动启动/清场入口；已加退出保护 |
+| 其余 `n01_*audit/probe/preflight*` | 诊断工具，不是GUI启动入口 |
+| `run_*`、`g*`、`*bag*`、`*demo*` | 离线回放、验收、演示；保留不同前置和退出语义 |
+| `test_*` | 脚本本身的回归检查 |
 
-日志保存在源码库之外：
+## 命令行手动控制
 
-`/home/demo/lyy/n01_runtime/runs/g1_scan/<timestamp>/`
+```bash
+bash scripts/n01 navigation status
+bash scripts/n01 localization           # 需底盘/雷达先运行
+bash scripts/n01 fast-lio-backend localization
+```
 
-脚本结束时会打印：
+日常不需要直接执行`runtime/`。`motion`仅为内部执行器入口，默认不使能行驶，
+请通过GUI行驶按钮操作。命令行导航管理用于明确要管理该仓库导航实例时；
+GUI仍检查自己的实例归属。
 
-`UPLOAD THIS LOG ARCHIVE: /home/demo/lyy/n01_runtime/runs/g1_scan/g1_scan_<timestamp>.tar.gz`
+## 本次迁移
 
-把该压缩包直接上传到聊天，无需复制终端输出。即使测试失败也会保存诊断证据。
+| 旧位置 | 新位置/替代方式 |
+|---|---|
+| `start_localization_stack.sh` | `runtime/start_localization_stack.sh`；入口 `n01 localization` |
+| `start_fast_lio_gui_backend.sh` | `runtime/start_fast_lio_gui_backend.sh`；入口 `n01 fast-lio-backend` |
+| `start_navigation_execution.sh` | `runtime/start_navigation_execution.sh`；入口 `n01 motion` |
+| `n01_cold_start.sh` | 归档停用；使用 `n01 gui` 后手动启动模块 |
+| `restart_n01_live_navigation_verify.sh` | 归档停用；使用 `n01 navigation` |
+| `start_chassis.sh`、`stop_chassis.sh`、`n01_stop_chassis.py` | 归档停用；底盘由桌面入口独立管理 |
+| `start_livox_driver.sh`、`start_livox_custom.sh` | 归档停用；不从GUI补起第二个雷达驱动 |
 
-**安全前提：**不能在测试期间连接真机或启动真实控制链。此 G1 冒烟测试不等于完整三维避障及实机安全验收。
-
-
-完整 G1 离线验收请参考 [G1_ACCEPTANCE.md](G1_ACCEPTANCE.md)，命令是 `bash scripts/run_g1_acceptance.sh`；原 `run_g1_offline.sh` 只做冒烟测试。
+旧硬件自动启动/清场逻辑已不符合当前管理边界，因此不保留自动转发入口。
+历史报告中的旧路径为当时证据，当前操作以本页为准。
+仍被CI引用的 `rebuild_and_run_n01_planning_smoke_test.sh` 等专用验收入口保留，
+不为减少文件数而破坏离线验收、所有权清理或诊断链路。

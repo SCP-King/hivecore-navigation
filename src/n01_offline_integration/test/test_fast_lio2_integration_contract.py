@@ -17,7 +17,7 @@ class FastLio2IntegrationContract(unittest.TestCase):
         self.assertIn("hku-mars/FAST_LIO.git", repos)
         self.assertIn("cc3c9e8b1469b33b8072764d6db2348ed6dc597f", repos)
         self.assertIn("e2e3f4e9d3b95a9e66b1ba83dc98d4a05ed8a3c4", self.read(
-            "docs/n01_fast_lio2_integration.md"))
+            "docs/navigation.md"))
         self.assertIn("patch_n01_fast_lio2.py", importer)
         self.assertIn("IKD_PIN=\"e2e3f4e9d3b95a9e66b1ba83dc98d4a05ed8a3c4\"", importer)
         self.assertTrue((ROOT / "src/n01_fast_lio/package.xml").is_file())
@@ -54,12 +54,19 @@ class FastLio2IntegrationContract(unittest.TestCase):
         self.assertIn("tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);", patcher)
         self.assertIn("common.map_frame_id", patcher)
         self.assertIn("common.imu_frame_id", patcher)
+        self.assertIn("N01_LIVE_POINTCLOUD2_COMPAT_V1", patcher)
+        self.assertIn("double timestamp", patcher)
+        self.assertIn("std::stable_sort", patcher)
+        self.assertIn("bool save_to_pcd()", patcher)
 
     def test_build_reuses_hive2_livox_overlay_without_stale_setup_chain(self):
         build = self.read("scripts/build_n01_fast_lio2.sh")
         self.assertIn("/opt/hivecore/hive2-motion/1.0.0/install/local_setup.bash", build)
         self.assertIn("HIVE2_LIVOX_LOCAL_SETUP", build)
-        self.assertIn("source_overlay_compat", build)
+        self.assertIn('source "$ROOT/scripts/lib/ros_env.sh"', build)
+        self.assertIn('n01_source_setup "$HIVE2_LIVOX_LOCAL_SETUP"', build)
+        self.assertIn("n01_source_setup", build)
+        self.assertNotIn("source_overlay_compat", build)
         self.assertIn("ament_package_prefix livox_ros_driver2", build)
         self.assertIn("resource_index/packages/$package_name", build)
         self.assertIn("CMAKE_PREFIX_PATH", build)
@@ -70,16 +77,15 @@ class FastLio2IntegrationContract(unittest.TestCase):
     def test_package_manifest_is_valid_xml(self):
         ET.parse(ROOT / "src/n01_fast_lio/package.xml")
 
-    def test_vendor_slam_contract_is_retained(self):
+    def test_localization_contract_uses_normalized_lite_adapter_boundary(self):
         bridge = self.read("src/n01_offline_integration/config/offline_bridge.yaml")
         sensor = self.read("src/n01_bringup/config/n01_sensor.yaml")
-        self.assertIn("status_topic: /localization_status", bridge)
-        self.assertIn("outer_value: localization", bridge)
-        self.assertIn("inner_value: tracking", bridge)
-        self.assertIn("tf_flag_path: registration_output_tf_published", bridge)
+        self.assertIn("status_topic: /n01/localization/status", bridge)
+        self.assertNotIn("outer_value: localization", bridge)
+        self.assertNotIn("tf_flag_path: registration_output_tf_published", bridge)
+        self.assertIn("slam_rsp_disabled_confirmed: false", bridge)
         self.assertIn("input_topic: /livox/lidar/geo_filtered", sensor)
         self.assertIn("target_frame: map", sensor)
-        self.assertIn("甲方 slam", self.read("docs/n01_fast_lio2_integration.md").lower())
 
 
 if __name__ == "__main__":

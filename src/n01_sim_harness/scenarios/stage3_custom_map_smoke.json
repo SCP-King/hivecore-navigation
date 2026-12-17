@@ -1,0 +1,23 @@
+{
+  "name": "stage3_custom_map_smoke",
+  "stage": 3,
+  "map_spec": "custom_factory_corridor_map.json",
+  "cases": [
+    {
+      "id": "CUSTOM-01",
+      "description": "Drive from the warehouse into the 2.8 m main aisle",
+      "start": [6.4, 6.4, 0.0],
+      "goal": [10.4, 6.4, 0.0],
+      "timeout_s": 30.0,
+      "expect": {"result": "ARRIVED"}
+    },
+    {
+      "id": "CUSTOM-02",
+      "description": "Turn north at the T-junction and enter the dead-end bay",
+      "start": [11.2, 6.4, 0.0],
+      "goal": [14.0, 10.4, 1.5707963268],
+      "timeout_s": 40.0,
+      "expect": {"result": "ARRIVED"}
+    }
+  ]
+}

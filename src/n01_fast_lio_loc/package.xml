@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>n01_fast_lio_loc</name>
+  <version>0.1.0</version>
+  <description>Route B continuous voxel-Gaussian localization core and benchmark.</description>
+  <maintainer email="n01@example.com">N-01</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>eigen</build_depend>
+  <build_depend>libpcl-all-dev</build_depend>
+  <build_depend>openmp</build_depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>tf2</depend>
+  <depend>tf2_ros</depend>
+  <depend>tf2_eigen</depend>
+  <exec_depend>eigen</exec_depend>
+  <exec_depend>libpcl-all-dev</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

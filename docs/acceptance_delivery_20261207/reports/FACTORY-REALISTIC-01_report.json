@@ -1,0 +1,620 @@
+{
+  "cases": [
+    {
+      "astar_calls": 10,
+      "astar_max_ms": 109.2,
+      "astar_p50_ms": 57.65,
+      "astar_p95_ms": 109.2,
+      "astar_samples_ms": [
+        41.7,
+        59.4,
+        39.5,
+        53.0,
+        55.9,
+        70.6,
+        64.9,
+        109.2,
+        45.4,
+        85.7
+      ],
+      "boundary_mask_applied": true,
+      "collision_count": 0,
+      "duration_s": 235.863,
+      "dynamic_interaction_confirmed": true,
+      "dynamic_obstacles": [
+        {
+          "kind": "r3_agv",
+          "name": "r3_spine_oncoming",
+          "speed_mps": 0.45,
+          "trigger_robot_x_min": 18.5,
+          "urdf_model": "r3",
+          "waypoints": [
+            [
+              30.0,
+              23.2
+            ],
+            [
+              19.8,
+              23.2
+            ]
+          ],
+          "yield_distance_m": 1.55
+        },
+        {
+          "kind": "r3_agv",
+          "loop": true,
+          "name": "r3_crossroad_crossing",
+          "speed_mps": 0.45,
+          "trigger_robot_x_min": 20.0,
+          "urdf_model": "r3",
+          "waypoints": [
+            [
+              30.0,
+              39.0
+            ],
+            [
+              30.0,
+              10.0
+            ],
+            [
+              30.0,
+              39.0
+            ]
+          ],
+          "yield_distance_m": 1.55
+        },
+        {
+          "kind": "r3_agv",
+          "loop": true,
+          "name": "r3_warehouse_patrol",
+          "speed_mps": 0.45,
+          "urdf_model": "r3",
+          "waypoints": [
+            [
+              66.5,
+              42.0
+            ],
+            [
+              66.5,
+              27.0
+            ],
+            [
+              52.0,
+              27.0
+            ],
+            [
+              66.5,
+              27.0
+            ],
+            [
+              66.5,
+              42.0
+            ]
+          ],
+          "yield_distance_m": 1.55
+        },
+        {
+          "kind": "pedestrian",
+          "name": "human_blind_corner",
+          "present_before_trigger": true,
+          "speed_mps": 0.6,
+          "trigger_robot_x_min": 15.0,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              20.5,
+              15.8
+            ],
+            [
+              20.5,
+              25.5
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_crossroad_walk",
+          "speed_mps": 0.55,
+          "trigger_robot_x_min": 23.0,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              34.5,
+              19.0
+            ],
+            [
+              34.5,
+              26.5
+            ],
+            [
+              34.5,
+              19.0
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "name": "human_aisle_oncoming",
+          "speed_mps": 0.55,
+          "trigger_robot_x_min": 44.0,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              55.5,
+              35.35
+            ],
+            [
+              43.0,
+              35.35
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_dock_patrol",
+          "speed_mps": 0.5,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              10.0,
+              28.0
+            ],
+            [
+              15.5,
+              28.0
+            ],
+            [
+              15.5,
+              16.0
+            ],
+            [
+              10.0,
+              16.0
+            ],
+            [
+              10.0,
+              28.0
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_south_workshop",
+          "speed_mps": 0.5,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              44.0,
+              14.0
+            ],
+            [
+              56.0,
+              14.0
+            ],
+            [
+              44.0,
+              14.0
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_dock_cross_south",
+          "speed_mps": 0.55,
+          "trigger_robot_x_min": 6.5,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              11.6,
+              15.0
+            ],
+            [
+              11.6,
+              28.5
+            ],
+            [
+              11.6,
+              15.0
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_dock_oncoming",
+          "speed_mps": 0.52,
+          "trigger_robot_x_min": 7.0,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              16.2,
+              20.4
+            ],
+            [
+              8.8,
+              20.4
+            ],
+            [
+              16.2,
+              20.4
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_spine_pair_north",
+          "speed_mps": 0.5,
+          "trigger_robot_x_min": 16.5,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              27.2,
+              24.6
+            ],
+            [
+              20.2,
+              24.6
+            ],
+            [
+              27.2,
+              24.6
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_spine_cross_mid",
+          "speed_mps": 0.58,
+          "trigger_robot_x_min": 17.5,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              22.8,
+              25.2
+            ],
+            [
+              22.8,
+              18.8
+            ],
+            [
+              22.8,
+              25.2
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_crossroad_counter",
+          "speed_mps": 0.58,
+          "trigger_robot_x_min": 25.0,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              33.2,
+              27.2
+            ],
+            [
+              33.2,
+              18.8
+            ],
+            [
+              33.2,
+              27.2
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_east_turn_walk",
+          "speed_mps": 0.55,
+          "trigger_robot_x_min": 31.0,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              42.6,
+              31.5
+            ],
+            [
+              42.6,
+              20.5
+            ],
+            [
+              42.6,
+              31.5
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "name": "human_aisle_second_worker",
+          "speed_mps": 0.55,
+          "trigger_robot_x_min": 48.0,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              62.5,
+              35.65
+            ],
+            [
+              50.5,
+              35.65
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "pedestrian",
+          "loop": true,
+          "name": "human_highbay_south_aisle",
+          "speed_mps": 0.55,
+          "urdf_model": "human_3d",
+          "waypoints": [
+            [
+              46.0,
+              28.8
+            ],
+            [
+              62.0,
+              28.8
+            ],
+            [
+              46.0,
+              28.8
+            ]
+          ],
+          "yield_distance_m": 1.35
+        },
+        {
+          "kind": "temp_pallet",
+          "name": "receiving_shoulder_pallet",
+          "x": 13.0,
+          "y": 24.9
+        },
+        {
+          "kind": "temp_pallet",
+          "name": "spine_shoulder_pallet",
+          "x": 25.0,
+          "y": 18.65
+        },
+        {
+          "kind": "temp_pallet",
+          "name": "high_bay_shoulder_pallet",
+          "x": 50.0,
+          "y": 32.75
+        },
+        {
+          "kind": "temp_pallet",
+          "name": "workshop_shoulder_pallet",
+          "x": 48.0,
+          "y": 12.95
+        }
+      ],
+      "execution_reason": "",
+      "execution_state": "ARRIVED",
+      "expected_result": "ARRIVED",
+      "failures": [],
+      "feasibility_reason": "admitted",
+      "final_pos_err_m": 0.0155,
+      "final_pose": [
+        57.99473064430146,
+        34.51458876192718,
+        -0.0677900527089405
+      ],
+      "final_yaw_err_deg": 3.884,
+      "goal_duration_s": 225.525,
+      "id": "FACTORY-REALISTIC-01",
+      "leftover_process_groups": [],
+      "max_accel_mps2": 13.2757,
+      "max_brake_decel_mps2": 13.2757,
+      "max_cruise_accel_mps2": 1.4896,
+      "max_displacement_m": 53.4796,
+      "max_heading_change_deg": 83.5827,
+      "max_speed_mps": 0.4,
+      "min_clearance_m": 0.2444,
+      "min_dynamic_clearance_m": 0.2444,
+      "min_dynamic_dist_m": 0.5886,
+      "obstacle_triggers_s": {
+        "human_aisle_oncoming": 180.24554282499594,
+        "human_aisle_second_worker": 195.53919422799663,
+        "human_blind_corner": 40.0075065869969,
+        "human_crossroad_counter": 84.4841043339984,
+        "human_crossroad_walk": 77.41131089199916,
+        "human_dock_cross_south": 10.193541902997822,
+        "human_dock_oncoming": 11.587535148995812,
+        "human_east_turn_walk": 129.70054121800058,
+        "human_spine_cross_mid": 50.10560647300008,
+        "human_spine_pair_north": 46.09202331399865,
+        "r3_crossroad_crossing": 62.479759242,
+        "r3_spine_oncoming": 54.501101560999814
+      },
+      "out_of_boundary_count": 0,
+      "passed": true,
+      "result": "ARRIVED",
+      "result_reason": "controller reported ARRIVED",
+      "safe_hold_s": 0.0,
+      "world_samples": 2237
+    }
+  ],
+  "footprint_vertices_base_link_m": [
+    [
+      -0.5805975344584049,
+      0.16909999968707562
+    ],
+    [
+      -0.579458869238192,
+      -0.16909999968707562
+    ],
+    [
+      -0.5792492295142968,
+      -0.17640154445767403
+    ],
+    [
+      -0.5758720418229528,
+      -0.2187762633919716
+    ],
+    [
+      -0.30921249081497887,
+      -0.33550305100462996
+    ],
+    [
+      -0.28960296519822515,
+      -0.34075740755759654
+    ],
+    [
+      -0.2693789428977197,
+      -0.3425267802397862
+    ],
+    [
+      0.2869932950778101,
+      -0.34252678023978633
+    ],
+    [
+      0.30721731737831554,
+      -0.34075740755759665
+    ],
+    [
+      0.3268268429950693,
+      -0.33550305100463
+    ],
+    [
+      0.34522604641510485,
+      -0.32692336154591584
+    ],
+    [
+      0.36185587715295087,
+      -0.31527902870412455
+    ],
+    [
+      0.37621104621673795,
+      -0.3009238596403374
+    ],
+    [
+      0.3878553790585293,
+      -0.28429402890249145
+    ],
+    [
+      0.3964350685172435,
+      -0.2658948254824558
+    ],
+    [
+      0.40168942507021005,
+      -0.24628529986570213
+    ],
+    [
+      0.4034587977523998,
+      -0.22606127756519662
+    ],
+    [
+      0.40729305148124695,
+      -0.10246332734823227
+    ],
+    [
+      0.4072968363761902,
+      -0.10230883210897446
+    ],
+    [
+      0.40729865431785583,
+      -0.10214158147573471
+    ],
+    [
+      0.4072999954223633,
+      -0.10199513286352158
+    ],
+    [
+      0.4100607169217656,
+      0.22606127756519667
+    ],
+    [
+      0.4082913442395759,
+      0.2462852998657022
+    ],
+    [
+      0.40303698768660934,
+      0.2658948254824559
+    ],
+    [
+      0.39445729822789505,
+      0.28429402890249156
+    ],
+    [
+      0.38281296538610377,
+      0.30092385964033747
+    ],
+    [
+      0.3684577963223167,
+      0.3152790287041246
+    ],
+    [
+      0.3518279655844707,
+      0.3269233615459159
+    ],
+    [
+      0.33342876216443507,
+      0.3355030510046302
+    ],
+    [
+      0.31381923654768135,
+      0.34075740755759676
+    ],
+    [
+      0.29359521424717583,
+      0.34252678023978644
+    ],
+    [
+      -0.2617959670913141,
+      0.3425267802397862
+    ],
+    [
+      -0.28201998939181955,
+      0.3407574075575965
+    ],
+    [
+      -0.3016295150085732,
+      0.33550305100462996
+    ],
+    [
+      -0.5745420785671241,
+      0.21988421688079834
+    ],
+    [
+      -0.5771514874626038,
+      0.21860288838148118
+    ],
+    [
+      -0.5804873010922607,
+      0.1762289517581463
+    ]
+  ],
+  "map_meta": "/home/demo/lyy/n01_runtime/sim_reports/complex_factory_realistic_3d_20261207_213432/custom_map/complex_factory_realistic_70x48_map.json",
+  "map_pcd": "/home/demo/lyy/n01_runtime/sim_reports/complex_factory_realistic_3d_20261207_213432/custom_map/complex_factory_realistic_70x48_map.pcd",
+  "map_pgm": "/home/demo/lyy/n01_runtime/sim_reports/complex_factory_realistic_3d_20261207_213432/custom_map/complex_factory_realistic_70x48_map.pgm",
+  "passed": true,
+  "rmw_implementation": "rmw_fastrtps_cpp",
+  "ros_domain_id": 216,
+  "scenario": "complex_factory_realistic_3d",
+  "schema": "n01.stage3_sim_report.v1",
+  "selected_case_ids": [
+    "FACTORY-REALISTIC-01"
+  ],
+  "stage": 3,
+  "status": "PASS"
+}

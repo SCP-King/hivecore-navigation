@@ -1,0 +1,3 @@
+# 本地保留全部交付视频与大体积 HTML 供直接打包发给甲方，不纳入 Git 历史防撑爆仓库
+videos/*.mp4
+reports/*_replay.html

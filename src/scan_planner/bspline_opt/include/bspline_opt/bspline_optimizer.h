@@ -123,6 +123,9 @@ namespace scan_planner
     Eigen::VectorXd best_variable_; //
     double min_cost_;               //
 
+    double rebound_margin_{0.};
+    bool soft_failed_{false};
+    std::vector<std::vector<Eigen::Vector3d>> initializeAttempt(Eigen::MatrixXd &, bool);
     ControlPoints cps_;
 
     /* cost function */
@@ -146,7 +149,7 @@ namespace scan_planner
     static double costFunctionRebound(void *func_data, const double *x, double *grad, const int n);
     static double costFunctionRefine(void *func_data, const double *x, double *grad, const int n);
 
-    bool rebound_optimize();
+    bool rebound_optimize(const Eigen::MatrixXd &seed);
     bool refine_optimize();
     void combineCostRebound(const double *x, double *grad, double &f_combine, const int n);
     void combineCostRefine(const double *x, double *grad, double &f_combine, const int n);

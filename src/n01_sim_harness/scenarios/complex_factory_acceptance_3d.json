@@ -1,0 +1,35 @@
+{
+  "name": "complex_factory_acceptance_3d",
+  "stage": 3,
+  "map_spec": "src/n01_sim_harness/scenarios/complex_factory_60x40_map.json",
+  "cases": [
+    {
+      "id": "FACTORY-COMPLEX-01",
+      "description": "Drive r2 from west staging through the main trunk and crossroad to the east storage aisle.",
+      "start": [
+        6,
+        20,
+        0
+      ],
+      "goal": [
+        49,
+        31,
+        0
+      ],
+      "deadline_s": 220,
+      "timeout_s": 220,
+      "expect": {
+        "result": "ARRIVED"
+      },
+      "dynamic_obstacles": [
+        {"name": "r3_trunk_oncoming", "kind": "r3_agv", "urdf_model": "r3", "waypoints": [[24, 20.35], [10, 20.35]], "speed_mps": 0.45, "trigger_robot_x_min": 11},
+        {"name": "r3_crossroad_patrol", "kind": "r3_agv", "urdf_model": "r3", "waypoints": [[27.6, 31.5], [27.6, 9.0], [27.6, 31.5]], "speed_mps": 0.45, "loop": true, "trigger_robot_x_min": 18.0},
+        {"name": "human_trunk_crossing", "kind": "pedestrian", "urdf_model": "human_3d", "waypoints": [[16.5, 16.6], [16.5, 23.4]], "speed_mps": 0.65, "trigger_robot_x_min": 12.5},
+        {"name": "human_aisle_oncoming", "kind": "pedestrian", "urdf_model": "human_3d", "waypoints": [[47, 31.2], [35, 31.2]], "speed_mps": 0.55, "trigger_robot_x_min": 36},
+        {"name": "human_crossroad_loop", "kind": "pedestrian", "urdf_model": "human_3d", "waypoints": [[27, 25.2], [33.5, 25.2], [33.5, 14.8], [27, 14.8], [27, 25.2]], "speed_mps": 0.5, "loop": true},
+        {"name": "trunk_shoulder_pallet", "kind": "temp_pallet", "x": 21, "y": 17},
+        {"name": "aisle_shoulder_pallet", "kind": "temp_pallet", "x": 43, "y": 33.45}
+      ]
+    }
+  ]
+}

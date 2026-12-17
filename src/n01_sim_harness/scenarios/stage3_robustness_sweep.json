@@ -1,0 +1,499 @@
+{
+  "name": "stage3_robustness_sweep",
+  "stage": 3,
+  "description": "Route A. Eight oncoming pedestrian and four oncoming AGV combinations cover all requested speed and offset levels. Four crossing cases cover both speeds and directions.",
+  "cases": [
+    {
+      "id": "RA-PED-01",
+      "description": "Oncoming pedestrian 0.40 m/s, x offset -0.25 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 1.95,
+          "y": 13.8,
+          "vy": -0.4,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 13.75
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-PED-02",
+      "description": "Oncoming pedestrian 0.40 m/s, x offset +0.25 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 2.45,
+          "y": 13.8,
+          "vy": -0.4,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 13.75
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-PED-03",
+      "description": "Oncoming pedestrian 0.55 m/s, x offset +0.00 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 2.2,
+          "y": 13.8,
+          "vy": -0.55,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 10.0
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-PED-04",
+      "description": "Oncoming pedestrian 0.55 m/s, x offset +0.25 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 2.45,
+          "y": 13.8,
+          "vy": -0.55,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 10.0
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-PED-05",
+      "description": "Oncoming pedestrian 0.70 m/s, x offset -0.25 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 1.95,
+          "y": 13.8,
+          "vy": -0.7,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 7.857
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-PED-06",
+      "description": "Oncoming pedestrian 0.70 m/s, x offset +0.00 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 2.2,
+          "y": 13.8,
+          "vy": -0.7,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 7.857
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-PED-07",
+      "description": "Oncoming pedestrian 0.85 m/s, x offset -0.25 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 1.95,
+          "y": 13.8,
+          "vy": -0.85,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 6.471
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-PED-08",
+      "description": "Oncoming pedestrian 0.85 m/s, x offset +0.25 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 2.45,
+          "y": 13.8,
+          "vy": -0.85,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 6.471
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-AGV-01",
+      "description": "Oncoming AGV 0.35 m/s, x offset -0.20 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "agv",
+          "name": "oncoming_agv",
+          "x": 2.15,
+          "y": 14.0,
+          "yaw": -1.5708,
+          "vy": -0.35,
+          "length_m": 1.16,
+          "width_m": 0.57,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 16.714
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-AGV-02",
+      "description": "Oncoming AGV 0.45 m/s, x offset +0.00 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "agv",
+          "name": "oncoming_agv",
+          "x": 2.35,
+          "y": 14.0,
+          "yaw": -1.5708,
+          "vy": -0.45,
+          "length_m": 1.16,
+          "width_m": 0.57,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 13.0
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-AGV-03",
+      "description": "Oncoming AGV 0.60 m/s, x offset -0.20 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "agv",
+          "name": "oncoming_agv",
+          "x": 2.15,
+          "y": 14.0,
+          "yaw": -1.5708,
+          "vy": -0.6,
+          "length_m": 1.16,
+          "width_m": 0.57,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 9.75
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-AGV-04",
+      "description": "Oncoming AGV 0.60 m/s, x offset +0.20 m",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "agv",
+          "name": "oncoming_agv",
+          "x": 2.55,
+          "y": 14.0,
+          "yaw": -1.5708,
+          "vy": -0.6,
+          "length_m": 1.16,
+          "width_m": 0.57,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 9.75
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-CROSS-01",
+      "description": "Crossing pedestrian 0.50 m/s, west to east",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "crossing_pedestrian",
+          "x": 0.7,
+          "y": 11.4,
+          "vx": 0.5,
+          "trigger_robot_y_min": 9.5,
+          "max_travel_s": 6.0
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-CROSS-02",
+      "description": "Crossing pedestrian 0.50 m/s, east to west",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "crossing_pedestrian",
+          "x": 3.7,
+          "y": 11.4,
+          "vx": -0.5,
+          "trigger_robot_y_min": 9.5,
+          "max_travel_s": 6.0
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-CROSS-03",
+      "description": "Crossing pedestrian 0.80 m/s, west to east",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "crossing_pedestrian",
+          "x": 0.7,
+          "y": 11.4,
+          "vx": 0.8,
+          "trigger_robot_y_min": 9.5,
+          "max_travel_s": 3.75
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "RA-CROSS-04",
+      "description": "Crossing pedestrian 0.80 m/s, east to west",
+      "start": [
+        2.2,
+        7.725,
+        1.5708
+      ],
+      "goal": [
+        2.2,
+        14.5,
+        1.5708
+      ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "crossing_pedestrian",
+          "x": 3.7,
+          "y": 11.4,
+          "vx": -0.8,
+          "trigger_robot_y_min": 9.5,
+          "max_travel_s": 3.75
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    }
+  ]
+}

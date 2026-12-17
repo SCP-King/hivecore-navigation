@@ -1,0 +1,177 @@
+{
+  "name": "stage2_contract_tc01_tc08",
+  "map": "mapping_lite_20261203_124615_248",
+  "cases": [
+    {
+      "id": "TC-01b",
+      "description": "Long turning route near the authoritative boundary",
+      "start": [ -6.475, 2.425, 1.5707963267948966 ],
+      "goal": [ -14.875, -0.425, -2.8143434188408563 ],
+      "dynamic_obstacles": [],
+      "timeout_s": 90.0,
+      "expect": {
+        "result": "ARRIVED",
+        "max_speed_mps": 1.0,
+        "astar_max_ms": 500.0
+      }
+    },
+    {
+      "id": "TC-01c",
+      "description": "Goal in authoritative unknown outside-map space",
+      "start": [ -9.425, -10.625, -1.5707963267948966 ],
+      "goal": [ -11.975, -16.875, -1.5707963267948966 ],
+      "dynamic_obstacles": [],
+      "timeout_s": 70.0,
+      "rejection_observe_s": 12.0,
+      "expect": {
+        "result": "REJECTED",
+        "max_speed_mps": 1.0,
+        "astar_max_ms": 500.0,
+        "stationary": true
+      }
+    },
+    {
+      "id": "TC-02",
+      "description": "Fixed pallet chicane",
+      "start": [ 2.2, 7.725, 1.5708 ],
+      "goal": [ 2.2, 14.5, 1.5708 ],
+      "dynamic_obstacles": [
+        {
+          "kind": "temp_pallet",
+          "name": "west_pallet",
+          "x": 1.55,
+          "y": 10.4,
+          "length_m": 1.1,
+          "width_m": 0.7
+        },
+        {
+          "kind": "temp_pallet",
+          "name": "east_pallet",
+          "x": 2.85,
+          "y": 12.2,
+          "length_m": 1.1,
+          "width_m": 0.7
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED"
+      }
+    },
+    {
+      "id": "TC-03",
+      "description": "Pedestrian crossing (OBS-01/02)",
+      "start": [ 2.2, 7.725, 1.5708 ],
+      "goal": [ 2.2, 14.5, 1.5708 ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "crossing_pedestrian",
+          "x": 0.7,
+          "y": 11.4,
+          "vx": 0.65,
+          "trigger_robot_y_min": 9.5,
+          "max_travel_s": 5.0
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "TC-04",
+      "description": "Pedestrian oncoming (OBS-01/02)",
+      "start": [ 2.2, 7.725, 1.5708 ],
+      "goal": [ 2.2, 14.5, 1.5708 ],
+      "dynamic_obstacles": [
+        {
+          "kind": "pedestrian",
+          "name": "oncoming_pedestrian",
+          "x": 2.2,
+          "y": 13.8,
+          "vy": -0.55,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 10.0
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "TC-05",
+      "description": "AGV oncoming (OBS-01/02)",
+      "start": [ 2.2, 7.725, 1.5708 ],
+      "goal": [ 2.2, 14.5, 1.5708 ],
+      "dynamic_obstacles": [
+        {
+          "kind": "agv",
+          "name": "oncoming_agv",
+          "x": 2.35,
+          "y": 14.0,
+          "yaw": -1.5708,
+          "vy": -0.45,
+          "length_m": 1.16,
+          "width_m": 0.57,
+          "trigger_robot_y_min": 8.8,
+          "max_travel_s": 13.0
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "TC-06a",
+      "description": "Sudden pallet with bypass (REC-01)",
+      "start": [ 2.2, 7.725, 1.5708 ],
+      "goal": [ 2.2, 14.5, 1.5708 ],
+      "dynamic_obstacles": [
+        {
+          "kind": "temp_pallet",
+          "name": "bypass_pallet",
+          "x": 2.2,
+          "y": 11.4,
+          "length_m": 1.2,
+          "width_m": 0.8,
+          "trigger_robot_y_min": 9.2
+        }
+      ],
+      "timeout_s": 70.0,
+      "expect": {
+        "result": "ARRIVED",
+        "dynamic_interaction_confirmed": true
+      }
+    },
+    {
+      "id": "TC-06b",
+      "description": "Persistent full corridor block (SAFE-01)",
+      "start": [ -1.8, 20.5, 1.5708 ],
+      "goal": [ -1.8, 26.2, 1.5708 ],
+      "dynamic_obstacles": [
+        {
+          "kind": "temp_pallet",
+          "name": "full_block",
+          "x": -1.8,
+          "y": 23.6,
+          "length_m": 6.8,
+          "width_m": 0.8,
+          "trigger_robot_y_min": 22.0
+        }
+      ],
+      "timeout_s": 40.0,
+      "expect": {
+        "result": "SAFE_HOLD",
+        "dynamic_interaction_confirmed": true,
+        "hold_observe_s": 20.0
+      }
+    }
+  ],
+  "contract_benchmark": true
+}

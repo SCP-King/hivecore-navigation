@@ -1,0 +1,37 @@
+{
+  "name": "custom_factory_corridor_map",
+  "resolution_m": 0.05,
+  "bounds_xy": [-2.0, -2.0, 22.0, 14.0],
+  "ground_z_m": -0.92,
+  "wall_height_m": 2.5,
+  "rooms": [
+    {"name": "warehouse", "bounds_xy": [0.0, 2.0, 8.0, 10.0]},
+    {"name": "dead-end loading bay", "bounds_xy": [12.0, 7.8, 16.0, 12.0]}
+  ],
+  "corridors": [
+    {"name": "east-west main aisle (2.8 m clear)", "bounds_xy": [8.0, 5.0, 20.0, 7.8]},
+    {"name": "north branch of T-junction", "bounds_xy": [12.6, 7.8, 15.4, 10.0]}
+  ],
+  "walls": [
+    [-0.2, 1.8, 0.0, 10.2],
+    [0.0, 1.8, 8.2, 2.0],
+    [0.0, 10.0, 8.2, 10.2],
+    [8.0, 2.0, 8.2, 5.0],
+    [8.0, 7.8, 8.2, 10.0],
+    [8.2, 4.8, 20.2, 5.0],
+    [8.2, 7.8, 12.0, 8.0],
+    [12.0, 7.8, 12.6, 8.0],
+    [15.4, 7.8, 20.0, 8.0],
+    [20.0, 5.0, 20.2, 8.0],
+    [11.8, 8.0, 12.0, 12.0],
+    [16.0, 8.0, 16.2, 12.0],
+    [11.8, 12.0, 16.2, 12.2]
+  ],
+  "pillars": [
+    {"name": "warehouse post", "bounds_xy": [7.0, 8.5, 7.35, 8.85]}
+  ],
+  "racks": [
+    {"name": "south rack bank", "bounds_xy": [1.4, 3.0, 5.6, 4.0], "height_m": 2.2},
+    {"name": "north rack bank", "bounds_xy": [1.4, 8.0, 5.6, 9.0], "height_m": 2.2}
+  ]
+}

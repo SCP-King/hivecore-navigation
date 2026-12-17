@@ -1,0 +1,32 @@
+{
+  "schema": "n01.sensor_geometry.v2",
+  "method": "latest_rsp_with_measured_lidar_mount",
+  "captured_utc": "2026-11-23T05:11:42Z",
+  "body_frame": "base_link",
+  "lidar_frame": "lidar_link",
+  "body_to_lidar_xyz_m": [
+    0.295,
+    0.0,
+    0.146366
+  ],
+  "body_to_lidar_rpy_rad": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "ground_reference": "dynamic map-plane vertical projection at body XY",
+  "fixed_body_to_ground_m": null,
+  "fit_frames": 32,
+  "mount_height_std_m": 0.005702597304210189,
+  "max_four_wheel_contact_spread_m": 0.0067163766677237335,
+  "source_urdf_sha256": "8cf520719a5ab559adec5df7c1e662315a942a140453a294cde01b3688079379",
+  "assumptions": [
+    "latest RSP base_link is the authority",
+    "old map and old footprint were built under the legacy frame and must not be reused",
+    "ground reference is dynamic map-plane projection at body XY"
+  ],
+  "independent_mount_measurement": false,
+  "note": "Model-constrained estimate, not an independent physical measurement; floor systematic uncertainty remains.",
+  "frame_contract": "latest RSP base_link; lidar_mount_joint=0.295 0 0.146366 (measured)",
+  "legacy_note": "RSP source was patched to the measured legacy-compatible lidar mount after vendor regression to z=0."
+}

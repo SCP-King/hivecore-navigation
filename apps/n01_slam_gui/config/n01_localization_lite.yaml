@@ -1,0 +1,111 @@
+/**:
+  ros__parameters:
+    tracking_backend: mola
+    input_scan_topic: /livox/lidar/geo_filtered
+    pose_topic: /n01/vendor_localization/pose_raw
+    # Keep the N-01 localization cloud on the GUI/RViz topic.
+    map_topic: /localization_map
+    enable_publish_cloud_map: true
+    map_publish_period: 2.0
+    map_publish_voxel_leaf_size: 0.2
+    # Vendor 20261207 debug clouds and observation gates.
+    debug_namespace: /debug
+    enable_publish_debug: true
+    enable_publish_tracking_delta: true
+    enable_publish_observe_clocks: true
+    enable_publish_tracking_seat: true
+    enable_publish_tracking_effort: true
+    debug_cloud_map_voxel_leaf_size: 0.5
+    debug_scan_voxel_leaf_size: 0.5
+    loc_status_topic: /loc_status
+    initial_pose_topic: /n01/vendor_localization/initialpose
+    initial_pose_force_relocalization_enable: true
+    imu_topic: /imu/data
+    tracking_frame: lidar_link
+    map_frame: map
+    scan_frame: lidar_link
+    imu_frame: livox_frame
+    mola_vehicle_frame: lidar_link
+    map_path: ''
+    auto_activate_localization: true
+    # Verified 2026-12-08 offline A/B/C on bag_20261208_185905: 90/91 scans
+    # processed, 10.5ms/scan, and 2400/2400 IMU consumed.
+    enable_imu_fusion: true
+    enable_extrinsic_tf_override: true
+    mola_pipeline_yaml: config/mola/lidar3d_livox_geo_filtered.yaml
+    mola_state_estimator_yaml: ''
+    lidar_imu_params_file: /home/demo/lyy/hivecore-navigation/config/n01_static_tf_params.yaml
+    vehicle_to_scan_xyz:
+    - 0.0
+    - 0.0
+    - 0.0
+    vehicle_to_scan_rpy:
+    - 0.0
+    - 0.0
+    - 0.0
+    milestone_scan_to_map_enable: true
+    milestone_linear_m: 1.0
+    milestone_angular_deg: 20.0
+    # Vendor 20261207 tracking milestone one-shot settings.
+    milestone_oneshot_max_yaw_rate_deg_s: 20.0
+    milestone_oneshot_form: icp
+    milestone_oneshot_max_iterations: 30
+    milestone_oneshot_max_correspondence_m: 1.0
+    milestone_oneshot_crop_half_x: 12.0
+    milestone_oneshot_crop_half_y: 12.0
+    milestone_oneshot_crop_half_z: 5.0
+    milestone_oneshot_deskew_enable: true
+    milestone_oneshot_deskew_prefer_twist: false
+    milestone_oneshot_strong_fitness_ratio: 0.65
+    reloc_method: icp
+    # Fine ScanToMap voxel size shared by Reloc and Tracking one-shot.
+    res_cloud_down_sampling: 0.06
+    reloc_crop_half_x: 12.0
+    reloc_crop_half_y: 12.0
+    reloc_crop_half_z: 5.0
+    reloc_icp_max_iterations: 90
+    reloc_icp_max_correspondence_distance: 1.0
+    reloc_icp_transformation_epsilon: 1.0e-06
+    reloc_icp_euclidean_fitness_epsilon: 0.01
+    reloc_ndt_resolution: 1.0
+    reloc_ndt_max_iterations: 35
+    reloc_ndt_step_size: 0.1
+    reloc_ndt_transformation_epsilon: 1.0e-06
+    reloc_fitness_score_threshold: 0.03
+    # Vendor Tracking threshold is independent of the Reloc threshold.
+    tracking_fitness_score_threshold: 0.05
+    # 甲方引擎异步搜索全图（47 m × 42 m） / Native asynchronous full-map FCSM.
+    reloc_unseated_hunt_async_enable: true
+    reloc_unseated_hunt_fcsm_search: full
+    reloc_unseated_hunt_fcsm_local_half_yaw_deg: 180.0
+    reloc_async_prior_max_age_s: 2.0
+    reloc_seated_fail_reopen_scans: 3
+    reloc_unseated_hunt_strong_fitness_ratio: 0.3
+    reloc_unseated_hunt_topk: 8
+    reloc_unseated_hunt_topk_cap: 16
+    reloc_unseated_hunt_topk_ambiguity_margin: 0.01
+    reloc_unseated_hunt_score_gap_frac: 0.05
+    reloc_unseated_hunt_score_n: 400
+    reloc_unseated_hunt_score_z_half: 1.0
+    reloc_unseated_hunt_score_model: binary
+    reloc_unseated_hunt_score_sigma_m: 0.35
+    reloc_unseated_hunt_score_h_sat: 3
+    reloc_unseated_hunt_score_min: 0.1
+    reloc_unseated_hunt_bb_budget_ms: 400
+    reloc_unseated_hunt_icp_parallel: 2
+    reloc_unseated_hunt_icp_max_iterations: 30
+    enable_publish_reloc_hunt: true
+    reloc_unseated_hunt_xy_half_m: 12.0
+    fe_max_delta_trans_m: 10.0
+    fe_max_delta_rot_deg: 120.0
+    tracking_gate_reject_policy: hold
+    # 连续 3 帧匹配后进入跟踪 / Track after 3 accepted scans.
+    auto_enter_tracking_enable: true
+    auto_enter_tracking_ok_scans: 3
+    # 沿用 slam3d_20261207 默认值，避免连续 5 帧通过普通阈值但未达强阈值时反复触发全图搜索。
+    auto_enter_relocalization_enable: false
+    auto_enter_relocalization_reject_scans: 5
+    pose_coast_enable: false
+    pose_coast_rate_hz: 30.0
+    pose_coast_cov_scale: 10.0
+    use_sim_time: false

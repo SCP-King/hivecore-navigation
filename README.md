@@ -1,218 +1,370 @@
-## 新增：FAST-LIO2 可选后端，甲方 SLAM 接口保持不变
+# N-01 药厂导航避障
 
-新增独立 `n01_fast_lio` ROS 2 Humble 包：使用固定版本的 HKU-MARS FAST-LIO2 ROS2 分支，读取原始 Livox `CustomMsg` + Livox 内置 IMU，所有输出隔离到 `/n01/fast_lio/*`，私有地图帧为 `n01_fast_lio_map`，FAST-LIO TF broadcaster 默认不创建（不会额外注册 `/tf` publisher endpoint）。甲方 `/localization_status`、`/robot_pose`、`/tf`、`/livox/lidar/geo_filtered`、原启动方式均不修改。可在开发阶段与甲方 SLAM 同时订阅传感器做 shadow comparison。
+> 本仓库是 N-01 Navigation 算法与集成工程。当前包含**建图定位接入、实时感知、原生SCAN规划、类型化轨迹、显式启用的C++四轮闭环控制与路线管理**；完整路线和更高速度的实机验收状态见[验证文档](docs/validation.md)。
 
-- 上游与版本：[`hku-mars/FAST_LIO` ROS2 branch](https://github.com/hku-mars/FAST_LIO/tree/ROS2)，commit `cc3c9e8b1469b33b8072764d6db2348ed6dc597f)，ikd-Tree 子模块固定提交见 [集成说明](docs/n01_fast_lio2_integration.md)。
-- 导入/构建：`bash scripts/build_n01_fast_lio2.sh`；若 Livox ROS Driver2 位于已有 overlay，设置 `LIVOX_SETUP=/path/to/install/setup.bash`。
-- 运行前先用 `python3 scripts/n01_fast_lio_bag_preflight.py --bag /home/demo/lyy/slam_data/bags/bag_20261027_225100` 检查原始 Livox CustomMsg 与 IMU 类型。 一键隔离回放并保存 PCD：`bash scripts/run_n01_fast_lio2_bag.sh /home/demo/lyy/slam_data/bags/bag_20261027_225100`。
-- 启动：`ros2 launch n01_fast_lio fast_lio_mapping.launch.py`。地图保存服务：`/n01/fast_lio/map_save`。
+本文维护工程入口、构建和集成接口；当前运行、坐标模型、导航算法及验证结论统一见 [项目文档索引](docs/README.md)。历史测试原始证据与 `config/reference/` 机器可读档案保留溯源。运行日志、Bag、PCD、录屏和报告放在 `~/lyy/n01_runtime/`，不得提交到 Git。
 
-**边界**：当前接入 FAST-LIO2 mapping/LIO odometry，不等于已有地图定位、重定位或回环闭合；其私有 map 不会自动与甲方旧 PCD/map 对齐，也没有接入 G4/SCAN 作为在线定位源。上游 LICENSE 为 GPL-2.0（其 package.xml 标注 BSD 与 LICENSE 冲突），商业分发前需解决许可问题。详见 [N-01 FAST-LIO2 集成设计与操作](docs/n01_fast_lio2_integration.md)。
+---
 
-## G4.15：静态 PCD 现在真正进入 SCAN 原生碰撞栅格（2026-10-30）
+## 1. 先看这里：唯一入口与工作流
 
-按“少测试、多开发核心功能”的需求，已在原生 SCAN C++ `GridMap` 增加**可选**的历史 PCD 静态占用层，接入 `/grid_map/static_occupancy`，与实时激光更新分离，滚动地图窗口后可恢复；原生碰撞查询与膨胀层同步考虑静态障碍。仅隔离历史 G4 研究模式自动启动 `n01_static_map`，SCAN 的 `/grid_map/static_overlay_ready` 为真后 G4 才发布 `/initial_path`，G4 观察器也追踪此时序。**这是一项实际规划器功能开发**，不是仅改参数或只发布未消费的话题。
-
-GitHub 的纯 Python / 源码 CI 回归通过，但真实 Ubuntu ROS 2 Humble **C++ 编译与新的完整 Bag+PCD 联调尚未进行**；现阶段不能声称实机静态障碍避障、3D 地面或车轮执行已经成功。后续优先开发 G4 利用完整 PCD 进行障碍绕行（此前 29 路点中 9 点触及 PCD 表面冲突），避免只要求重复 Bag。说明：[G4.15 原生 SCAN 静态 PCD 地图融合](docs/n01_g415_native_scan_static_pcd_integration.md)。
-
-## 2026-10-30 19:41：历史 Bag 全导航话题链已通，实机在线 SLAM 尚未观察到 tracking
-
-**新验收阶段分离**：用户历史 Bag `n01_bag_functional_20261030_194103_1618696.tar.gz` 已通过 G4 +0.30m 原地图、研究 Z=-0.55m 与原生 SCAN mode3 `ground_height=-0.55/body_height=.85` 的端到端**话题顺序**检查。G4 发布 29 点、8.036m 研究路线后，产生 1 条新 SCAN B 样条、1 条 bridge Path，下游 G2/G3 消息有证据，108 次 G3 求解中 104 条被配置限幅接受，0 底盘运动发布者，CLEAN；**但全静态 PCD 尚未融入 SCAN，G3 几何上跟随新 G4 路线未验证，29 个路点中 9 个 PCD 表面冲突，不能视作可行驶路线**。
-
-用户随后真实在线只读 JSON 仅观察到 Hive2 +0.90m `/tf_static`，未收到 `map→base_footprint`、`/localization_status` 或过滤 Livox；另有 2 个 `/cmd_vel` 发布端。**在线 SLAM localization/tracking 尚未证明，禁止注入导航指令。** 仓库已在 live 只读检查增加所有独立阻断原因报告；另修复了 G4 研究 `manifest.json` 末尾字面 `\\n` 使其不再出现 JSON `Extra data`。已通过 CI 单元测试；报告见 [19:41 历史 Bag 与在线定位双证据审计](docs/n01_g413_194103_bag_and_live_localization_acceptance.md)。近期工作先由甲方静止启动 SLAM localization / geo_filtered、核对唯一 0.90 TF 及旧 PCD 配准；不再要求重跑相同历史 Bag。
-
-## G4.13 — 原始地图 +0.30m / 局部候选 -0.55m，开始定位导航联调（2026-10-30）
-
-**当前仓库已新增隔离的历史地图实测坐标约定 smoke**（不改变旧 0.90m 回放的默认行为）：启用 `N01_G4_MAPPING_SMOKE=1`，G4/SCAN 研究路径使用局部 map Z=-0.55m、SCAN `grid_map.ground_height=-0.55m` 与 `grid_map.body_height=0.85m`，历史 Bag 的 body/lidar 按 SLAM 动态 +0.30m 重建，原生 SCAN mode3 将路径 Z 加体高得到约 map Z=+0.30m。**这是一项不验证接地/碰撞/行驶的离线计算链实验，必须用物理隔离开发机；不能标记 `N01_G4_FLOOR_Z_VERIFIED=1`。** G4 全局路由进入 SCAN/G2/G3 的真实 ROS 数据流仍需这次新实验的日志，不可声称已经通过。
-
-`n01_static_map` 的历史 PCD Z 窗口扩大到 [-1.75,+3.35]m 并实际执行 Z 过滤，且日志计入排除样本；**但原生 SCAN 尚未订阅静态层 `/grid_map/static_occupancy`，所以静态 PCD 融合还未完成**。在线静止定位新增 `scripts/n01_live_localization_readonly_audit.py`，仅订阅 TF、`LocalizationStatus` 和点云并存储发布端元数据，不发布控制指令；此工具不会自动更改双 RSP 或将 `slam_rsp_disabled_confirmed` 改为 true。
-
-所有操作命令、安全边界、输出文件和验收标准见 [G4.13 历史地图与静止定位联调步骤](docs/n01_g413_mapping_localization_navigation_runbook.md)。现有配置仅为研发目标，**尚未实机移动测试**。
-
-**2026-10-30 TF 时间轴重核对**：原 Bag 的动态 base_footprint→base_link=+0.30m 有 866 条，静态 +0.90m 一条；原始 PCD 地面候选约 map Z=-0.60～-0.50m，与动态链点云低簇吻合。**旧地图研究使用 0.30m 历史链，未来实机使用甲方 0.90m 运动 URDF；两者之间必须先完成地图/定位对齐，不能只改一个高度数值。** 已新增 G4.12 只读 TF 分布、全三维坐标差异审计，并支持显式研究回放 0.30m，保留旧回放默认。见 [历史地图 TF 冲突修正](docs/n01_g412_historical_mapping_030_vs_motion_090.md)。此前 G3 约束通过仍属数学和软件流程证据，不代表旧 PCD 几何配准。
-
-# hivecore-navigation
-
-ROS 2 Humble source-only N-01 navigation research. Apache-2.0.
-
-## Components
-
-- `src/scan_planner/`: SCAN-Planner **real ROS 2** 3D map, DynAStar, B-spline optimization, FSM and `scan_planner_msgs`. Imported from `wuyi2121/SCAN-Planner`, `ros2-community` commit `d0b921c9b05a6d291d144d60882b2e0e88d2c0e0`. See `src/scan_planner/UPSTREAM_SOURCE.txt` and `NOTICE`. Only `scan_planner_node` is built; original control and simulator executables are **not included**.
-- `src/n01_scan_dynacbf_bridge/`: test-only SCAN B-spline to `nav_msgs/Path` reference adapter and default-disarmed output validator, **not** real dynamic-avoidance MPC.
-- Other `src/n01_*` packages: legacy N-01 baseline; do not count the legacy 2D A* as SCAN.
-
-**Current status:** G2.2 real-Bag functional smoke has passed, G2.3 strict path geometry needs more runtime evidence, and G3 now adds an **unverified offline finite-control MPC-CBF approximation**. There is **no real robot motion authorization**. Kalman/full Hive2 MPC-CBF control is not implemented or safety-certified.
-
-## G1 build
+从仓库根目录执行：
 
 ```bash
-cd /home/demo/lyy/hivecore-navigation
+bash scripts/n01 help
+```
+
+日常开发只使用远程分支 `dev/n01-current`；`main` 是稳定发布分支。禁止创建任务、日期、feature、fix 或 refactor 临时分支。
+
+```bash
+git status --short --branch
+git switch dev/n01-current
+git pull --ff-only origin dev/n01-current
+```
+
+| 命令 | 用途 | 运行边界 |
+|---|---|---|
+| `bash scripts/n01 environment-preflight` | 主机、ROS、工作区和路径检查 | 只读 |
+| `bash scripts/n01 planning-audit` | 规划阻塞项证据汇总 | 只读 |
+| `bash scripts/n01 live-preflight [秒数]` | Live Stack 话题、时间戳、TF 预检 | 只读观察 |
+| `bash scripts/n01 robot-pose-audit` | `/robot_pose` 发布端点与时间序列 | 只读观察 |
+| `bash scripts/n01 gui [端口]` | 启动仓库内 SLAM3D Lite + Navigation Web GUI | 显式按钮管理 GUI 自有进程 |
+| `bash scripts/n01 deploy` | 构建并按门控部署 N-01 规划栈 | 会构建、重启 N-01 栈；保留厂商 SLAM |
+| `bash scripts/n01 navigation start\|status\|stop` | Live Stack 生命周期管理 | 只管理 N-01 自有进程 |
+| `bash scripts/n01 motion [ROS参数]` | 显式创建统一导航控制器 | 默认disabled，不替用户启用运动 |
+| `bash scripts/n01 planning-smoke [参数]` | 已运行栈上的 READY 门控单次规划 | 最多发一个规划目标，不发运动命令 |
+| `bash scripts/n01 planning-acceptance` | 实时目标到 SCAN 轨迹验收 | 构建、启动、验收并自动停止 N-01 栈 |
+| `bash scripts/n01 g1-smoke` | G1 隔离短冒烟 | 离线 ROS domain 88 |
+| `bash scripts/n01 g1-acceptance` | G1 四场景完整验收 | 离线 ROS domain 88 |
+| `bash scripts/n01 bag-functional` | 历史真实 Bag 功能回放 | 离线、只读 Bag |
+| `bash scripts/n01 offline-framework` | 历史离线框架集成 | 隔离运行 |
+| `bash scripts/n01 g4-research` | PCD/Bag 自由空间研究工具链 | 离线研究，不输出导航执行命令 |
+| `bash scripts/n01 fast-lio-import\|build\|bag` | 可选 FAST-LIO2 后端 | 独立命名空间与私有 TF |
+| `bash scripts/n01 demo-replay` | 历史 Bag 的 RViz 演示回放 | 离线演示 |
+| `bash scripts/n01 record-demo OUTPUT.mp4 [RVIZ_PID]` | 录制 RViz 窗口 | 仅录屏 |
+| `bash scripts/n01 fusion-min-loop\|fusion-phase-c\|fusion-bag-replay` | Map Fusion 研究流程 | 隔离研究 |
+| `bash scripts/n01 static-map-bag-replay` | 静态地图/SCAN Bag 回放 | 隔离研究 |
+
+各工作流的参数和副作用以脚本自身的参数校验与运行输出为准。不要绕过统一入口直接启动厂商 SLAM、底盘或控制 SDK。
+
+---
+
+## 2. 系统边界与软件架构
+
+### 2.1 职责分层
+
+```text
+外部系统（独立运行，不由本仓库管理）
+  HiveCore SLAM3D Lite ─ Livox / IMU ─ Hive2 Motion / Robot State Publisher
+             │ /loc_status, /robot_pose, /odom, TF, PointCloud2
+             ▼
+N-01 Localization Adapter（唯一厂商定位消息边界）
+             │ /n01/localization/status
+             │ /n01/localization/pose
+             ▼
+N-01 Live Navigation
+  ├─ 定位状态与数据新鲜度门控
+  ├─ 扫描时间戳位姿插值、传感器外参组合
+  ├─ 静态 PCD 地图输入
+  ├─ 原始实时点云进入 native SCAN
+  ├─ Goal Gate / runtime supervisor
+  ├─ 动态障碍候选诊断（可视化，不是安全传感器）
+  ├─ 原生B-spline与goal_id/revision，不做二次局部搜索
+  ├─ 共享URDF、实时场景及Hive2原生模型审核
+  ├─ NavigationTrajectory原子交付，Path仅显示
+  └─ GUI单点/记录路线任务与统一状态
+             ▼（单独点击行驶，默认disabled）
+  C++ 50Hz闭环控制：ALIGN／前进纠偏／停稳确认
+             │ 唯一正常导航 /cmd_vel，手动优先与真实反馈/碰撞约束
+             ▼
+      桌面独立启动的底盘控制器
+```
+
+核心原则：
+
+- 厂商 SLAM、机器人描述、Livox 驱动、Hive2 Motion SDK 和硬件启动文件均为外部依赖。
+- N-01 核心只使用标准 ROS 消息与内部规范接口；只有 Localization Adapter 可以解析厂商定位状态消息。
+- 不复制、不构建、不启动第二套厂商 SLAM，不修改厂商 URDF、launch、驱动或运动栈。
+- FAST-LIO2 是用户明确选择的自部署后端，与甲方后端共用导航契约，不自动切换或叠加启动。
+- 规划 READY 只表示可以向规划器提交目标，不等于执行授权。
+
+### 2.2 ROS 包职责
+
+| 包 | 责任 |
+|---|---|
+| `n01_bringup` | 传感器入口、bringup 与 RViz 配置 |
+| `n01_perception` | 传感器到地图的感知适配 |
+| `n01_scan` | SCAN 输入与在线地图相关适配 |
+| `n01_live_navigation` | 定位 Adapter、实时桥接、目标门、运行/安全监督、轨迹审计 |
+| `n01_static_map` | 静态 PCD 地图服务与占用层输入 |
+| `n01_map_fusion` | 静态/动态地图融合及全局路由研究 |
+| `n01_offline_integration` | Bag 回放、离线证据、集成测试 |
+| `n01_fast_lio` | 可选隔离 FAST-LIO2 与里程计适配 |
+| `scan_planner` | SCAN全局/局部规划与R2统一C++控制；消息含显式目标身份 |
+
+非 ROS 应用统一放在 `apps/`：`apps/n01_slam_gui/` 是 SLAM3D Lite、建图、定位和导航的 Web 操作台。它不参与 `colcon` 包发现，通过 `bash scripts/n01 gui` 启动，并通过仓库相对路径调用导航生命周期脚本。
+
+仓库顶层按职责整理如下：
+
+```text
+hivecore-navigation/
+├── apps/                   # 非 ROS 操作应用（Web GUI）
+├── config/                 # 跨模块机器可读契约与统一参数
+├── docs/                   # 架构及四份运行主文档与索引
+├── rviz/                   # 统一 RViz 配置
+├── scripts/                # 唯一命令入口及安全生命周期脚本
+├── src/                    # ROS 2 包与固定来源的第三方源码
+├── build/ install/ log/    # colcon 生成物，不纳入版本控制
+└── README.md               # 当前工程唯一维护中的总说明
+```
+
+ROS 包名、节点名、topic、frame、QoS、launch 参数都是集成契约。整理文件不得顺手重命名这些接口。
+
+---
+
+## 3. 定位接口与时间同步契约
+
+### 3.1 外部输入与内部接口
+
+当前代码配置文件：`src/n01_live_navigation/config/slam3d_lite_adapter.yaml`。
+
+| 用途 | 外部输入 | N-01 内部输出 |
+|---|---|---|
+| 定位状态 | `/loc_status`（运行时发现消息类型） | `/n01/localization/status`（`diagnostic_msgs/DiagnosticArray`） |
+| 机器人位姿 | `/robot_pose`（`nav_msgs/Odometry`） | `/n01/localization/pose`（`nav_msgs/Odometry`） |
+
+状态 Adapter 只映射已核验的字段：`session`、`map_loaded`、`reloc_ok`、`reloc_fitness`。预期 session 为 `tracking`；状态时间戳必须非零、字段映射有效、地图已加载、重定位成功，消费端还必须检查接收新鲜度。未知字段、映射错误和无效数值 fail-closed。不得臆造状态消息没有提供的 TF 有效、IMU 同步或一般跟踪质量字段。
+
+Odometry Adapter 会原样转发每条 `/robot_pose`，包括 frame/stamp 不符合预期的样本；frame 和时间戳错误计入诊断，由下游门控决定能否使用。输入/输出使用 RELIABLE KeepLast QoS，默认深度 50。默认期望 `map → base_footprint`。
+
+**禁止把旧文档中其他版本的 `/localization_status`、`hivecore_slam3d/msg/LocalizationStatus` 或不同字段映射复制进当前 Lite profile。** 当前有效配置以 YAML 与 Adapter 代码为准；更换后端时新增 Adapter/profile，不修改规划核心。
+
+### 3.2 扫描时刻配准
+
+- 实时点云输入：`/livox/lidar/geo_filtered`，`sensor_msgs/PointCloud2`，预期 frame 为 `lidar_link`。
+- 规划器输入：`/cloud`（map frame）、`/sensor_pose`、`/body_pose`。
+- `/cloud` 与 `/sensor_pose` 必须保留同一原始扫描时间戳，供 native SCAN ExactTime 同步。
+- 全局定位由时间戳 Odometry `map → base_footprint` 提供；传感器外参由 TF 获取 `base_footprint → base_link → lidar_link`。
+- 桥接按原始 scan stamp 对位姿做插值（位置线性插值、姿态 quaternion SLERP），再合成传感器位姿；不使用 latest TF，不把最新位姿冒充扫描时刻位姿，不改写源时间戳。
+- 当前配置的有界预算包括 pose receive age 0.7 s、pose stamp age 1.5 s、扫描锚点偏差 1.25 s、当前 body pose 锚点偏差 1.4 s、里程计插值相邻样本最大间隔 0.08 s、cloud age 0.9 s、scan lag 0.7 s、TF wait 0.55 s。它们是当前代码配置，不是上游性能保证；不能为获得 READY 随意放宽。
+
+---
+
+## 4. 坐标系统一规范
+
+唯一机器可读参考：`config/reference/n01_frames_unified_20261109.yaml`。
+
+| Frame | 角色 | 关键关系 |
+|---|---|---|
+| `map` | SLAM 地图坐标系，PCD 规划坐标系 | 建图起始时 `base_link` 位置为原点，重力只对齐一次 |
+| `base_footprint` | 厂商 SLAM 跟踪帧 | `map → base_footprint`；不是地面 |
+| `base_link` | 真实机体参考帧，N-01 `/body_pose` child | `base_footprint → base_link = +0.90 m` |
+| `lidar_link` | 过滤后 Livox 点云 frame | `base_link → lidar_link = (+0.295,0,0) m` |
+| `imu_link` | Livox IMU 安装 frame | 相对 `lidar_link` 的旋转按 YAML |
+| `livox_frame` | 原始 Livox frame | 子于 `imu_link` |
+
+局部地面定义为：
+
+```text
+ground_z = body_pose.z - body_to_ground
+body_to_ground = 0.778 m
+leg_foot_drop = 0.683 m
+wheel_radius = 0.095 m
+当前局部 ground_z_map = 0.139 m（需按地图、地面和姿态复测）
+```
+
+历史建图使用的 0.30 m 只用于历史 Bag/地图兼容研究，不是当前 Live 机体关系。不得把 `base_footprint` 当地面，不得仅通过改 frame_id 做坐标转换。PCD 与当前 SLAM map 是否同一坐标系必须由操作者确认；`pcd_map_frame_asserted:=true` 是显式断言，不是自动配准证明。
+
+---
+
+## 5. Live Navigation 运行方式
+
+### 5.1 生命周期
+
+常规启停通过生命周期入口：
+
+```bash
+bash scripts/n01 navigation start
+bash scripts/n01 navigation status
+bash scripts/n01 navigation stop
+```
+
+只允许一套 N-01 `live_scan.launch.py`。启动有 domain-scoped flock 与 ROS graph 检查；生命周期管理只处理 N-01 自己拥有的进程组。停止时先 SIGINT，再按需 SIGTERM/SIGKILL，并核验 ROS 图清理。不得误停独立运行的 Lite SLAM、Livox、IMU、robot-state publisher 或独立定位 Adapter。
+
+### 5.2 构建与部署
+
+推荐部署入口：
+
+```bash
+bash scripts/n01 deploy
+```
+
+如需手动只构建相关包：
+
+```bash
 source /opt/ros/humble/setup.bash
-python3 -m unittest discover -s src/n01_scan_dynacbf_bridge/test -v
-colcon build --packages-up-to scan_planner n01_scan_dynacbf_bridge --event-handlers console_direct+
-source install/setup.bash
+colcon build --symlink-install \
+  --packages-up-to n01_live_navigation scan_planner n01_static_map \
+  --event-handlers console_direct+
+colcon test --packages-select n01_live_navigation
+colcon test-result --verbose
 ```
 
-## G1 isolated smoke test
+部署会构建并按安全门控重启 N-01 live stack，不会启动或停止厂商 SLAM。现场部署前先检查 Git 工作树和外部进程；失败时不得通过全局 `pkill`、重启 ROS daemon 或删除整个 build/install 来掩盖问题。
 
-Set these in **each** terminal, without loading any real robot or SLAM overlays:
+### 5.3 启动 PCD 与 RViz
+
+手动 launch 仅在确认 PCD 与当前 Lite map 已配准后使用：
 
 ```bash
-export ROS_DOMAIN_ID=88 ROS_LOCALHOST_ONLY=1
-export ROS_HOME=/home/demo/lyy/n01_runtime/ros_home/g1_scan
-export ROS_LOG_DIR="$ROS_HOME/log"
-mkdir -p "$ROS_LOG_DIR"
-source /opt/ros/humble/setup.bash
-source /home/demo/lyy/hivecore-navigation/install/setup.bash
+ros2 launch n01_live_navigation live_scan.launch.py \
+  pcd_path:=/absolute/path/to/registered_map.pcd \
+  pcd_map_frame_asserted:=true \
+  ground_z_map_m:=0.139 \
+  body_height_m:=0.90 \
+  rviz:=true
 ```
 
-- Terminal A: `ros2 launch scan_planner n01_isolated.launch.py` (real SCAN algorithms, no controller)
-- Terminal B: `ros2 run n01_scan_dynacbf_bridge scan_g1_feed` (deterministic offline pointcloud/poses/goal; no TF or cmd_vel)
-- Terminal C: `ros2 run n01_scan_dynacbf_bridge scan_g1_monitor` (diagnostic observer, max 90 seconds or 8 seconds after first valid spline; saves `$ROS_HOME/g1_smoke_report.json`)
-- Verify: `ros2 topic info /cmd_vel -v`; no real command publisher allowed. When all tests are stopped, report results.
-
-**Never run `bridge_smoke_feed` alongside `scan_g1_feed` or real SCAN**, because the former publishes synthetic `/planning/bspline`. This G1 smoke test checks live message observations only; trajectory collision, actual MPC, robot-model compatibility, 500 ms requirement and long-duration tests remain NOT TESTED.
-
-Keep PCD, Bag, manuals, offline test outputs and reports outside this source-only repository.
-
-## G1 diagnostic note
-
-If the planner prints `final_plan_success=1` but the observer reports `bspline_messages=0`, do **not** mark G1 as PASS. The diagnostic monitor records publisher discovery, topic types/QoS, received `/cloud`, `/body_pose`, `/move_base_simple/goal`, and presence of real `/cmd_vel` publishers to distinguish missing input, DDS endpoint mismatch and observation-window timing. The test feed repeats the same stationary offline goal at 4, 17, 32 and 52 seconds. A stationary synthetic robot is not evidence of physical motion or obstacle-free trajectory execution.
-
-## Hive2 / SLAM / SCAN 参数基线（2026-10-29）
-
-- [Hive2 参数审计与未决冲突（中文）](docs/hive2_parameter_inventory_20261029.md)
-- [机器可读 Hive2 参数清单（JSON）](config/reference/hive2_parameter_inventory_20261029.json)
-
-参数清单记录 Hive2 运动栈与 SLAM 的已报告尺寸、Livox MID-360 外参、点云/TF 接口、速度需求，以及**用户已选定的 Hive2 当前高度 0.90 m**、最新 SLAM release 中**仍默认开启**的 0.30 m mount RSP（须显式关闭）、仍需核验的 TF 唯一发布者和药厂安全距离。**只读参考，不是 ROS 可执行配置**。本仓库的 G1 `planner.yaml` 仍然使用独立的合成测试几何值；不能将其当作 Hive2 真机参数。当前高度基准虽确定，但最新 SLAM 的双发布风险仍存在，运行态未验证，故不自动修改启动配置。
-
-**P0 接口与只读预检规格：** [Hive2 SLAM / SCAN P0 Readiness Preflight](docs/hive2_slam_p0_readiness_preflight.md)，涵盖显式禁用 SLAM mount RSP、`/localization_status` tracking/配准判据和 `lidar_link→map` 点云采集时刻转换。**尚未执行、不作为真机运行许可。**
-
-## Hive2 固定 pitch 姿态、四轮独立驱动/转向与 29-frame 源码核对契约（2026-10-30）
-
-**当前开发范围：四条腿的 pitch1/pitch2 保持固定工作姿态，四轮独立驱动、踝部 ankle_yaw 转向（已从甲方 Xacro 核对）。** 不开发足式步态、抬腿跨障或腿式路径控制；固定姿态的四条腿、轮胎、外壳**依然计入机器人碰撞外廓**，不能当作单个点质量。轮速/转向控制分配由尚未收集的 hive2_driver/config/robot_motion.yaml 管理，真实固定关节角与保持反馈仍未验证，因此 G3 数值模型不得当作 Hive2 实机运动控制模型。
-
-- [29 个 link、四个 wheel_link、转向 ankle_yaw、Livox/LPMS IMU 与开发边界（中文）](docs/hive2_wheel_only_tf_frame_contract_20261030.md)
-- [机器可读只读 JSON](config/reference/hive2_wheel_only_tf_contract_20261030.json)
-
-**用户所报告的录制 Bag** 使用 `map → base_footprint → base_link → lidar_link` 直接链（无 `odom` 帧），过滤云 `/livox/lidar/geo_filtered` 的帧为 `lidar_link`；在原始采集时刻变换到 `map`。本仓库 `n01_sensor.yaml` 的目标帧现改为 `map`，sensor-only 仍允许 `lidar_link`。历史 0.30/0.90m 竞争 TF、实际地面 Z、整机净空仍须验证。**这只是接口基线，不会启用实机控制或放宽安全门控。**
-
-**Hive2 `robot_motion.yaml` 双副本审计完成（2026-10-30）：** 用户上传安装版与配置版两份文件，内容逐字节一致（SHA-256 `3f19abe0a65e02b3…434584f0`）。四轮独立驱动与 ankle_yaw 转向、轮径 0.095m、底盘线速度上限配置 2.0m/s、最大线加速度配置 1.0m/s²、常规线加速度 0.6m/s²、命令超时 0.2s、底盘 odom TF 配置关闭，均已有实际 YAML 依据。**G3 当前默认加速度 3.2m/s² 高于底盘最大配置 1.0m/s²**，且使用未验证的全向点质点模型，绝不可视为 Hive2 可执行路径；四轮转向控制律仍须核对 `motion_controller/ChassisController`。参见 [robot_motion 源码与 G3 差异报告](docs/hive2_robot_motion_yaml_audit_20261030.md) 和 [只读 JSON](config/reference/hive2_robot_motion_audit_20261030.json)。未修改任何甲方运动配置、未启动硬件。
-
-**原始源码复核新增结论（2026-10-30）**：用户上传的 19 个运动/SLAM 配置文件已经核对。旧版本“25 个 frame”少了 4 个物理 wheel_link，真正 `*_foot_link` 从 `*_thigh_link` 直接固定连接，仅供 KDL IK。 `LocalizationStatus.msg` 的 outer 字段实际为 `control_signal_outer_role: localization`（小写），inner 为 `control_signal_session_mode: tracking`；隔离 bridge 配置已采用准确字段，仍不会在 TF 未核实时放行。SLAM 默认 `launch_robot_state_publisher=true` 与 Hive2 +0.90m 会冲突，须由集成启动层显式禁用；运动脚本的 `HIVE2_SLAM_MAPPING=1` **不是**这个 SLAM RSP 开关。详见 [接口复核文档](docs/hive2_wheel_only_tf_frame_contract_20261030.md)。
-
-## N-01 离线整体框架（最新）
-
-**一键验证：** `bash scripts/run_n01_offline_framework.sh`，自动启动隔离 TF/点云 fixture、严格输入桥接、真实 SCAN、B 样条参考路径与禁用的动态避障接口，并清理打包。可选 `N01_BAG_PATH=/path/to/bag` 对已录制 Bag 做只读清单；本轮**不会自动回放可能含运动命令的 Bag**。
-
-详细边界、流程、验收状态与下一阶段步骤：[N-01 离线集成框架](docs/n01_offline_framework.md)。
-
-**2026-10-29 第三轮离线合成框架验收：PASS**（提交 `0af1e75`，10/10 单测、375 条 map 点云、4/4 条有效 SCAN B 样条、4 条参考路径、零实机指令、清理 CLEAN）。这**不包括真实 Bag 回放、完整 G1 碰撞验收或 DynaCBF/MPC-CBF 求解器**；第三轮的原始测试日志由用户单独保存。
-
-## Real recorded Bag functional replay (offline only)
-
-**Next stage:** read-only whitelist of recorded Livox cloud + TF, reconstruct `lidar_link→map` using recorded map poses and selected Hive2 mounts, then run actual SCAN + reference-Path pipeline. Historical `0.30/0.90 m` conflicting TF edges are not broadcast. No actuator or raw bag playback, no false Localization Tracking claim.
-
-Run `bash scripts/run_n01_bag_functional.sh` after pulling main. See [真实 Bag 功能回放说明](docs/n01_real_bag_functional.md) for one-command test and precise limitations. Synthetic fixture smoke baseline remains unchanged.
-
-**2026-10-29 实际 Bag 开环功能冒烟：PASS**（提交 `91eb96c`，读取过滤点云 180 条、map 转换 99 条、有效 SCAN B 样条 2/2、Path 1 条，零 /cmd_vel，清理 CLEAN）。其余 **81 条因扫描时刻 map TF 不可用被拒绝**；历史 0.30/0.90 m 冲突仍记录为风险。本结果不代表完整碰撞验收或真机定位/动态 MPC-CBF 已实现。
-
-## G2 离线动态障碍功能阶段（首次功能冒烟已通过）
-
-从真实 Bag 重建后的 map 点云输入新增动态聚类、跨帧关联与匀速短时预测，输出 `/n01/offline/dynamic_tracks`，供禁用控制的动态接口读取。**Kalman/MPC-CBF 求解器和真机控制仍未实现；不能视为真实动态障碍安全验收。** 见 [功能说明](docs/n01_dynamic_tracking_stage.md)。
-
-**G2 首轮实测（2026-10-29 20:36，提交 `3b45c13`）：** 29/29 集成单测通过；真实 Bag 点云 99 帧进入动态模块并处理；100 条动态诊断消息，87/99 帧输出未经验证的运动候选（最大 7 个/帧）；SCAN 有效 B 样条 2/2，Path 1 条，/cmd_vel 0，清理 CLEAN。**高候选发生率及最大约 5.94m 的聚类意味着潜在静态结构误报风险**，不能作为真实动态障碍检测精度或 MPC-CBF 安全通过的证据。
-
-## G2.2 离线静态背景过滤和轨迹风险预览（待验收）
-
-在已运行的真实 Bag→SCAN→动态候选链上增加多帧静态栅格过滤、过大聚类排除、运动方向一致性，以及**只读路径近距离风险预览** `/n01/offline/path_risk`。该模块不求解 MPC-CBF，不对真机发任何控制命令，不将“无风险候选”视为安全。沿用 `bash scripts/run_n01_bag_functional.sh` 验证，见 [G2.2 开发与验收范围](docs/n01_g22_functional.md)。
-
-**G2.2 修复版实测（2026-10-29 21:05，提交 `ef851fe`）：** 用户 ROS 2 Humble 一键真实 Bag 测试 PASS（44/44 新集成包单测，99 条 map 点云，运动候选帧 16/99，SCAN 有效 B 样条 2/2，路径风险诊断 95 条，其中 1 次可评估，零 /cmd_vel，清理 CLEAN）。对照旧版 87/99 只能说明过滤输出变化，不证明真实误报率；新阶段优先改善路径/目标时序和有标注动态障碍验证。参见 [G2.2 验收记录](docs/n01_g22_functional.md)。
-
-## G2.3 历史路径与动态障碍时间轴融合（待本机验收）
-
-新增 `ReplayPathSynchronizer`：按历史 Bag 扫描时间戳严格配对 `/body_pose` 和动态目标报告，投影当前记录的机器人位置到**仅作诊断的保留 SCAN Path**；用明确假设的行进速度与目标匀速预测计算相对 ETA、可能重叠位置及跨帧最差风险记录。Path 当前时钟 header **不**等同历史 Bag 时戳。只读输出 `/n01/offline/path_risk`，不创建任何底盘控制话题；仍未实现真 MPC-CBF 求解器。按 `bash scripts/run_n01_bag_functional.sh` 一次性验收。见 [G2.3 开发说明](docs/n01_g23_path_timeline.md)。
-
-**G2.3 21:54 验收复盘：** 原版 `bd60a5a` 时间戳精确配对 99 帧，但 SCAN Path 出现前 95 帧，余下 4 帧均超出 1.5m 走廊，实际可计算动态风险帧数 0。原 runner 的 PASS 含“路径存在但投影不可用也被计为复用”的验收假阳性。新修复对路径超界严格拒绝，另外加最多 160 帧的显式 POST-HOC 历史 Path 几何对照，且与同时序 LIVE 风险严格分账；未在用户 Ubuntu 复测。见 [G2.3 复盘与修复](docs/n01_g23_path_timeline.md)。
-
-## G3 已有真实 Bag 全链数据流与有限时域约束优化（2026-10-29 离线功能 PASS）
-
-不急于做 RViz。现把历史药厂过滤点云（已知 928 帧）尽可能全部送入 map/SCAN/动态跟踪/预测/简化 MPC-CBF 求解器；输出离线约束报告和 `/n01/offline/g3_candidate_path`，**绝不输出底盘运动命令**。一键脚本另生成有真值合成运动障碍的求解正向证据，严格区分它与没有真值的药厂 Bag。见 [G3 数据全流程说明](docs/n01_g3_full_data_pipeline.md)。
-
-**G3 用户真 Bag 实测（2026-10-29 22:52，代码 `1a8a36f`）：** 整份 928 条点云已读取，571 条成功进入 map，569 帧按历史时间戳进入 G3 精确配对；61 帧实际执行数值 MPC-CBF 近似求解并生成候选 Path（51 名义 + 10 含未经认证运动候选约束），SCAN 4/4 有效 B 样条，82/82 集成测试 PASS、零 `/cmd_vel`、清理 CLEAN。**这不是 Hive2 真实动态避障认证**；另有 357 条历史 TF 缺失及 P0 未决。完整审计见 [G3 实测记录](docs/n01_g3_full_data_pipeline.md)。
-
-## 真实 Bag 全链 RViz 演示与 MP4 / GIF（待图形桌面验收）
-
-新增 `bash scripts/run_n01_demo_replay.sh`，将现有 G1/G2/G3 离线结果显示为 RViz 历史点云、SCAN 参考、动态目标、名义/优化轨迹，并录制**RViz 单个窗口**的 MP4、GIF 与 PNG。保持零底盘指令；晚到 Path 的事后计算被显著标记 POST-HOC。详见 [演示使用说明](docs/n01_g123_demo_recording.md)。
-
-
-## G3.3 — 基于已审计 Hive2 四轮运动参数的候选轨迹筛查（2026-10-30）
-
-用户上传的两份 `robot_motion.yaml` 均已读取且 SHA-256 一致，确认底盘线速度配置上限 2m/s、最大线加速度 1.0m/s²（常规 0.6m/s²）、四轮驱动和四个 ankle_yaw 转向关节。现有 G3 求解器采用全向点质点、研究最大加速度 **3.2m/s²**，不能据此认为 Hive2 能执行。
-
-已新增 `g3_hive2_wheel_screen.py`，集成到 `g3_pipeline_core.py` 并在 `g3_frame_evidence.jsonl` 逐帧重算持久化，按 Hive2、SCAN 和 N-01 项目速度要求分别记录候选 XY 的离散平移速度/加速度是否超过配置值；报告聚合超限计数。即使未超限，**四轮转向角度/角速度、实际起始速度、轮速、地面、碰撞与制动均未验证**，`robot_model_execution_feasible=false`、`physical_safety_authorization=NEVER`；未接入任何底盘控制。GitHub 纯 Python CI 已覆盖新筛查及原 G3 单测，**Ubuntu ROS 真实历史 Bag 的该版本仍待单次复验**。
-
-使用说明、技术边界和后续优先顺序：[G3.3 Hive2 约束与 G4 集成路线](docs/n01_g33_hive2_wheel_motion_screen.md)。
-
-## G3.4 — Hive2/SCAN 配置限幅内生成 G3 候选（2026-10-30）
-
-G3.3 发现旧的真实 Bag G3 候选经配置筛查可能显著超出底盘/SCAN 的加速度参数，因此 **G3.4 已修改候选生成器，而不只是后验告警**。`g3_mpc_cbf_core.solve_discrete_mpc_cbf` 新增保留速度、减速和各向半/全加速度增量的 `acceleration_increment` 控制格；真实历史 Bag 的 `G3HistoricalCoordinator` 现在显式使用 `max_speed=.75m/s`、`max_accel=.5m/s²`（SCAN 限值比 Hive2 底盘最大 1.0m/s² 更保守），并对输出 XY 进行独立 G3.3 限幅复检，任何超限候选在发布研究 Path 前被清空。旧 `legacy_fixed_speed` 保留为独立对照，不再作为默认真实历史 Bag 协调器输入。新增 G3.4 合成正向进展、CBF、超限注入拒绝及历史精确时间戳回归；GitHub CI PASS，**尚需一次用户 Ubuntu ROS 2 历史 Bag 运行验证，不代表四轮转向模型已完成**。资料见 [G3.4 配置限幅求解与验收说明](docs/n01_g34_hive2_bounded_candidate_generation.md)。物理控制始终禁用。
-
-## G3.1 逐帧证据审计（已开发，待 Ubuntu ROS 2 回放验收）
-
-真实 Bag 功能脚本与 RViz 演示脚本现在会从 G3 节点独立记录每次 **实际数值求解** 的 `g3_frame_evidence.jsonl`，包含原始历史扫描时间、POST-HOC/回放顺序参考标记、名义与候选 XY、最小 h 代理值、离散 CBF 检查/拒绝次数、研究性质的状态标识。心跳不会作为求解帧。退出时独立核验 journal 并生成 `g3_evidence_summary.json`，若文件缺失、不完整或少于 observer 观察的求解次数则本轮不标记 PASS。此证据仍不是动态障碍真值或 Hive2 碰撞安全验收。
-
-这属于对已通过 G3 功能链的**可审计性增强**，没有增加底盘指令、真实 TF 广播和控制权限。纯 Python 新增 5 项单测已在开发环境通过；尚未在用户 Ubuntu 图形桌面重跑，旧 MP4 不能代替本轮运行时证据。运行说明参见 [G1-G3 演示与 G3.1 逐帧审计](docs/n01_g123_demo_recording.md)。
-
-## G3.2 静态 PCD 背景（仅展示，待 Ubuntu 验收）
-
-此前 RViz `/cloud` 是真实 Bag 的逐帧点云，并不是完整的已保存 PCD 整图；`/nav/test/global_path` 也只是 SCAN 的局部参考（旧 Bag 的测试目标约前方 1.5m），G3 数值候选时域约 1.5s，不等于厂区全局 A→B 导航。
-
-新增可选只读 `n01_static_pcd` 与 RViz 静态底图 `/n01/offline/static_pcd_map`。必须先确认用户 PCD 和历史 Bag `map` 是同一坐标系，然后在运行演示脚本前设置 `N01_STATIC_PCD_PATH=/真实路径/地图.pcd` 和 `N01_PCD_MAP_FRAME_ASSERTED=1`。当前支持未压缩 ASCII/BINARY PCD；不支持 `binary_compressed`。不设置路径时仍显示逐帧点云，并明确告知未加载整图。灰色整图仅用于显示，不进入规划器、不发送底盘控制，不能作为地图配准证明或导航安全授权。详细步骤见 [G1-G3 演示文档](docs/n01_g123_demo_recording.md)。
-
-
-## G4.0 PCD 栅格与目标点路线预览（已开发、待真实 PCD 验收）
-
-新增 `scripts/n01_pcd_goal_preview.py` 和纯 Python 模块 `pcd_goal_grid.py`，将可读的整图 PCD 转为带未知/自由/占据区分的 2D PGM/YAML 栅格并保存 SVG。必须先确认地面高度 `--floor-z`，未提供时只显示 PCD 高程直方统计；可在提供 `--start X Y --goal X Y` 后生成**独立 A* 全图参考折线预览**。默认将未知区域视为不可通行，若显式允许穿越未知区域，结果只供研究可视化。
-
-**本阶段全图 A* 不是 SCAN 输出。** 原生 SCAN 支持 `fsm.navi_mode=3` 接收 `initial_path`，但尚未将这份整图参考路径与静态占据地图接入其局部 B 样条优化，也未真实 PCD/起终点验证。项目此前在真实 Bag 上通过的 SCAN 是局部轨迹规划而非全厂 A→B 导航。开发/验收要求见 [G4 说明](docs/n01_g4_pcd_goal_planning.md)。严格保持离线、无底盘输出。
-
-另外已修复 G3.1 `Path` 名称冲突（ROS Path 覆盖 pathlib.Path）造成的启动崩溃；须在用户 ROS 2 Humble 环境复测。
-
-### G4.4–G4.6：真实 PCD+Bag 的 SCAN 参考路径接口（开发完成，待集中验收）
-
-- `scripts/n01_prepare_g4_research.py` 将现有 G4.2 Bag 射线栅格、G4.0 PCD 切片和原始 PCD 一次性处理为冲突地图、**未验证**的 3D 高度/障碍审计、A* 参考线 JSON、汇总报告。
-- `n01_offline_integration.g4_reference_node` 仅在明确声明的历史 Bag、ROS_DOMAIN_ID=88 本机隔离和 G4 研究开关下运行；起点 XY 和 Z 与历史位姿相符才向 `/initial_path` 发布一次。发现 `/cmd_vel` 发布者则阻断。
-- `g4_offline_scan_reference.launch.py` 显式启动 SCAN 的 `fsm.navi_mode=3`，现有普通 Bag 测试仍默认 mode=1。**这不是 PCD 全图障碍已融合或可实机执行的证明。**
-
-使用方法、一次性验收命令、严格限制见 [G4.4–G4.6 说明](docs/n01_g44_g46_scan_reference.md)。G4.6 尚未取得用户 ROS 2 Humble 的实际 SCAN `/planning/bspline` 结果。
-
-
-## G4.7 — 端到端历史 Bag 路线链路独立观测（2026-10-30）
-
-新增 [G4.7 运行指南](docs/n01_g47_offline_full_chain.md)：`scripts/run_n01_g4_full_chain.sh` 先在已有 PCD/Bag 研究栅格上生成冲突图、3D 表面审计和 SCAN 路径 JSON，再复用原来的安全隔离 Bag 功能 runner，以 SCAN `fsm.navi_mode=3` 订阅严格匹配的 `/initial_path`。独立 `n01_g4_chain_observer` 只统计**该路径到达之后**的原生 B 样条、桥接 Path、G2 及 G3 消息，并将缺口明确记为 `G4_CHAIN_INCOMPLETE`。原 G3 默认入口仍保持 mode1 不变。自动归档 G4 研究文件与运行报告。
-
-**状态：已开发并提交，尚未在用户 Ubuntu/ROS2 环境实际跑完 G4.7；不是离线整链已验收。** 即使链路话题观测通过，也不表示 G3 候选真正跟随了新 A→B 路线，不等于静态整 PCD 已送入 SCAN，也不表示地面/碰撞净空、动态障碍真值或真机运动已验证。实验地面高度 `N01_G4_GROUND_Z_MAP_M` 必须由操作员显式提供；从未授权向实体机器人发运动指令。
-
-
-## G3.4 16:51 真实 Bag 通过 & G4.10 局部多层高度证据检查（2026-10-30）
-
-用户上传并复核 `n01_bag_functional_20261030_165128_1541406.tar.gz`：真实历史 Bag 928 帧全读取（571 转换/357 缺采集时刻 TF 拒绝），SCAN 4 条有效 B 样条，G3.4 104 次求解/104 条平移筛查（Hive2/SCAN **按四位小数浮点容差**超限 0）、103 次 POST-HOC、1 次回放顺序；零运动发布者、退出进程与 ROS 图均 CLEAN。**16 条带 CBF 移动假设轨迹全部是 POST-HOC，64,288 次 CBF 检查无任何候选淘汰，不能宣称动态避障干预成功**。为此新增 G3.5 `cbf_candidate_pruning_observed` 与 `nominal_cbf_proxy_overlap_observed` 独立证据。参见 [G3.4 实际测试审计](docs/n01_g34_real_bag_acceptance_20261030_165128.md)。
-
-第 1 轮 G3.4 离线**平移限幅阶段通过**，但仍非四轮可执行模型。第 2 轮 G4 已新增 `g410_route_surface_ambiguity.py`，在 G4.9 原始 PCD 每路点 Z 表面统计之上生成 `g410_route_surface_ambiguity.json`，区分无 PCD 采样与多层 Z/未知地面；**不自动认地面，不允许放行到三维 SCAN**。见 [G4.10 只读路线表面证据审计](docs/n01_g48_real_bag_anchored_preflight.md#g410-更新沿真实-bag-锚定路线标记局部高度证据缺口只读)。
-
-## G4.11 — 用户目标转为导航全链演示：SCAN mode3 高度对齐只读诊断（2026-10-30）
-
-甲方 Hive2 `base_footprint→base_link` 名义 +0.90m，并不自动证明 `map` 的地面 Z=0。源码确认 SCAN `fsm.navi_mode=3` 的 `pathCallback` 将 `/initial_path` 的 Z 加 `grid_map.body_height`（现值 0.4m），而 G4 参考发布器还会核验路径起点 Z 与 Bag 重建的 `base_link` Z，严限 0.5m。现在的 G4.8 只读流程已新增 `g411_scan_mode3_height_alignment.json`：按**真实 Bag 首个有效位姿**计算如果研究假设 map Z=0 时的高度偏差，不猜地面、不自动放行 SCAN 或实机。新算法与单元测试已提交。下一步优先做**全局研究线→原生 SCAN→G2/G3 的隔离无电机输出联通演示**，之后在线只读确认唯一 0.9m TF 与 SLAM tracking；真实车轮行驶必须另经硬件、安全/停车验证。设计见 [导航全链联调决策与门槛](docs/n01_navigation_full_framework_integration_decision_20261030.md)。
-
-## G4.8 — 第一帧有效 Bag 位姿锚定的只读导航前置检查（2026-10-30）
-
-确认来自同次建图的局部 PCD + Bag 后，研究起点不再使用自动最远点，而是按**历史 Livox 第一帧有效 scan 时间戳**读取 `map→base_footprint`；研究目标必须位于该起点实际连通的 G4.3 已观测、无冲突自由格。地面 map Z 未知时**不允许用旧 `-1.0` 测试值继续生成三维参考路线**。
-
-```bash
-cd /home/demo/lyy/hivecore-navigation
-git -c http.version=HTTP/1.1 pull --ff-only origin main
-env -u N01_G4_GROUND_Z_MAP_M -u N01_G4_FLOOR_Z_VERIFIED bash scripts/run_n01_g4_full_chain.sh
+PCD 路径必须是绝对路径。未确认 map-frame 一致时，不得设置 assertion 为 true。默认不在 launch 内重复启动 Localization Adapter；只有确认独立 Adapter 已停止后才设置 `start_localization_adapter:=true`。
+
+### 5.4 关键运行话题
+
+| Topic | 含义 |
+|---|---|
+| `/n01/live_navigation/readiness` | 点云/位姿桥接计数、时间戳与丢帧原因 |
+| `/n01/live_navigation/navigation_ready` | fail-closed 目标就绪 Bool |
+| `/n01/live_navigation/system_health` | 多阶段运行健康摘要 |
+| `/n01/live_navigation/goal_gate_status` | RViz 目标接受/拒绝原因 |
+| `/n01/live_navigation/scan_body_pose` | 精确扫描时刻机体位姿诊断 |
+| `/planning/bspline` | native SCAN B-spline 候选轨迹 |
+| `/n01/live_navigation/hive2_candidate_path` | Hive2 候选路径 |
+| `/n01/live_navigation/hive2_wheel_kinematics` | 名义轮转向可视化 |
+| `/n01/live_navigation/hive2_feasibility` | 非执行型必要条件审查 |
+| `/n01/live_navigation/dynamic_obstacle_candidates` | 静态地图未匹配点候选，可视化用途 |
+| `/n01/live_navigation/dynamic_obstacle_tracks` | 候选聚类 Marker |
+| `/n01/live_navigation/dynamic_obstacle_status` | 候选跟踪诊断 |
+| `/n01/live_navigation/safety_status` | fail-closed 安全审查状态 |
+
+---
+
+## 6. 测试与验收等级
+
+任何一级通过都不能推导更高级别通过。
+
+| 级别 | 验证内容 | 能证明什么 | 不能证明什么 |
+|---|---|---|---|
+| 1 静态检查 | Python 合同测试、Bash 语法、CI | 代码结构/合同未明显破坏 | ROS 构建、现场运行 |
+| 2 主机构建 | Ubuntu 22.04、ROS 2 Humble、colcon | 目标主机可编译 | DDS 实时链路 |
+| 3 离线隔离 | G1、Bag、G4、Map Fusion 回放 | 指定数据/场景下离线功能 | 当前 SLAM tracking、实机安全 |
+| 4 现场只读 | ROS graph、QoS、TF、时间戳、数据新鲜度 | 当前现场输入/接口状态 | 路线无碰撞、硬件安全 |
+| 5 实时规划 | Goal Gate、native SCAN、B-spline、候选运动学 | 规划候选链路可工作 | 控制器可执行、物理停车 |
+| 6 物理安全验收 | 急停、失联、定位丢失、碰撞包络、制动、控制权互斥 | 经独立评审后可形成硬件安全结论 | 不由本仓库软件测试自动替代 |
+
+### 6.1 正式测试入口
+
+- `g1-smoke`：隔离域快速检查。
+- `g1-acceptance`：真实 SCAN Planner 四场景（clear、blocked、changed、no_odom）；验证轨迹对真实膨胀体素的离线采样碰撞检查和清理结果。
+- `bag-functional`：真实历史 Bag 只读读取、历史 TF 重建、SCAN 地图、B-spline 与 Path 参考输出。
+- `planning-acceptance`：Live Stack 目标链路，操作者在 RViz 选择一个清晰目标，检查 Goal Gate 转发与 B-spline，并在退出时停止 N-01 栈。
+- `live-preflight` / `planning-audit` / `robot-pose-audit`：现场只读证据采集。
+- `g4-research`、Map Fusion 回放：PCD/Bag 自由空间证据与全局路线研究，不作为导航安全验收。
+
+### 6.2 已有历史证据摘要（不是当前运行状态）
+
+- 2026-10-29 真实 Bag 首轮功能验收曾报告 `BAG_FUNCTIONAL_PATH_SMOKE_PASS`：前 180 条过滤点云中 99 条完成历史 map TF 匹配，81 条因缺少扫描时刻 TF 被拒绝；观察到 SCAN 膨胀地图、有效 B-spline 与 Path 参考输出；该次无 `/cmd_vel` publisher 且进程清理通过。它只证明当次离线功能链，不证明实时 tracking 或碰撞安全。
+- G1 完整离线验收规格包括 clear、blocked、changed、no_odom 四场景。离线轨迹碰撞采用 B-spline 采样与 SCAN 膨胀体素对比；不等价于连续碰撞检测、整机包络或实机安全。
+- G4 的 PCD/Bag 研究曾发现大量 UNKNOWN 栅格与地图冲突；部分路线只是研究候选。PCD 中“没有点”不能证明“没有障碍”，不得自动把未知区当自由空间。
+- Hive2 参数档案是历史只读审计：机身碰撞盒不等于整机外廓；轮胎接触几何、控制分配实现、姿态保持、制动距离和急停链仍需现场验证。
+- 历史资料中存在 0.30 m 与 0.90 m 两套 TF 语义；当前 Live frame contract 已统一为 0.90 m 机体关系，历史 Bag 重建仍须遵循其当时的时间轴与记录，不可混用。
+
+---
+
+## 7. N-01 FAST-LIO2 建图定位后端
+
+`n01_fast_lio` 是我们维护和部署的正式建图定位后端；算法上游固定为：
+
+- upstream: `hku-mars/FAST_LIO`
+- branch: `ROS2`
+- commit: `cc3c9e8b1469b33b8072764d6db2348ed6dc597f`
+- ikd-Tree submodule: `e2e3f4e9d3b95a9e66b1ba83dc98d4a05ed8a3c4`
+
+约束：
+
+- 离线模式与甲方工作流一致：建图保存 → PCD/ICP 重定位 → tracking → 导航。
+- 实时模式同时运行 FAST-LIO2 建图、标准定位适配和 SCAN 实时点云导航；
+  当前会话原点定义为 `map`，不启用历史 PCD 静态层。
+- 两种模式及甲方 SLAM 互斥；实时会话不能冒充已经配准的甲方/历史地图。
+
+- 输入原始 `/livox/lidar`（CustomMsg）和 `/livox/imu`；不把过滤后的 PointCloud2 当作原始逐点时间数据。
+- 所有输出在 `/n01/fast_lio/*`；私有地图 frame 为 `n01_fast_lio_map`。
+- TF broadcaster 默认禁用，不竞争 vendor `map → base_footprint` 或 Hive2 机体 TF。
+- 未选择 FAST-LIO2 时不覆盖 Lite SLAM 的状态、位姿、TF；任何模式都不直接发布控制命令。
+- 离线模式通过保存地图 ICP 显式建立 `map` 对齐；实时模式只对本次新会话有效。
+- 上游许可需遵循其原始 GPL-2.0 LICENSE；商业分发需另行处理许可兼容或授权。
+
+---
+
+## 8. 目录与代码治理
+
+```text
+config/
+  n01_static_tf_params.yaml
+  reference/                 # 只读、带日期的机器可读审计档案
+rviz/                        # RViz 配置
+scripts/
+  n01                        # 唯一操作命令路由
+  README.md                  # 启动入口与脚本分类/迁移说明
+  runtime/                   # GUI内部定位/FAST-LIO2/执行辅助
+  archive/                   # 历史自动启停脚本（.disabled，不执行）
+  lib/                       # ROS 环境与构建安全公共函数
+  *.sh / *.py                # 具体工作流实现和诊断工具
+src/
+  n01_*                      # N-01 ROS 包
+  scan_planner/              # 上游 SCAN Planner
+.github/workflows/           # CI 与分支政策
 ```
 
-输出 `.../runs/n01_g4_research/run_*/bag_start_preflight/g48_preflight.json` 和 G4.3 XY 研究线路/冲突 SVG。**这一步不运行 ROS 节点，不触发 SCAN，也不允许运动。** 若真实 Bag 起点处在 UNKNOWN，按证据阻断，不偷挪起点。详情：[G4.8 原始 Bag 起点和未知地面 Z 说明](docs/n01_g48_real_bag_anchored_preflight.md)。新版尚待用户 Ubuntu 端实际验证。
+代码整理原则：
+
+1. ROS 包按功能域独立，包名保留 `n01_*`；上游 SCAN 保留原名。
+2. `scripts/n01` 是唯一操作入口；底层脚本保留独立职责，避免将不同验收语义硬合并。
+3. 临时诊断代码不入库；正式测试、只读审计、进程所有权/清理和安全门控必须保留。
+4. 不随意移动或删除脚本：先检索 tracked/untracked 调用点、launch、CI、桌面快捷方式和用户机器本地引用，再做有测试覆盖的迁移。
+5. 运行输出统一放在 `~/lyy/n01_runtime/`；不把 Bag、PCD、日志、录屏、压缩包、build/install/log、缓存提交到仓库。
+6. 公共 ROS 环境加载与 colcon 构建保护放在 `scripts/lib/`；新增入口必须挂入 `scripts/n01` 并通过 CI。
+
+---
+
+## 9. 安全红线与未完成项
+
+当前软件固定保持：
+
+```text
+actuator_output=DISABLED
+execution_authorized=false
+safety_authorization=NEVER
+```
+
+不发布 `/cmd_vel`、`/cmd_wheel`、`/chassis_controller/rt_command` 或任何轮/腿/执行器命令；不解除 operator hold，不连接底盘控制 SDK。动态障碍候选跟踪只是诊断/可视化，不是经认证的安全传感器，不可单独作为停车或通行依据。
+
+仍需独立验证：
+
+- SLAM `/robot_pose` 的稳定频率、接收年龄和源时间戳年龄；
+- PCD 与当前 vendor map 的刚性配准和地面/未知空间建模；
+- Hive2 有效轮速/转向分配算法与最终运行参数；
+- 真实轮胎接地点、腿轮/外壳多姿态碰撞包络和离地间隙；
+- 动态障碍感知完整性、预测误差、控制器跟踪误差；
+- 定位丢失、通信丢失、急停硬件链、制动距离和人工接管；
+- 连续运行、规划时延、成功率等正式需求指标。
+
+**任何离线 PASS、READY、B-spline 或候选运动学通过都不构成实机运动许可。** 真机移动必须另行完成物理安全评审与授权。
+
+---
+
+## 10. 维护规则
+
+- 本文件为唯一维护中的 Markdown 工程文档；新架构、接口、运行、测试和验收结论更新到对应章节，不再创建平行说明文件。
+- `config/reference/*.json|yaml` 是机器可读证据/契约，不是第二套人工操作手册；更新时必须与本文同步。
+- 运行结果只记录可复现的时间、commit、输入数据标识、命令、结果和限制；历史结论不得写成当前状态。
+- 修改 ROS 接口或坐标系必须同步修改代码、配置、测试和本文件，并在 CI 中验证。
+- 合并前检查 `git status`、Bash 语法、Python 测试、colcon 相关测试与 GitHub Actions；现场 build/runtime 仍需在目标机验证。
