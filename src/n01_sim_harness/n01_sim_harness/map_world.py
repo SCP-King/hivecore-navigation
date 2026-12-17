@@ -162,7 +162,7 @@ class MapWorld:
     ], dtype=float)
 
     def __init__(self, pgm_path, metadata_path=None, footprint_path=None,
-                 obstacles: Optional[Iterable[DynamicObstacle]] = None):
+                 obstacles: Optional[Iterable[DynamicObstacle]] = None, footprint_mode="json"):
         self.pgm_path = Path(pgm_path)
         self.metadata_path = Path(metadata_path or self.pgm_path.with_suffix(".json"))
         self.metadata = json.loads(self.metadata_path.read_text(encoding="utf-8"))
@@ -180,7 +180,15 @@ class MapWorld:
         self.height, self.width = self.grid.shape
         # Clearance is distance to either a wall or unknown/outside boundary.
         self.clearance = distance_transform_edt(self.free) * self.resolution
-        self.footprint = self._load_footprint(footprint_path)
+        self.footprint_mode = footprint_mode
+        if footprint_mode == "urdf_exact":
+            from .sim_footprint import LiveHull
+            self.live_hull = LiveHull()
+            self.footprint = self.live_hull(np.zeros(4))
+        elif footprint_mode == "json":
+            self.footprint = self._load_footprint(footprint_path)
+        else:
+            raise ValueError(f"unknown footprint mode {footprint_mode}")
         self.obstacles = list(obstacles or [])
 
     def snapshot_obstacles(self, elapsed_s: float) -> list[dict[str, Any]]:
@@ -273,10 +281,11 @@ class MapWorld:
             j = i
         return inside
 
-    def footprint_polygon(self, x, y, yaw):
+    def footprint_polygon(self, x, y, yaw, footprint_override=None):
         c, s = math.cos(yaw), math.sin(yaw)
         rotation = np.array([[c, -s], [s, c]])
-        return self.footprint @ rotation.T + np.array([x, y])
+        vertices = self.footprint if footprint_override is None else np.asarray(footprint_override)
+        return vertices @ rotation.T + np.array([x, y])
 
     def _footprint_samples(self, polygon):
         # Dense cell-centre sampling catches narrow walls as well as vertices/edges.
@@ -347,8 +356,8 @@ class MapWorld:
         return centre_distance, min(float(np.min(vertex_distances)),
                                     self._point_polygon_edge_distance(corners, polygon))
 
-    def check_robot_state(self, x, y, yaw, elapsed_s=0.0):
-        polygon = self.footprint_polygon(x, y, yaw)
+    def check_robot_state(self, x, y, yaw, elapsed_s=0.0, footprint_override=None):
+        polygon = self.footprint_polygon(x, y, yaw, footprint_override)
         samples = self._footprint_samples(polygon)
         values, inside, ix, iy = self._cell_values(samples[:, 0], samples[:, 1])
         collision_static = bool(np.any(values <= 50))

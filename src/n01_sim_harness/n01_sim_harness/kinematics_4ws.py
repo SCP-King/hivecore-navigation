@@ -13,10 +13,11 @@ def _wrap(angle):
 
 class FourWSKinematics:
     def __init__(self, x=0.0, y=0.0, yaw=0.0, steering_tau_s=0.0,
-                 pivot_eccentricity_x_m=0.0, drift_std_m=0.0, seed=1, *, initial_steering=None, signed_fk=False,
+                 pivot_eccentricity_x_m=0.0, drift_std_m=0.0, seed=1, *, initial_steering=None, signed_fk=False, omega_max=1.57,
                  localization_jitter_std_m=0.0,
                  localization_jitter_tau_s=DEFAULT_LOCALIZATION_JITTER_TAU_S):
         self.signed_fk = signed_fk
+        self.omega_max = omega_max
         self.drive_rates = np.zeros(4)
         self.pose = np.array([x, y, yaw], dtype=float)
         self.steering = np.array([0.0] * 4 if initial_steering is None else initial_steering, dtype=float)
@@ -59,7 +60,7 @@ class FourWSKinematics:
             if self._hold_initial:
                 return self.pose.copy(), self.steering.copy()
             self.steering, self.steering_rates, self.drive_rates, twist, _, _ = signed_step(
-                self.steering, self.steering_rates, vx, wz, self.steering_tau_s, 1.57, dt)
+                self.steering, self.steering_rates, vx, wz, self.steering_tau_s, self.omega_max, dt)
             local_vx, local_vy, actual_wz = twist
         else:
             target = self.steering if self._hold_initial else self.inverse(vx, wz)

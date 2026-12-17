@@ -1,5 +1,6 @@
 """Publish the simulated vehicle pose, localization, joints, and TF."""
 import math
+from .sim_footprint import joint_positions
 
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from nav_msgs.msg import Odometry
@@ -60,9 +61,10 @@ class VehiclePublisher:
 
         joints = JointState()
         joints.header.stamp = stamp
-        for i, (leg, angle) in enumerate(zip(("fl", "fr", "rl", "rr"), steering)):
-            joints.name.extend((f"{leg}_ankle_yaw", f"{leg}_leg_pitch1", f"{leg}_leg_pitch2", f"wheel_{leg}"))
-            joints.position.extend((float(angle), math.pi / 4.0, -5.0 * math.pi / 12.0, 0.0))
+        positions = joint_positions(steering)
+        joints.name.extend(positions.keys())
+        joints.position.extend(positions.values())
+        for i in range(4):
             joints.velocity.extend((float(steer_rates[i]) if steer_rates is not None else 0.,
                                     0., 0., float(drive_rates[i]) if drive_rates is not None else 0.))
         self.joint_pub.publish(joints)

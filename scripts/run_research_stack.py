@@ -49,13 +49,13 @@ def cases():
                    expect=dict(result='ARRIVED')) | extra, boxes
 
 
-def main():
+def main(argv=None, matrix=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('output', type=Path)
     parser.add_argument('--cases',nargs='+',choices=[c['id'] for c,b in cases()])
     parser.add_argument('--urdf',action='store_true')
     parser.add_argument('--warmup-s',type=float,default=0.)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     os.environ.update(ROS_DOMAIN_ID='216',ROS_LOCALHOST_ONLY='1',N01_RESEARCH_TELEMETRY='1',
                       RMW_IMPLEMENTATION='rmw_fastrtps_cpp',
                       PYTHONPATH=str(SIM)+os.pathsep+os.environ.get('PYTHONPATH',''))
@@ -70,7 +70,7 @@ def main():
         probe.destroy_node()
         if others:
             raise RuntimeError(f'Domain busy: {others}')
-        for case,boxes in cases():
+        for case,boxes in (cases() if matrix is None else matrix):
             key=case['id']
             case['use_urdf_footprint']=args.urdf
             case['research_warmup_s']=args.warmup_s

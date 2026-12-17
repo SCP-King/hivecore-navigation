@@ -188,3 +188,21 @@ def test_research_controller_opt_in(monkeypatch):
     assert not any("research_telemetry" in arg for arg in default)
     monkeypatch.setenv("N01_RESEARCH_TELEMETRY", "1")
     assert controller_command("pilot") == default + ["-p", "research_telemetry_enabled:=true"]
+
+
+def test_live_bounded_hull(tmp_path):
+    from n01_live_navigation.robot_footprint import steering_hull, sweep_joints
+    from n01_live_navigation.urdf_projection import RobotProjection
+    from n01_sim_harness.urdf_assets import load_r2_urdf
+    from n01_sim_harness.sim_footprint import joint_positions
+    world = MapWorld(make_world(tmp_path).pgm_path, footprint_mode="urdf_exact")
+    model = RobotProjection(load_r2_urdf())
+    for angles in ([0.]*4, [.6, .5, -.6, -.5]):
+        positions = joint_positions(angles)
+        assert positions["fl_ankle_yaw"] == angles[0]
+        expected = steering_hull(model, sweep_joints(model, positions), math.pi/4)
+        hull = world.live_hull(angles)
+        np.testing.assert_allclose(hull, expected, atol=1e-5)
+        assert max(abs(hull[:, 1])) == pytest.approx(.2871, abs=1e-4)
+        assert not world.check_robot_state(5, 5, 0, footprint_override=hull).collision_static
+        assert world.check_robot_state(5, 5, 0, footprint_override=hull*6).collision_static

@@ -30,14 +30,20 @@ def load_run(path):
 
 
 def episodes(frames, j, path, rates):
+    previous = None
     current = None
     for f in frames:
         w = f["wheels"]
         t = f["monotonic_s"]
         if not w["target_valid"]:
+            previous = None
             current = None
             continue
         q = w["q_meas"][j]
+        rate = abs(w["qd_meas"][j])
+        if rate == 0 and previous and t > previous[0]:
+            rate = abs(q - previous[1]) / (t - previous[0])
+        previous = (t, q)
         error = abs(w["q_target"][j] - q)
         if current is None:
             if error < .12:
@@ -48,10 +54,9 @@ def episodes(frames, j, path, rates):
             yield current
         elapsed = t - current["onset_s"]
         current["duration_s"] = elapsed
-        rate = abs(w["qd_meas"][j])
         if current["t_dead_s"] is None and (rate >= .05 or abs(q - start) >= .015):
             current["t_dead_s"] = elapsed
-        if current["t_dead_s"] is not None and error >= .08:
+        if current["t_dead_s"] is not None and error >= .08 and rate > 0:
             rates.append(rate)
         if error <= .05:
             current["settled"] = True

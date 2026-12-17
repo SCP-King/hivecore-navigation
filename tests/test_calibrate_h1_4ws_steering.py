@@ -109,3 +109,12 @@ def test_pairs_cli(tmp_path):
     assert {e["pair_id"] for e in h["excluded"]} == {"3", "4"}
     assert "FAILED" in json.dumps(h["excluded"])
     assert "FAILED" in md.read_text() and "证据不足" in md.read_text()
+
+
+def test_zero_velocity_fallback():
+    frames = [frame(i) for i in range(30)]
+    for sample in frames:
+        sample["wheels"]["qd_meas"] = [0]*4
+    rates = []
+    events = list(analysis.episodes(frames, 1, "sim", rates))
+    assert analysis.summarize(events, rates)["omega_p90_rad_s"] == pytest.approx(1.)

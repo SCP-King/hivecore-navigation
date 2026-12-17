@@ -63,7 +63,7 @@ def run_case(case, env, run_dir, files=DEFAULT_MAP, rviz=False, *, record_3d_vid
     goal_duration = None
     planner_log = logs / "real_stack.log"
     try:
-        world = MapWorld(files.pgm, files.meta, FOOTPRINT)
+        world = MapWorld(files.pgm, files.meta, FOOTPRINT, footprint_mode=case.get("footprint_mode", "json"))
         if not world.verify_pose(case["start"], 0.85)["safe"]:
             raise ValueError("invalid start pose")
         if case["expect"]["result"] == "REJECTED":

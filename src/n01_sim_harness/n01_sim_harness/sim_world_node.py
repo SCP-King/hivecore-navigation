@@ -41,7 +41,8 @@ class SimWorldNode(Node):
         get = lambda n: self.get_parameter(n).value
         self.case = json.loads(base64.b64decode(str(get("case_json_b64"))).decode("utf-8"))
         obstacles = [DynamicObstacle.from_dict(v) for v in self.case.get("dynamic_obstacles", [])]
-        self.world = MapWorld(get("pgm_path"), get("metadata_path"), get("footprint_path"), obstacles)
+        self.world = MapWorld(get("pgm_path"), get("metadata_path"), get("footprint_path"), obstacles,
+                              footprint_mode=self.case.get("footprint_mode", "json"))
         manifest = self.world.metadata.get("scene_3d_path")
         self.scene_3d_path = (
             str((self.world.metadata_path.resolve().parent / manifest).resolve()) if manifest else None
@@ -50,6 +51,7 @@ class SimWorldNode(Node):
         self.plant = FourWSKinematics(*start_pose[:3],
             steering_tau_s=self.case.get("steering_tau_s", get("steering_tau_s")),
             signed_fk=self.case.get("signed_fk", False),
+            omega_max=self.case.get("omega_max", 1.57),
             initial_steering=self.case.get("initial_steering"),
             pivot_eccentricity_x_m=get("pivot_eccentricity_x_m"),
             drift_std_m=get("drift_std_m"), seed=int(self.case.get("seed", 1)),
@@ -123,14 +125,17 @@ class SimWorldNode(Node):
         yaw_rate = float(self.plant.last_twist[1])
         elapsed = now_mono - self.telemetry.started
         activated = self.world.update_triggers(pose[0], pose[1], elapsed, dt=dt)
-        state = self.world.check_robot_state(*pose, elapsed_s=elapsed)
+        if self.world.footprint_mode == "urdf_exact":
+            self.world.footprint = self.world.live_hull(steering)
+        state = self.world.check_robot_state(*pose, elapsed_s=elapsed,
+                                             footprint_override=self.world.footprint)
         new_collision = self.telemetry.record(now_mono, dt, pose, speed, yaw_rate, state)
         stamp = self.get_clock().now().to_msg()
         localized = self.plant.localization_pose()
         self.vehicle.publish(stamp, pose, localized, self.world.ground_z,
                              steering, self.plant.last_twist,
-                             self.plant.steering_rates if self.plant.signed_fk else None,
-                             self.plant.drive_rates)
+                             steer_rates=self.plant.steering_rates,
+                             drive_rates=self.plant.drive_rates)
         self.dec_pub.publish(UInt8(data=0))
         self.estop_pub.publish(Bool(data=False))
         if activated:
@@ -151,6 +156,8 @@ class SimWorldNode(Node):
         if self.telemetry.robot_state is not None:
             state = self.telemetry.snapshot(self.world, self.plant.pose, self.plant.last_twist[1],
                                             self.mission_id, self.scene_3d_path, self.lidar_config)
+            state.update(gt_half_width_m=float(np.max(np.abs(self.world.footprint[:, 1]))),
+                         gt_footprint_mode=self.world.footprint_mode)
             self.world_pub.publish(String(data=json.dumps(state, sort_keys=True)))
 
 
