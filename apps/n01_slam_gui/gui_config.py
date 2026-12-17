@@ -251,6 +251,8 @@ _PROC_DENY = (
 )
 
 CENSUS_TOPICS = (
+    "/n01/fast_lio/map", "/n01/fast_lio/reference_map",
+    "/n01/fast_lio/cloud_registered_body", "/n01/fast_lio/relocalization_status",
     "/cmd_vel",
     "/imu/data", "/imu/rpy/filtered", "/livox/imu", "/livox/lidar",
     "/livox/lidar/geo_filtered",

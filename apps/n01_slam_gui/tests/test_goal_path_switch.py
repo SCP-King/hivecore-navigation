@@ -65,12 +65,12 @@ def test_backend_failure_is_reported_without_waiting_for_three_minute_timeout(so
 
 
 def test_accepted_rviz_goal_registers_position_and_heading_for_gui_execution():
-    source = Path(__file__).resolve().parents[1] / 'slam_lite_gui.py'
+    source = Path(__file__).resolve().parents[1] / 'ros_bridge.py'
     fn = next(n for n in ast.walk(ast.parse(source.read_text()))
               if isinstance(n, ast.FunctionDef) and n.name == '_on_accepted_goal')
     state = S(lock=threading.Lock(), plan_goal_ns=1, goal_seq=4,
               clear_task_display=Mock(), navigation_task=Mock())
-    scope = dict(STATE=state, math=math)
+    scope = dict(_runtime=S(get_state=lambda: state), math=math)
     exec(compile(ast.Module(body=[fn], type_ignores=[]), str(source), 'exec'), scope)
     msg = S(header=S(frame_id='map', stamp=S(sec=5,nanosec=0)),
             pose=S(position=S(x=2.,y=3.),

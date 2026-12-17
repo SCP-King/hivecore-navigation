@@ -43,7 +43,7 @@ def test_background_frame_encodes_real_png_without_widgets():
     import io
     import numpy as np
     from PIL import Image
-    source = Path(__file__).resolve().parents[1] / 'slam_lite_gui.py'
+    source = Path(__file__).resolve().parents[1] / 'map_pipeline.py'
     functions = [n for n in ast.parse(source.read_text()).body
                  if isinstance(n, ast.FunctionDef) and n.name in ('_render_grid_frame','_finish_frame')]
     scope = dict(np=np, Image=Image, io=io, base64=base64, GRID_IMAGE_PX=64, _GRID_BASE_PTS={},
@@ -66,7 +66,7 @@ def test_grid_only_frame_reaches_png_encoder_with_and_without_robot_pose():
     from unittest.mock import Mock
     S=SimpleNamespace
     source=Path(__file__).resolve().parents[1]/'slam_lite_gui.py'
-    functions=[n for n in ast.parse(source.read_text()).body
+    functions=[n for n in ast.parse(source.read_text()).body + ast.parse(source.with_name("map_pipeline.py").read_text()).body
                if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in
                ('_draw_grid_async','_render_occupancy_frame','_project_occupancy','_finish_frame')]
     class Widgets(dict):available=True

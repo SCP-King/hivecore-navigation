@@ -13,17 +13,18 @@ import yaml
 
 APP_DIR = Path(__file__).resolve().parents[1]
 SOURCE = APP_DIR / "slam_lite_gui.py"
+BRIDGE = APP_DIR / "ros_bridge.py"
 
 
-def _top_functions(*names):
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+def _top_functions(*names, source=SOURCE):
+    tree = ast.parse(source.read_text(encoding="utf-8"))
     return [node for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name in names]
 
 
 def test_non_map_prior_is_rejected_without_overwriting_state():
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    tree = ast.parse(BRIDGE.read_text(encoding="utf-8"))
     method = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                   and node.name == "RosWorker")
     callback = next(node for node in method.body if isinstance(node, ast.FunctionDef)
@@ -40,7 +41,8 @@ def test_non_map_prior_is_rejected_without_overwriting_state():
     scope = dict(STATE=state, PointCloud2=object, push_log=lambda *_: None,
                  pc2_to_xyz=lambda _msg: (_ for _ in ()).throw(
                      AssertionError("rejected cloud must not be decoded")))
-    exec(compile(ast.Module(body=[callback], type_ignores=[]), str(SOURCE), "exec"), scope)
+    scope["_runtime"] = SimpleNamespace(get_state=lambda: state, push_log=scope["push_log"], pc2_to_xyz=scope["pc2_to_xyz"])
+    exec(compile(ast.Module(body=[callback], type_ignores=[]), str(BRIDGE), "exec"), scope)
     worker = SimpleNamespace(_allow_cloud_decode=lambda *_: True)
     msg = SimpleNamespace(header=SimpleNamespace(frame_id="n01_fast_lio_map"))
     scope["_on_loc_map"](worker, msg)
@@ -50,7 +52,7 @@ def test_non_map_prior_is_rejected_without_overwriting_state():
 
 
 def test_reference_map_replaces_internal_registered_cloud_subscription():
-    text = SOURCE.read_text(encoding="utf-8")
+    text = BRIDGE.read_text(encoding="utf-8")
     assert '"/n01/fast_lio/reference_map", PointCloud2, q_static' in text
     assert '"/n01/fast_lio/cloud_registered", PointCloud2, q_cloud' not in text
 
@@ -70,10 +72,12 @@ def test_scan_time_pose_wins_only_when_stamp_is_fresh():
 
 def test_quick_align_uses_calibrated_pitch_and_forward_offset():
     scope = dict(np=np, math=math, yaml=yaml, Path=Path,
-                 STATIC_TF_PARAMS=str(APP_DIR.parents[1] / "config" / "n01_static_tf_params.yaml"))
+                 _runtime=SimpleNamespace(transform_path=APP_DIR.parents[1] / "config" / "n01_static_tf_params.yaml"))
+    backend = APP_DIR / "mission_backend.py"
     exec(compile(ast.Module(body=_top_functions(
-        "_rpy_matrix", "_load_lidar_to_base_extrinsic", "transform_lidar_points_to_base"),
-        type_ignores=[]), str(SOURCE), "exec"), scope)
+        "_rpy_matrix", "_load_lidar_to_base_extrinsic", "transform_lidar_points_to_base",
+        source=backend),
+        type_ignores=[]), str(backend), "exec"), scope)
     transformed = scope["transform_lidar_points_to_base"](
         np.asarray([[1.0, 0.0, 0.0]], dtype=np.float32))
     pitch = math.radians(10.326584)

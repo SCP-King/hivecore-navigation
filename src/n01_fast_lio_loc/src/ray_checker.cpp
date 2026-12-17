@@ -21,9 +21,9 @@ uint8_t OccupancyRayChecker::at(int x,int y,int z)const{return inside(x,y,z)?gri
 double OccupancyRayChecker::checkRays(const Eigen::Vector3d&o,const VoxelGaussianMap::PointVector&pts)const{
   std::vector<size_t> candidates;candidates.reserve(pts.size());for(size_t i=0;i<pts.size();++i){double d=(pts[i]-o).norm();double dz=pts[i].z()-map_->localFloorZ(pts[i].x(),pts[i].y());if(d>=1.5&&d<=12&&dz>=.20&&dz<=2.10)candidates.push_back(i);}if(candidates.empty())return 0;
   const size_t step=std::max<size_t>(1,candidates.size()/350),limit=std::min<size_t>(350,(candidates.size()+step-1)/step);size_t penetrated=0,tested=0;
-  for(size_t jj=0;jj<candidates.size()&&tested<limit;jj+=step,++tested){Eigen::Vector3d d=pts[candidates[jj]]-o;double range=d.norm();d/=range;double t=.55,tend=range-.55;Eigen::Vector3d p=o+d*t;int x=idx(p.x(),res_),y=idx(p.y(),res_),z=idx(p.z(),res_);int sx=d.x()>=0?1:-1,sy=d.y()>=0?1:-1,sz=d.z()>=0?1:-1;
+  for(size_t jj=0;jj<candidates.size()&&tested<limit;jj+=step,++tested){Eigen::Vector3d d=pts[candidates[jj]]-o;double range=d.norm();d/=range;double t=.65,tend=range-.65;Eigen::Vector3d p=o+d*t;int x=idx(p.x(),res_),y=idx(p.y(),res_),z=idx(p.z(),res_);int sx=d.x()>=0?1:-1,sy=d.y()>=0?1:-1,sz=d.z()>=0?1:-1;
     auto init=[&](double pos,double dir,int cell,int s,double&tm,double&td){if(std::abs(dir)<1e-12){tm=td=std::numeric_limits<double>::infinity();}else{double boundary=(cell+(s>0?1:0))*res_;tm=t+(boundary-pos)/dir;td=res_/std::abs(dir);}};double tx,ty,tz,dx,dy,dz;init(p.x(),d.x(),x,sx,tx,dx);init(p.y(),d.y(),y,sy,ty,dy);init(p.z(),d.z(),z,sz,tz,dz);int consecutive=0;bool hit=false;
-    while(t<tend){uint8_t occ=at(x,y,z);if(occ>=4)++consecutive;else consecutive=0;if(consecutive>=2||(occ>=8&&t<range-.55)){hit=true;break;}if(tx<=ty&&tx<=tz){t=tx;tx+=dx;x+=sx;}else if(ty<=tz){t=ty;ty+=dy;y+=sy;}else{t=tz;tz+=dz;z+=sz;}}
+    while(t<tend){uint8_t occ=at(x,y,z);if(occ>=4)++consecutive;else consecutive=0;if(consecutive>=2){hit=true;break;}if(tx<=ty&&tx<=tz){t=tx;tx+=dx;x+=sx;}else if(ty<=tz){t=ty;ty+=dy;y+=sy;}else{t=tz;tz+=dz;z+=sz;}}
     if(hit)++penetrated;
   }return tested?double(penetrated)/tested:0;
 }

@@ -58,7 +58,7 @@ double VoxelGaussianMap::localFloorZ(double x,double y) const {
   }
   return it!=floors_.end()?it->second:global_floor_;
 }
-double VoxelGaussianMap::scanFloorZ(const PointVector&s) const { std::vector<double> z;z.reserve(s.size());for(auto&p:s)z.push_back(p.z());return percentile(std::move(z),.05); }
+double VoxelGaussianMap::scanFloorZ(const PointVector&s) const { std::vector<double> z;z.reserve(s.size());for(auto&p:s)z.push_back(p.z());return percentile(std::move(z),.02); }
 
 VoxelGaussianMap::GridMap VoxelGaussianMap::buildMap(const PointVector&pts,double vs) const {
   std::unordered_map<int64_t,Acc>a;a.reserve(pts.size()/3);
@@ -82,10 +82,14 @@ VoxelGaussianMap::GridMap VoxelGaussianMap::buildMap(const PointVector&pts,doubl
   }return out;
 }
 
-VoxelGaussianMap::PointVector VoxelGaussianMap::downsample(const PointVector&p,double leaf,size_t cap)const{
-  PointVector out;out.reserve(std::min(cap,p.size()));std::unordered_set<int64_t> seen;seen.reserve(p.size());
+VoxelGaussianMap::PointVector downsampleScan(const VoxelGaussianMap::PointVector &p, double leaf, size_t cap) {
+  VoxelGaussianMap::PointVector out;out.reserve(std::min(cap,p.size()));std::unordered_set<int64_t> seen;seen.reserve(p.size());
   const size_t stride=std::max<size_t>(1,p.size()/(cap*3+1));
-  for(size_t i=0;i<p.size()&&out.size()<cap;i+=stride){auto&q=p[i];auto k=pack(vi(q.x(),leaf),vi(q.y(),leaf),vi(q.z(),leaf));if(seen.insert(k).second)out.push_back(q);}return out;
+  for(size_t i=0;i<p.size()&&out.size()<cap;i+=stride){auto&q=p[i];auto k=VoxelGaussianMap::pack(vi(q.x(),leaf),vi(q.y(),leaf),vi(q.z(),leaf));if(seen.insert(k).second)out.push_back(q);}return out;
+}
+
+VoxelGaussianMap::PointVector VoxelGaussianMap::downsample(const PointVector&p,double leaf,size_t cap)const{
+  return downsampleScan(p, leaf, cap);
 }
 
 const VoxelGaussian *VoxelGaussianMap::nearestVoxel(const GridMap&m,double vs,const Eigen::Vector3d&q,int radius,Eigen::Vector3d*r)const{
@@ -119,7 +123,7 @@ AlignmentMetrics VoxelGaussianMap::evaluateContinuous(const PointVector&scan,con
   for(auto&p:scan){Eigen::Vector3d q=T*p,r;auto*v=nearestVoxel(fine_,fine_.voxel,q,1,&r);if(!v)continue;++found;double d=v->planar?std::abs(v->normal.dot(r)):r.norm();bool hit=d<=.20;if(hit){++in;sum+=d*d;}double dz=p.z()-sf;if(dz>=.18&&dz<=2.2){++st;if(hit)++stin;}if(v->planar&&hit){Eigen::Vector2d n=v->normal.head<2>();H+=n*n.transpose();}}
   m.inlier_ratio=double(in)/scan.size();m.struct_inlier_ratio=st?double(stin)/st:0;m.surface_rmse_m=in?std::sqrt(sum/in):1e9;Pose4D p=Pose4D::fromIsometry(T);m.z_err_m=std::abs(p.z-(localFloorZ(p.x,p.y)-sf));
   Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d>es(H);if(es.info()==Eigen::Success&&es.eigenvalues()[1]>1e-9){m.degeneracy_ratio=es.eigenvalues()[0]/es.eigenvalues()[1];m.degenerate_axis=es.eigenvectors().col(0);}
-  m.ok = found > 20 && m.surface_rmse_m <= (tracking_mode ? 0.075 : 0.060) &&
+  m.ok = found > 20 && m.surface_rmse_m <= 0.075 &&
          m.inlier_ratio >= (tracking_mode ? 0.45 : 0.65) &&
          m.struct_inlier_ratio >= (tracking_mode ? 0.40 : 0.55) && m.z_err_m <= 0.30;
   m.reason=m.ok?"ok":(found<=20?"insufficient overlap":"continuous gates failed");return m;

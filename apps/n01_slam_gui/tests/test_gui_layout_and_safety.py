@@ -152,7 +152,9 @@ def test_warn_dedup_collapses_noise_and_translates_ground_json():
 
 def test_timer_and_ros_subscription_counts_stay_fixed():
     assert SOURCE.count('ui.timer(') == 3
-    assert SOURCE.count('create_subscription(') == 3
+    assert SOURCE.count('create_subscription(') == 0
+    bridge = Path(gui.__file__).with_name('ros_bridge.py').read_text(encoding='utf-8')
+    assert bridge.count('create_subscription(') == 3
 
 
 def test_desk_raw_output_is_persisted_before_filtering_and_closed(tmp_path, monkeypatch):

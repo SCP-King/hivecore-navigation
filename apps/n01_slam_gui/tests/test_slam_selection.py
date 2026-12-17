@@ -64,7 +64,7 @@ def test_each_gui_combination_starts_selected_backend_without_starting_navigatio
                  BACKEND_VENDOR='vendor',BACKEND_FAST_LIO='fast',
                  DEFAULT_FAST_LIO_MAP='/tmp/output.pcd',slam_selection=slam_selection,
                  start_desk=vendor_start,asyncio=asyncio,ui=S(notify=Mock()),notify_user=Mock(),push_log=Mock())
-    exec(compile(ast.Module(body=[function('lifecycle_start_slam')],type_ignores=[]),'startup','exec'),scope)
+    exec(compile(ast.Module(body=[function('_clear_fast_status_locked'), function('lifecycle_start_slam')],type_ignores=[]),'startup','exec'),scope)
     engine_mode = 'mapping' if task == '建图' else 'loc'
     asyncio.run(scope['lifecycle_start_slam'](engine_mode))
     assert len(started)==1 and started[0][0]==('fast' if fast else 'vendor')

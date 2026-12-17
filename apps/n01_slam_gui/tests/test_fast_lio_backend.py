@@ -154,3 +154,48 @@ def test_fast_lio_mapping_status_contract():
     assert "self.status_pub = self.create_publisher" in localization
     assert 'self._publish_mapping_status("mapping")' in adapter
     assert "self.mapping_status_pub.publish(status)" in adapter
+
+
+def test_tracking_uses_backend_fitness_threshold(monkeypatch):
+    gui = _gui()
+    notices = []
+    label = SimpleNamespace()
+    backend = SimpleNamespace(value=gui.BACKEND_FAST_LIO)
+    monkeypatch.setattr(gui, "STATE", SimpleNamespace(
+        lock=gui.STATE.lock, loc={"reloc_ok": True, "reloc_fitness": 0.06435}))
+    monkeypatch.setattr(gui, "PROCS", SimpleNamespace(desk_mode=None))
+    monkeypatch.setattr(gui, "WORKER", SimpleNamespace())
+    monkeypatch.setattr(gui, "UI", {"slam_backend": backend, "loc_track_result": label})
+    monkeypatch.setattr(gui, "_set", lambda el, msg, color: setattr(el, "text", msg))
+    monkeypatch.setattr(gui, "notify_user", lambda msg, type: notices.append((msg, type)))
+    monkeypatch.setattr(gui, "push_log", lambda *args: None)
+
+    assert gui._active_fitness_threshold() == 0.075
+    gui.request_enter_tracking()
+    assert "FAST-LIO2 已自动进入 tracking（RMSE=0.06435" in label.text
+    assert notices[-1] == (label.text, "positive")
+
+    backend.value = gui.BACKEND_VENDOR
+    gui.request_enter_tracking()
+    assert "被拒绝" in label.text and "阈值 0.03" in label.text
+    assert notices[-1] == (label.text, "warning")
+
+
+def test_saved_map_without_ground_refreshes_selector(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    gui = _gui()
+    new_pcd = tmp_path / "new.pcd"
+    new_pcd.touch()
+    selector = SimpleNamespace(value="", set_options=Mock())
+    nav = SimpleNamespace(value="")
+    coordinator = Mock()
+    monkeypatch.setattr(gui, "UI", {"map_path": selector, "nav_pcd": nav})
+    monkeypatch.setattr(gui, "COORDINATOR", coordinator)
+    monkeypatch.setattr(gui, "SLAM_MAPS_DIR", tmp_path)
+    monkeypatch.setattr(gui, "DEFAULT_MAP_PATH", "")
+
+    gui._apply_saved_map((str(new_pcd), None))
+    selector.set_options.assert_called_once_with([str(new_pcd)], value=str(new_pcd))
+    assert nav.value == str(new_pcd)
+    coordinator.set_fallback_map_path.assert_called_once_with(str(new_pcd))

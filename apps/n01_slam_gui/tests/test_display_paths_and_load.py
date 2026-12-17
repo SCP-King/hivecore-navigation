@@ -19,7 +19,11 @@ TREE = ast.parse((ROOT / 'slam_lite_gui.py').read_text())
 
 
 def extract(name, scope, cls=None):
-    body = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == cls).body if cls else TREE.body
+    if name == "_grid_overlay":
+        tree = ast.parse((ROOT / "map_pipeline.py").read_text())
+    else:
+        tree = TREE
+    body = next(n for n in ast.parse((ROOT / "ros_bridge.py").read_text()).body if isinstance(n, ast.ClassDef) and n.name == cls).body if cls else tree.body
     fn = next(n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
     exec(compile(ast.Module(body=[fn], type_ignores=[]), str(ROOT / 'slam_lite_gui.py'), 'exec'), scope)
     return scope[name]
@@ -50,7 +54,7 @@ def test_path_heartbeats_refresh_freshness_without_invalidating_geometry():
     for name, prefix, field in [('_on_global_path', 'global', 'global_path'), ('_on_plan_path', 'plan', 'plan_path')]:
         state = SimpleNamespace(lock=threading.Lock(), plan_goal_ns=0, goal_target=None, recv=Mock(),
                                 **{prefix+'_pending': False, prefix+'_seq': 0})
-        scope = dict(STATE=state, time=time, math=math, RosPath=object, path_visual_key=path_visual_key)
+        scope = dict(_runtime=SimpleNamespace(get_state=lambda: state), time=time, math=math, RosPath=object, path_visual_key=path_visual_key)
         callback = extract(name, scope, 'RosWorker')
         msg = SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=1, nanosec=0), frame_id='map'),
                               poses=[SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=x, y=0))) for x in (0, 1)])

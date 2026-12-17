@@ -16,18 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import base64
 import builtins
 import functools
-import io
 import json
 import math
 import os
 import queue
 import re
-import shutil
 import socket
-import signal
 import subprocess
 import sys
 import traceback
@@ -39,11 +35,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
-import yaml
-from PIL import Image, ImageColor, ImageDraw
 from map_presentation import choose_map, occupancy_colors, scan_freshness
 from render_policy import path_visual_key, model_visual_key
-from robot_projection import RobotProjection, paint_robot
+from robot_projection import RobotProjection
+from robot_coordinator import RobotCoordinator
 from gui_client_lifecycle import ClientUI, ViewCache
 
 APP_DIR = Path(__file__).resolve().parent
@@ -52,15 +47,13 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 from motion_feedback import MotionFeedback
 from teach_routes import RouteStore, map_identity, validate_recorded_stops, SHARED_SESSION as TEACH_SESSION
-from localization_recovery import RecoveryGate
 from navigation_ui import inspect_bag, route_summary, slam_selection, workflow_help
 from coverage_analysis import detect_mapping_blind_holes, detect_localization_missed
 from navigation_session import SESSION as TASK_STATE
-from ground_model import estimate_ground, GroundPlane
+from ground_model import GroundPlane
 sys.path.insert(0, str(REPO_ROOT / "src" / "n01_live_navigation"))
 from n01_live_navigation.task_status import NavigationTaskView, planning_wait_description
 from n01_live_navigation.degraded_motion import reviewed_path_continuity
-from n01_live_navigation.pose_policy import control_pose_fresh
 from n01_live_navigation.calibration_store import load_map_ground, save_map_ground
 from n01_live_navigation.localization_health import compute_localization_health
 sys.path.insert(0, str(REPO_ROOT / "src" / "n01_static_map"))
@@ -69,31 +62,15 @@ from n01_static_map.pcd_xyz import parse_pcd_xyz
 TEACH_STORE = RouteStore(REPO_ROOT.parent/'n01_runtime/routes')
 
 # ---------------------------------------------------------------------------
-# 甲方 lite 消息类型（依赖 setup_runtime.sh 的环境）
+# ROS transport
 # ---------------------------------------------------------------------------
-_ENV_OK = False
-_ENV_REASON = ""
-_LOC_MSG = None
-_MAP_MSG = None
-try:
-    from hivecore_slam3d_lite_localization.msg import LocStatus as _LOC_MSG  # noqa: F401
-    from hivecore_slam3d_lite_mapping.msg import MappingStatus as _MAP_MSG  # noqa: F401
-    _ENV_OK = True
-except Exception as exc:  # noqa: BLE001
-    _ENV_REASON = f"{type(exc).__name__}: {exc}"
+from ros_bridge import RosBridgeRuntime, RosWorker, _ENV_OK, configure_ros_bridge
+from sensor_msgs.msg import PointCloud2
 
-import rclpy
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, PolygonStamped, Vector3Stamped
-from diagnostic_msgs.msg import DiagnosticArray
-from nav_msgs.msg import OccupancyGrid, Odometry, Path as RosPath
-from rcl_interfaces.srv import GetParameters, SetParameters
-from rclpy.executors import SingleThreadedExecutor
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Imu, PointCloud2, JointState
-from std_msgs.msg import Bool, String, Float64
-from std_srvs.srv import Trigger
-
+from slam_backend_profiles import (
+    FAST_LIO_PROFILE, BackendProfile, diagnostic_topic_pairs,
+    format_metric, profile_for, required_census_topics, resolve_runtime_backend,
+)
 from gui_config import (
     ACCENT,
     APP_DIR,
@@ -118,7 +95,6 @@ from gui_config import (
     GRID,
     GRID_IMAGE_PX,
     GRID_MAX_N,
-    GRID_RES,
     GROUND_CLEARANCE_M,
     GUARD_SCRIPT,
     GUI_CONFIG_DIR,
@@ -172,56 +148,82 @@ from gui_process_census import (
     pc2_to_xyz as _pc2_to_xyz_impl,
     run_node_kill,
 )
+import mission_backend
+from mission_backend import (
+    MissionBackendRuntime, configure_mission_backend, _AUTO_RELOC_STATE,
+    _run_geometry_calibration_job,
+    _rpy_matrix,
+    _load_lidar_to_base_extrinsic,
+    transform_lidar_points_to_base,
+    RoutePaused,
+    _start_owned_motion,
+    _stop_owned_motion,
+    RouteLocalizationWait,
+    _await_route_stable,
+    _hold_route_for_localization,
+    _check_route_binding,
+    _check_route_goal_gate,
+    _wait_route_motion,
+    _start_route_motion_when_ready,
+    _route_uses_prediction,
+    _route_live,
+    _execute_recorded_route,
+    _run_route_mission,
+    _fast_lio_status_text,
+    _wait_for_fast_lio_valid,
+    _capture_body_scan_2d,
+    _ensure_relocalization_session,
+    _finalize_saved_map_pcd,
+    _finalize_vendor_map,
+    _fit_nav_ground,
+    _fit_navigation_plane,
+)
+from process_supervisor import (
+    GlobalLifecycleManager, ProcManager, SupervisorRuntime, configure_runtime,
+    fallback_stop_all, run_navigation_lifecycle,
+)
 from gui_state import AppState, _DESK_LOG_NOISE, _keep_desk_line, walk
 from scene3d import Scene3DController
+from gui_styles import CONSOLE_HEAD
+from gui_data_chain import CHAIN_COLUMNS, CHAIN_CSS, DataChain, node_present
+from gui_log_filter import GuiLogDeduplicator, normalize_gui_log_line
+import map_pipeline
+from map_pipeline import (
+    _points_to_grid_layer, _rasterize, _grid_overlay, _render_grid_frame,
+    _finish_frame, _project_occupancy, _goal_footprint_status,
+    _envelope_conflict_cells, _render_occupancy_frame, _mapping_3d_revision,
+)
 from gui_map_render import (
-    GRID_COLORS,
     _BLANK_PNG,
-    _GRID_BASE,
     _GRID_BASE_PTS,
-    _GRID_BOTH,
-    _GRID_CLEARED,
-    _GRID_FREE,
     _GRID_LIVE,
-    _GRID_REACHABLE,
     _GRID_REF,
-    _GRID_UNASSESSED,
-    _GRID_UNKNOWN,
     _OCC_BASE_CACHE,
     DisplaySnapshotKey,
     PROCESS_RENDER_CACHE,
     _map_xy_to_pixel,
-    _paint_envelope_conflicts,
-    _paint_goal_robot,
     _placeholder_png,
-    _points_to_grid_layer,
     load_occupancy_base_for_pcd,
-    rasterize_points,
     save_posterior_map,
     summarize_posterior_changes,
 )
 from auto_relocalization import (
     LastPoseStore,
-    extract_wall_slice_2d,
-    global_scan_search_2d,
     loc_converged,
 )
 
 SCENE3D_CACHE_DIR = Path("/tmp/n01_gui_3d_assets")
 _ROBOT_DESCRIPTION_CACHE_NAME = "last_robot_description.urdf"
 
-
 def _has_rosk_prefix() -> bool:
     """True when AMENT_PREFIX_PATH contains packages from the selected release."""
     return has_rosk_prefix(ROSK)
-
 
 # Public UI/topic constants (mirrored from gui_config for contract tests)
 GOAL_TOPIC = "/move_base_simple/goal"
 GLOBAL_PATH_TOPIC = "/planning/global_path"
 LOCAL_PATH_TOPIC = "/n01/navigation/path"
 STATIC_TF_PARAMS = os.path.join(NAV_REPO, "config", "n01_static_tf_params.yaml")
-
 
 # Mapping and its replay bag are one lifecycle: one start, one close.
 _DEFAULT_BAG_TOPICS = (
@@ -241,19 +243,15 @@ MAPPING_BAG_TOPICS = tuple(
     if item.strip()) or _DEFAULT_BAG_TOPICS
 _GRID_DIAG = {}
 
-
 def node_kill_plan(node_name: str, snap: list[dict] | None = None) -> dict:
     return compute_node_kill_plan(node_name, snap=snap, manager=globals().get("PROCS"))
-
 
 def execute_node_kill(node_name: str, include_external: bool = False) -> None:
     run_node_kill(node_name, node_kill_plan(node_name),
                   include_external=include_external, log_fn=push_log)
 
-
 def pc2_to_xyz(msg: PointCloud2) -> np.ndarray | None:
     return _pc2_to_xyz_impl(msg, log_fn=push_log)
-
 
 # Share the complete process state as well as the worker.  A few embedding
 # launchers can load this file under more than one module name (for example
@@ -266,7 +264,6 @@ if not isinstance(_state_registry, dict) or _state_registry.get("pid") != os.get
     _state_registry = {"pid": os.getpid(), "state": AppState()}
     setattr(builtins, "_N01_SLAM_GUI_PROCESS_STATE_REGISTRY", _state_registry)
 STATE = _state_registry["state"]
-
 
 def _select_scan_synchronized_pose(
     pose, control_pose, scan_body_pose, scan_stamp_ns: int,
@@ -282,56 +279,6 @@ def _select_scan_synchronized_pose(
     if skew_ms <= float(tolerance_s) * 1000.0:
         return scan_body_pose, skew_ms
     return base, skew_ms
-
-
-def _rpy_matrix(roll_deg: float, pitch_deg: float, yaw_deg: float) -> np.ndarray:
-    roll, pitch, yaw = map(math.radians, (roll_deg, pitch_deg, yaw_deg))
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    return np.asarray([
-        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-        [-sp, cp * sr, cp * cr],
-    ], dtype=np.float64)
-
-
-def _load_lidar_to_base_extrinsic(path=STATIC_TF_PARAMS) -> tuple[np.ndarray, np.ndarray]:
-    """Load calibrated lidar tilt and lidar->base translation with safe defaults."""
-    defaults = dict(roll=-0.838236, pitch=10.326584, yaw=0.0,
-                    translation_x=0.295, translation_y=0.0, translation_z=0.0)
-    try:
-        root = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        params = root.get("static_tf_publisher_node", {}).get("ros__parameters", {})
-        tilt = params.get("lidar_imu", {})
-        for name in ("roll", "pitch", "yaw"):
-            if name in tilt:
-                defaults[name] = float(tilt[name])
-        # Some deployments provide an explicit lidar/base section. Never take
-        # lidar_imu's zero translation as the physical base offset.
-        for section_name, section in params.items():
-            normalized = str(section_name).lower()
-            if (isinstance(section, dict) and "lidar" in normalized
-                    and "base" in normalized):
-                for name in ("roll", "pitch", "yaw", "translation_x",
-                             "translation_y", "translation_z"):
-                    if name in section:
-                        defaults[name] = float(section[name])
-                break
-    except (OSError, TypeError, ValueError, yaml.YAMLError):
-        pass
-    rotation = _rpy_matrix(defaults["roll"], defaults["pitch"], defaults["yaw"])
-    translation = np.asarray([defaults["translation_x"], defaults["translation_y"],
-                              defaults["translation_z"]], dtype=np.float64)
-    return rotation, translation
-
-
-def transform_lidar_points_to_base(points, path=STATIC_TF_PARAMS) -> np.ndarray:
-    """Apply the full calibrated lidar_link -> base_link rigid transform."""
-    pts = np.asarray(points, dtype=np.float32)
-    rotation, translation = _load_lidar_to_base_extrinsic(path)
-    return (pts @ rotation.T + translation).astype(np.float32, copy=False)
-
 
 def format_live_status_summary(*, frame: str, localization_state: str,
                                localization_quality_pct=None,
@@ -392,7 +339,6 @@ def format_live_status_summary(*, frame: str, localization_state: str,
     nav_text = {"ready": "导航: 就绪", "blocked": "导航: 阻塞"}.get(nav, "导航: 未启动")
     return " · ".join((frame_text, loc_text, scan_text, nav_text))
 
-
 def format_2d_scale_info(canvas_px: int, extent_m: float, *,
                          grid_width: int | None = None,
                          grid_height: int | None = None,
@@ -408,92 +354,14 @@ def format_2d_scale_info(canvas_px: int, extent_m: float, *,
                  f"{float(grid_resolution_m) * 100.0:.1f} cm/格")
     return text
 
-
-_NOISY_WARN_CATEGORIES = {
-    "waiting_for_body_pose_and_map_floor": (
-        "ground-wait", "地面基准等待机身位姿和地图地面数据"),
-    "floor_unavailable_or_stale": (
-        "ground-stale", "地面基准暂不可用或数据已过期"),
-    "not able to use velocity motion model": (
-        "velocity-model", "运动模型暂缺有效速度，等待新的里程计数据"),
-    "dropping lidar scan": (
-        "lidar-drop", "激光帧因时间同步或队列拥塞被丢弃"),
-}
-
-
-def normalize_gui_log_line(text: str) -> tuple[str, str | None]:
-    """Return concise operator text and a stable category for noisy warnings."""
-    clean = str(text or "").strip()
-    low = clean.lower()
-    for needle, (category, summary) in _NOISY_WARN_CATEGORIES.items():
-        if needle in low:
-            return summary, category
-    if "节点普查" in clean:
-        return clean, "node-census"
-    # Other warnings are deduplicated only when their normalized text matches.
-    return clean, None
-
-
-class GuiLogDeduplicator:
-    """Thread-safe WARN coalescer; summaries are drained by the existing UI tick."""
-
-    def __init__(self, window_s: float = 15.0) -> None:
-        self.window_s = float(window_s)
-        self._entries: dict[str, dict] = {}
-        self._last_ground_category: str | None = None
-        self._lock = threading.Lock()
-
-    def process(self, sev: str, text: str, *, now: float | None = None) -> list[tuple[str, str]]:
-        normalized, category = normalize_gui_log_line(text)
-        if str(sev).lower() != "warn":
-            return [(sev, normalized)]
-        stamp = time.monotonic() if now is None else float(now)
-        key = category or f"text:{normalized}"
-        with self._lock:
-            ground_changed = False
-            if category in ("ground-wait", "ground-stale"):
-                ground_changed = category != self._last_ground_category
-                self._last_ground_category = category
-            entry = self._entries.get(key)
-            same_ground_state = category in ("ground-wait", "ground-stale") and not ground_changed
-            if (entry is not None and (same_ground_state
-                                       or stamp - entry["emitted_at"] < self.window_s)):
-                entry["suppressed"] += 1
-                entry["last_seen"] = stamp
-                return []
-            output = []
-            if entry is not None and entry["suppressed"]:
-                output.append(("warn", f"{entry['text']}（已折叠 {entry['suppressed']} 条重复）"))
-            output.append((sev, normalized))
-            self._entries[key] = dict(
-                text=normalized, emitted_at=stamp, last_seen=stamp, suppressed=0)
-            return output
-
-    def flush(self, *, now: float | None = None) -> list[tuple[str, str]]:
-        """Emit counts for continuously repeated warnings without adding a timer."""
-        stamp = time.monotonic() if now is None else float(now)
-        output = []
-        with self._lock:
-            for entry in self._entries.values():
-                if entry["suppressed"] and stamp - entry["emitted_at"] >= self.window_s:
-                    output.append((
-                        "warn", f"{entry['text']}（已折叠 {entry['suppressed']} 条重复）"))
-                    entry["suppressed"] = 0
-                    entry["emitted_at"] = stamp
-        return output
-
-
 _GUI_LOG_DEDUP = GuiLogDeduplicator()
-
 
 def _queue_log_line(sev: str, text: str) -> None:
     STATE.log_q.put(f"[{time.strftime('%H:%M:%S')}] {SEVERITY.get(sev, sev)} {text}")
 
-
 def push_log(sev: str, text: str) -> None:
     for output_sev, output_text in _GUI_LOG_DEDUP.process(sev, text):
         _queue_log_line(output_sev, output_text)
-
 
 def publish_motion_events(events) -> None:
     for event in events:
@@ -508,7 +376,6 @@ def publish_motion_events(events) -> None:
                                              **event), ensure_ascii=False) + '\n')
         except OSError as exc:
             push_log('warn', f'运动事件日志写入失败：{exc}')
-
 
 def effective_session_mode() -> str:
     age_of = getattr(STATE, "age_of", None)
@@ -538,1382 +405,9 @@ def effective_session_mode() -> str:
             return "localization"
     return ""
 
-
 # ---------------------------------------------------------------------------
 # ROS 工作线程
 # ---------------------------------------------------------------------------
-class RosWorker:
-    def __init__(self) -> None:
-        self.stop_flag = threading.Event()
-        self.node: Node | None = None
-        self.thread: threading.Thread | None = None
-        self.pending_calls: list = []      # (name, fut, cb, desc, t0)
-        self.svc_wait: deque = deque()     # (kind, client, desc, cb, t0)
-        self.srv_clients: dict = {}
-        self.param_clients: dict = {}
-        self.param_set_clients: dict = {}
-        self.param_next = 0.0
-        self.last_node_check = 0.0
-        self.last_census = 0.0
-        self.last_dup_sig: tuple = ()
-        self.last_orphan_sig: tuple = ()
-        self.pose_pub = None
-        self.goal_pub = None
-        self.executor = None
-        self._owns_context = False
-        # Event is authoritative across UI/module aliases; STATE.ros_ready is
-        # mirrored for the page and diagnostics.
-        self.connected = threading.Event()
-        self.started_monotonic = 0.0
-        self._callback_seq = 0
-        self._state_callback_last: dict[str, float] = {}
-        self._state_callback_pending: dict[str, tuple[object, object, float]] = {}
-
-    # ---- 外部 API ----
-    def start(self) -> None:
-        # Process-wide singleton makes start() idempotent across module reloads.
-        if self.thread is not None and self.thread.is_alive():
-            connected_event = getattr(self, "connected", None)
-            if connected_event is not None and connected_event.is_set():
-                push_log("info", "ROS worker 已运行且已连接；复用当前唯一 worker")
-                return
-            # Never start a second executor while an older worker is alive.
-            # But do not silently treat an unconnected live thread as success.
-            elapsed = (time.monotonic() - self.started_monotonic
-                       if self.started_monotonic else 0.0)
-            msg = ("检测到旧版/未完成初始化的 ROS Worker 仍在运行；"
-                   f"已运行 {elapsed:.1f}s，不能安全创建第二个 Worker。"
-                   "请完全退出旧 GUI 进程后重新启动。")
-            with STATE.lock:
-                STATE.ros_ready = False
-                STATE.ros_error = msg
-            push_log("err", msg)
-            return
-        stale = [t for t in threading.enumerate()
-                 if t.name in ("ros-worker", "n01-ros-worker")
-                 and t.is_alive() and t is not self.thread]
-        if stale:
-            msg = (f"检测到 {len(stale)} 个无法归属到全局管理器的 ROS worker 线程；"
-                   "为避免重复订阅和 executor 竞争，拒绝创建第二个 worker。"
-                   "请完全退出 GUI 解释器后重新启动。")
-            with STATE.lock:
-                STATE.ros_error = msg
-                STATE.ros_ready = False
-            push_log("err", msg)
-            return
-        self.stop_flag.clear()
-        self.connected.clear()
-        self.started_monotonic = time.monotonic()
-        with STATE.lock:
-            STATE.ros_ready = False
-            STATE.ros_error = ""
-        self.thread = threading.Thread(target=self._run, name="ros-worker", daemon=True)
-        self.thread.start()
-
-    def stop(self, timeout: float = 5.0) -> bool:
-        self.stop_flag.set()
-        thread = self.thread
-        if thread and thread.is_alive() and thread is not threading.current_thread():
-            thread.join(timeout=max(0.1, timeout))
-        alive = bool(thread and thread.is_alive())
-        if not alive:
-            self.connected.clear()
-        if alive:
-            push_log("warn", f"ROS worker 在 {timeout:.1f}s 内未完成退出")
-        return not alive
-
-    def call_service(self, name: str, desc: str, cb) -> None:
-        STATE.cmdq.put(("svc", name, desc, cb))
-
-    def request_initialpose(self, x: float, y: float, yaw: float, frame: str) -> None:
-        with STATE.lock:
-            STATE.pending_initialpose = {"x": x, "y": y, "yaw": yaw, "frame": frame}
-        push_log("info", f"排队发布 /initialpose  x={x:.2f} y={y:.2f} yaw={math.degrees(yaw):.1f}° frame={frame}")
-
-    def hold_route_motion(self):
-        self.set_route_enabled(False)
-
-    def set_route_enabled(self, enabled):
-        publisher=getattr(self,'route_enable_pub',None)
-        if publisher is None:raise RuntimeError('ROS连接未就绪，不能确认等待期间停驶')
-        publisher.publish(Bool(data=bool(enabled)))
-
-    def set_speed_limit(self, speed: float) -> None:
-        publisher=getattr(self,'speed_limit_pub',None)
-        if publisher is None:raise RuntimeError('ROS连接未就绪，不能调整速度')
-        publisher.publish(Float64(data=float(speed)))
-
-    def set_navigation_pause(self, paused: bool) -> None:
-        publisher=getattr(self,'pause_pub',None)
-        if publisher is None:raise RuntimeError('ROS连接未就绪，不能暂停/恢复')
-        publisher.publish(Bool(data=bool(paused)))
-
-    def request_goal(self, x: float, y: float, yaw: float, frame: str = "map") -> None:
-        with STATE.lock:
-            STATE.clear_task_display()
-            STATE.pending_goal = {"x": x, "y": y, "yaw": yaw, "frame": frame}
-            STATE.plan_pending = True
-            STATE.plan_goal_ns = time.time_ns()
-            STATE.pending_goal["goal_id"]=STATE.plan_goal_ns
-            STATE.goal_seq += 1
-            STATE.navigation_task.begin_goal(STATE.goal_seq)
-            STATE.plan_success_ns = 0
-            STATE.plan_success_stamp_ns = 0
-            STATE.goal_target = (float(x), float(y))
-            STATE.goal_failed = False
-            STATE.plan_goal_distance = None
-            STATE.global_pending = True
-            STATE.global_success_ns = 0
-            STATE.global_goal_distance = None
-            # clear_task_display() already removed old task paths.
-        push_log("info", f"排队发布 /move_base_simple/goal  x={x:.2f} y={y:.2f} "
-                         f"yaw={math.degrees(yaw):.1f}° frame={frame}；"
-                         "等待该目标的新路径")
-
-    # ---- 线程主体 ----
-    def _run(self) -> None:
-        """Top-level worker guard: never leave the UI in an endless starting state."""
-        try:
-            self._run_impl()
-        except BaseException as exc:  # noqa: BLE001 - worker boundary must report all failures
-            if isinstance(exc, asyncio.CancelledError):
-                msg = "ROS Worker 被取消：GUI 客户端已删除；请刷新页面重新连接"
-                level = "warn"
-            else:
-                msg = f"ROS Worker 异常退出：{type(exc).__name__}: {exc}"
-                level = "err"
-            self.connected.clear()
-            with STATE.lock:
-                STATE.ros_ready = False
-                STATE.ros_error = msg
-            push_log(level, msg)
-            # Best-effort cleanup for failures during node/executor initialization or spin.
-            try:
-                if self.executor is not None:
-                    if self.node is not None:
-                        self.executor.remove_node(self.node)
-                    self.executor.shutdown(timeout_sec=1.0)
-            except Exception as cleanup_exc:  # noqa: BLE001
-                push_log("warn", f"ROS executor 清理异常：{cleanup_exc}")
-            try:
-                if self.node is not None:
-                    self.node.destroy_node()
-            except Exception as cleanup_exc:  # noqa: BLE001
-                push_log("warn", f"ROS node 清理异常：{cleanup_exc}")
-            finally:
-                self.node = None
-                self.executor = None
-                if self._owns_context:
-                    try:
-                        if rclpy.ok():
-                            rclpy.shutdown()
-                    except Exception as cleanup_exc:  # noqa: BLE001
-                        push_log("warn", f"rclpy Context 清理异常：{cleanup_exc}")
-                    self._owns_context = False
-        finally:
-            self.connected.clear()
-            # A normal return without ROS readiness is also surfaced explicitly.
-            with STATE.lock:
-                if not STATE.ros_ready and not STATE.ros_error:
-                    STATE.ros_error = "ROS Worker 已退出，但未建立有效 ROS 连接；请查看运行日志。"
-
-    @staticmethod
-    def _can_write_dir(d: str) -> bool:
-        try:
-            os.makedirs(d, exist_ok=True)
-            probe = os.path.join(d, f".wtest_{os.getpid()}_{time.monotonic_ns()}")
-            with open(probe, "w") as fh:
-                fh.write("x")
-            os.unlink(probe)
-            return True
-        except OSError:
-            return False
-
-    def _ensure_log_dir_writable(self) -> None:
-        """rclpy.init 会在 $ROS_LOG_DIR（默认 ~/.ros/log）建日志文件。
-        只读根分区 / 权限不足时 init 会直接抛 'Read-only file system'，
-        GUI 就显示“ROS 未连接”。这里提前检测并切到 GUI 目录下的可写位置。"""
-        current = os.environ.get("ROS_LOG_DIR") or os.path.expanduser("~/.ros/log")
-        if self._can_write_dir(current):
-            return
-        fallback = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log", "ros")
-        if not self._can_write_dir(fallback):
-            push_log("warn", f"ROS 日志目录不可写：{current}，备选也失败：{fallback}")
-            return
-        os.environ["ROS_LOG_DIR"] = fallback
-        push_log("warn", f"ROS 日志目录 {current} 不可写，已改用 {fallback}")
-
-    def _init_rclpy_idempotent(self) -> str | None:
-        """Initialize or safely share the process default Context.
-
-        A pre-initialized default context can be used by this worker's dedicated
-        executor. The worker only shuts it down if this worker initialized it.
-        """
-        if rclpy.ok():
-            self._owns_context = False
-            push_log("info", "检测到进程内已有有效 rclpy Context；使用专属 executor，不重复 init")
-            return None
-        try:
-            rclpy.init(args=None)
-            self._owns_context = True
-            return None
-        except Exception as exc:  # noqa: BLE001
-            text = f"{type(exc).__name__}: {exc}"
-            if "must only be called once" in text and rclpy.ok():
-                self._owns_context = False
-                push_log("info", "rclpy Context 已初始化；使用专属 executor")
-                return None
-            return f"rclpy.init 失败：{text}"
-
-    def _run_impl(self) -> None:
-        push_log("info", f"ROS worker 启动 pid={os.getpid()} thread={threading.get_ident()}")
-        if not _ENV_OK:
-            msg = (f"lite 消息类型不可用（{_ENV_REASON}）。"
-                   f"请先 source {ROSK}/setup_runtime.sh 再启动本 GUI")
-            with STATE.lock:
-                STATE.ros_error = msg
-            push_log("err", msg)
-            return
-        self._ensure_log_dir_writable()
-        err = self._init_rclpy_idempotent()
-        if err:
-            with STATE.lock:
-                STATE.ros_error = err
-            push_log("err", err)
-            return
-        with STATE.lock:
-            STATE.ros_error = ""
-        # 节点名带线程标识：同一进程若残留旧 worker，两者不会撞名（rosout 重复注册警告）
-        node = Node(f"n01_slam_lite_gui_{os.getpid() % 10000}_{threading.get_ident() % 1000}")
-        self.node = node
-        STATE.ros_ready = False
-        q_cloud = QoSProfile(depth=3, reliability=ReliabilityPolicy.BEST_EFFORT,
-                             durability=DurabilityPolicy.VOLATILE)
-        q_small = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT,
-                             durability=DurabilityPolicy.VOLATILE)
-        q_static = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        q_status = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
-                              durability=DurabilityPolicy.VOLATILE)
-        q_path_global = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                                   durability=DurabilityPolicy.TRANSIENT_LOCAL)
-
-        for tool, name in (("loc", LOC_NODE), ("map", MAP_NODE)):
-            for leaf in (LOC_SRV_DESC if tool == "loc" else MAP_SRV_DESC):
-                self.srv_clients[leaf] = node.create_client(Trigger, f"{name}/{leaf}")
-            self.param_clients[tool] = node.create_client(GetParameters, f"{name}/get_parameters")
-            self.param_set_clients[tool] = node.create_client(SetParameters, f"{name}/set_parameters")
-
-        self._sub(node, "/loc_status", _LOC_MSG, q_small, self._on_loc_status)
-        self._sub(node, "/mapping_status", _MAP_MSG, q_small, self._on_mapping_status)
-        self._sub(node, "/robot_pose", Odometry, q_small, self._on_pose)
-        from tf2_msgs.msg import TFMessage
-        q_model = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE,
-                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self._sub(node, "/tf_static", TFMessage, q_model, self._on_model_tf)
-        self._sub(node, '/robot_description', String, q_static, self._on_robot_description)
-        self._sub(node, '/grid_map/environment_inflate', PointCloud2, q_cloud, self._on_nav_inflated)
-        self._sub(node, "/body_pose", Odometry, q_small, self._on_body_pose)
-        self._sub(node, "/n01/live_navigation/scan_body_pose", Odometry, q_cloud,
-                  self._on_scan_body_pose)
-        self._sub(node, "/n01/robot_footprint", PolygonStamped, q_static, self._on_robot_footprint)
-        self._sub(node, "/localization_map", PointCloud2, q_cloud, self._on_loc_map)
-        self._sub(node, "/n01/fast_lio/reference_map", PointCloud2, q_static,
-                  self._on_loc_map)
-        self._sub(node, "/cloud_map", PointCloud2, q_cloud, self._on_cloud)
-        self._sub(node, "/n01/fast_lio/map", PointCloud2, q_cloud, self._on_cloud)
-        self._sub(node, "/n01/fast_lio/relocalization_status", String, q_small,
-                  self._on_fast_lio_relocalization_status)
-        self._sub(node, "/livox/lidar/geo_filtered", PointCloud2, q_cloud, self._on_input_cloud)
-        self._sub(node, "/n01/fast_lio/cloud_registered_body", PointCloud2, q_cloud,
-                  self._on_fast_lio_body_cloud)
-        # Data-chain liveness topics (read-only; no lifecycle side effects).
-        self._sub(node, "/livox/lidar", PointCloud2, q_cloud,
-                  self._chain_cb("livox_lidar"), raw=True)
-        self._sub(node, "/livox/imu", Imu, q_small, self._chain_cb("livox_imu"), raw=True)
-        self._sub(node, "/imu/data", Imu, q_small, self._chain_cb("imu_data"), raw=True)
-        self._sub(node, "/imu/rpy/filtered", Vector3Stamped, q_small,
-                  self._chain_cb("imu_rpy"), raw=True)
-        self._sub(node, "/odom", Odometry, q_small, self._on_recording_odom)
-        self._sub(node, "/joint_states", JointState, q_small, self._on_recording_joints)
-        self._sub(node, "/n01/localization/pose", Odometry, q_small,
-                  self._chain_cb("n01_pose"), raw=True)
-        self._sub(node, "/n01/localization/status", DiagnosticArray, q_small,
-                  self._chain_cb('n01_status'), raw=True)
-        self._sub(node, "/cloud", PointCloud2, q_cloud,
-                  self._on_live_map_cloud)
-        self._sub(node, "/n01/live_navigation/readiness", String, q_small,
-                  self._on_readiness)
-        self._sub(node, "/n01/navigation/execution_status", String, q_small,
-                  self._on_slow_status)
-        self._sub(node, "/grid_map/reference_grid", OccupancyGrid, q_static, self._on_reference_grid)
-        self._sub(node, "/grid_map/live_grid", OccupancyGrid, q_static, self._on_live_grid)
-        self._sub(node, "/grid_map/planning_grid", OccupancyGrid, q_static, self._on_planning_grid)
-        self._sub(node, "/grid_map/global_grid", OccupancyGrid, q_static, self._on_global_grid)
-        self._sub(node, "/planning/search_grid", OccupancyGrid, q_static, self._on_search_grid)
-        self._sub(node, "/grid_map/static_occupancy", PointCloud2, q_static, self._on_nav_static)
-        self._sub(node, '/grid_map/fused_reference', PointCloud2, q_static,self._on_nav_fused)
-        self._sub(node, '/grid_map/unconfirmed_risk', PointCloud2, q_cloud,self._on_nav_risk)
-        self._sub(node, "/grid_map/occupancy", PointCloud2, q_cloud, self._on_nav_dynamic)
-        self._sub(node, "/n01/live_navigation/navigation_ready", Bool, q_status, self._on_nav_ready)
-        self._sub(node, "/n01/live_navigation/goal_gate_status", String, q_status, self._on_goal_status)
-        self._sub(node, "/n01/live_navigation/system_health", String, q_status, self._on_nav_health)
-        self._sub(node, '/grid_map/static_overlay_status', String, q_path_global,self._on_scene_status)
-        self._sub(node, '/planning/status', String, q_path_global,self._on_planning_status)
-        self._sub(node, GLOBAL_PATH_TOPIC, RosPath, q_path_global,
-                  self._on_global_path)
-        self._sub(node, LOCAL_PATH_TOPIC, RosPath,
-                  q_path_global, self._on_plan_path)
-        self._sub(node, "/n01/live_navigation/hive2_feasibility", String,
-                  q_status, self._on_feasibility)
-        self.pose_pub = node.create_publisher(PoseWithCovarianceStamped, INITIAL_POSE_TOPIC, 3)
-        self.goal_pub = node.create_publisher(PoseStamped, GOAL_TOPIC, 3)
-        self._sub(node, "/n01/live_navigation/goal_gated", PoseStamped, q_status, self._on_accepted_goal)
-        self.route_enable_pub = node.create_publisher(Bool, '/n01/navigation/enable', 10)
-        self.speed_limit_pub = node.create_publisher(Float64, '/n01/navigation/speed_limit', 10)
-        self.pause_pub = node.create_publisher(Bool, '/n01/navigation/pause', 10)
-
-        push_log("info", f"ROS 节点 {node.get_name()} 已启动，开始订阅")
-
-        # 用本线程专属 executor：rclpy.spin_once() 的默认全局 executor 是进程级单例，
-        # 两个 worker 线程同时 spin 会报 "generator already executing"。
-        executor = SingleThreadedExecutor()
-        self.executor = executor
-        executor.add_node(node)
-        # Successful add_node is the GUI's ROS connection criterion.  It does
-        # not depend on SLAM nodes/topics/services being present.
-        self.connected.set()
-        with STATE.lock:
-            STATE.ros_ready = True
-            STATE.ros_error = ""
-        push_log("info", "ROS Worker 已连接：executor 已接管 GUI 节点")
-
-        last_housekeeping = 0.0
-        while not self.stop_flag.is_set() and rclpy.ok():
-            callbacks_before = self._callback_seq
-            try:
-                executor.spin_once(timeout_sec=0.01)
-                batch_deadline = time.monotonic() + 0.012
-                for _ in range(24):
-                    if time.monotonic() >= batch_deadline:
-                        break
-                    executor.spin_once(timeout_sec=0.0)
-            except asyncio.CancelledError:
-                # A deleted browser client cancelled a UI-owned callback; ROS
-                # ownership is process-level, so keep spinning.
-                push_log("warn", "GUI 客户端已断开，忽略一次 UI 回调取消；ROS 继续运行")
-                time.sleep(0.05)
-            except Exception as exc:  # noqa: BLE001
-                push_log("err", f"spin 异常: {exc}")
-                time.sleep(0.2)
-            # Latency-critical command and pose/goal publication stay on every cycle.
-            self._drain_cmds()
-            self._publish_initialpose()
-            self._publish_goal()
-            now = time.monotonic()
-            if now - last_housekeeping >= 0.05:
-                last_housekeeping = now
-                self._flush_state_callbacks()
-                self._service_waiting()
-                self._service_pending()
-                self._poll_params()
-                self._check_nodes()
-                self._census()
-            if self._callback_seq != callbacks_before:
-                # Explicitly release the GIL to NiceGUI's asyncio UI thread.
-                time.sleep(0.01)
-        try:
-            executor.remove_node(node)
-            executor.shutdown()
-        except Exception:  # noqa: BLE001
-            pass
-        self.executor = None
-        self.connected.clear()
-
-        try:
-            node.destroy_node()
-        finally:
-            if self._owns_context and rclpy.ok():
-                rclpy.shutdown()
-            self._owns_context = False
-            STATE.ros_ready = False
-            push_log("info", "ROS 工作线程退出")
-
-    def _sub(self, node, topic, msg_type, qos, cb, raw=False) -> None:
-        if msg_type is None:
-            return
-
-        def tracked_cb(msg):
-            self._callback_seq += 1
-            cb(msg)
-
-        try:
-            if raw:
-                try:
-                    node.create_subscription(msg_type, topic, tracked_cb, qos, raw=True)
-                except TypeError:
-                    # Compatibility with older rclpy and lightweight test mocks.
-                    node.create_subscription(msg_type, topic, tracked_cb, qos)
-            else:
-                node.create_subscription(msg_type, topic, tracked_cb, qos)
-        except Exception as exc:  # noqa: BLE001
-            push_log("warn", f"订阅 {topic} 失败: {exc}")
-
-    def _chain_cb(self, key):
-        def _cb(_msg):
-            STATE.recv(key)
-        return _cb
-
-    def _coalesce_state_callback(self, key: str, msg, handler,
-                                 min_period_s: float = 0.05) -> None:
-        """Process state at <=20 Hz while retaining the newest skipped message."""
-        if not hasattr(self, "_state_callback_last"):
-            self._state_callback_last = {}
-            self._state_callback_pending = {}
-        now = time.monotonic()
-        if now - self._state_callback_last.get(key, -math.inf) >= min_period_s:
-            self._state_callback_last[key] = now
-            self._state_callback_pending.pop(key, None)
-            handler(msg)
-        else:
-            self._state_callback_pending[key] = (msg, handler, min_period_s)
-
-    def _flush_state_callbacks(self) -> None:
-        if not hasattr(self, "_state_callback_pending"):
-            self._state_callback_last = {}
-            self._state_callback_pending = {}
-        now = time.monotonic()
-        for key, (msg, handler, min_period_s) in list(self._state_callback_pending.items()):
-            if now - self._state_callback_last.get(key, -math.inf) < min_period_s:
-                continue
-            self._state_callback_pending.pop(key, None)
-            self._state_callback_last[key] = now
-            handler(msg)
-
-    # ---- 回调 ----
-    def _on_loc_status(self, msg) -> None:
-        with STATE.lock:
-            STATE.loc["session"] = msg.session
-            STATE.loc["map_loaded"] = bool(msg.map_loaded)
-            STATE.loc["reloc_ok"] = bool(msg.reloc_ok)
-            STATE.loc["reloc_fitness"] = float(msg.reloc_fitness)
-        STATE.recv("loc_status")
-
-    def _on_mapping_status(self, msg) -> None:
-        with STATE.lock:
-            STATE.mapping["session"] = msg.session
-        STATE.recv("mapping_status")
-
-    def _on_robot_footprint(self, msg: PolygonStamped) -> None:
-        try:
-            pts=[(float(p.x),float(p.y)) for p in msg.polygon.points]
-        except Exception:  # noqa: BLE001
-            return
-        if len(pts)<3:return
-        with STATE.lock:
-            STATE.footprint_polygon=pts
-            STATE.footprint_stamp=time.monotonic()
-
-    def _on_body_pose(self, msg: Odometry) -> None:
-        self._coalesce_state_callback("body_pose", msg, self._process_body_pose)
-
-    def _process_body_pose(self, msg: Odometry) -> None:
-        q=msg.pose.pose.orientation
-        new_control_pose=(float(msg.pose.pose.position.x),float(msg.pose.pose.position.y),
-                          walk(q.x,q.y,q.z,q.w))
-        new_tilt=(math.atan2(2*(q.w*q.x+q.y*q.z),1-2*(q.x*q.x+q.y*q.y)),
-                  math.asin(max(-1.,min(1.,2*(q.w*q.y-q.z*q.x)))))
-        with STATE.lock:
-            STATE.body_pose_xyz = (
-                float(msg.pose.pose.position.x),
-                float(msg.pose.pose.position.y),
-                float(msg.pose.pose.position.z))
-            visual_changed = (getattr(STATE, 'control_pose', None) != new_control_pose
-                              or tuple(getattr(STATE, 'body_tilt', ())) != new_tilt)
-            STATE.body_tilt=new_tilt
-            STATE.control_pose=new_control_pose
-            STATE.control_pose_stamp_age=(self.node.get_clock().now().nanoseconds-
-                (msg.header.stamp.sec*10**9+msg.header.stamp.nanosec))/1e9
-            stamp=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
-            if stamp>getattr(STATE,'control_pose_stamp_ns',0):
-                STATE.control_pose_revision=getattr(STATE,'control_pose_revision',0)+1
-                if visual_changed:
-                    STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-            STATE.control_pose_stamp_ns=stamp
-        STATE.recv("body_pose")
-
-    def _on_scan_body_pose(self, msg: Odometry) -> None:
-        p, q = msg.pose.pose.position, msg.pose.pose.orientation
-        frame = str(msg.header.frame_id or "").lstrip("/")
-        if frame != "map":
-            return
-        stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
-        if stamp_ns <= 0:
-            return
-        pose = (float(p.x), float(p.y), walk(q.x, q.y, q.z, q.w))
-        if not all(math.isfinite(value) for value in pose):
-            return
-        with STATE.lock:
-            changed = stamp_ns > STATE.scan_body_stamp_ns
-            STATE.scan_body_pose = pose
-            STATE.scan_body_stamp_ns = stamp_ns
-            if STATE.scan_stamp_ns > 0:
-                STATE.scan_pose_skew_ms = abs(stamp_ns - STATE.scan_stamp_ns) / 1_000_000.0
-            if changed:
-                STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-        STATE.recv("scan_body_pose")
-
-    def _on_slow_status(self, msg: String) -> None:
-        try:
-            data = json.loads(msg.data)
-            if not isinstance(data, dict):
-                return
-        except (ValueError, TypeError):
-            return
-        with STATE.lock:
-            if data.get('goal_id')!=STATE.plan_goal_ns and not (data.get('goal_id')==0 and data.get('state')=='DISABLED'):
-                return
-            if not STATE.navigation_task.observe_execution(data,time.monotonic()):return
-        with STATE.lock:STATE.slow_feedback=dict(data)
-        TASK_STATE.feedback={**data,'received_at':time.monotonic()}
-        with STATE.lock:
-            events = STATE.motion_feedback.feed(data, time.monotonic())
-            if TASK_STATE.active:
-                for event in events:event['notify']=False
-            if events:
-                STATE.slow_status = events[-1]['text']
-            if events and events[-1]['notify']:
-                STATE.motion_result = events[-1]['text']
-        STATE.recv("slow_status")
-        publish_motion_events(events)
-
-    def _on_model_tf(self, msg) -> None:
-        if not any(t.header.frame_id == 'base_link' and t.child_frame_id == 'lidar_link'
-                   for t in msg.transforms):
-            return
-        conflict = any(t.child_frame_id in ('base_link','base_footprint') for t in msg.transforms)
-        with STATE.lock:
-            STATE.body_root_model_ready = not conflict
-
-    def _on_pose(self, msg: Odometry) -> None:
-        self._coalesce_state_callback("pose", msg, self._process_pose)
-
-    def _on_fast_lio_relocalization_status(self, msg: String) -> None:
-        try:
-            payload = json.loads(msg.data)
-            if not isinstance(payload, dict):
-                return
-        except (TypeError, ValueError):
-            return
-        valid = bool(payload.get("valid", False))
-        payload["received_at"] = time.monotonic()
-        with STATE.lock:
-            STATE.fast_lio_relocalization = dict(payload)
-            STATE.loc.update({
-                "session": "tracking" if valid else "relocalization",
-                "map_loaded": bool(payload.get("map_loaded", False)),
-                "reloc_ok": valid,
-                # The GUI contract is lower-is-better, so expose ICP RMSE,
-                # not Open3D's higher-is-better overlap fitness.
-                "reloc_fitness": payload.get("inlier_rmse"),
-                "map_path": str(payload.get("map_file_path") or "—"),
-            })
-        STATE.recv("fast_lio_relocalization")
-
-    def _process_pose(self, msg: Odometry) -> None:
-        p = msg.pose.pose
-        yaw = walk(p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w)
-        new_pose = (float(p.position.x), float(p.position.y), yaw)
-        stamp_ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec
-        stamp_age=(self.node.get_clock().now().nanoseconds-stamp_ns)/1e9
-        with STATE.lock:
-            changed = stamp_ns > STATE.pose_stamp_ns
-            if changed:
-                STATE.pose_revision += 1
-                if STATE.pose != new_pose:
-                    STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-            STATE.pose_stamp_ns=stamp_ns
-            STATE.pose_stamp_age_at_rx=stamp_age
-            STATE.pose = new_pose
-            STATE.pose_z = float(p.position.z)
-            STATE.pose_frame = msg.header.frame_id or ""
-            STATE.pose_child_frame = msg.child_frame_id or ""
-            STATE.pose_snapshot = dict(stamp_ns=stamp_ns, frame=msg.header.frame_id,
-                child_frame=msg.child_frame_id, position=[p.position.x,p.position.y,p.position.z],
-                quaternion=[p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w],
-                covariance=list(msg.pose.covariance))
-            STATE.trail.append((float(p.position.x), float(p.position.y), yaw))
-        STATE.recv("pose")
-
-    def _on_recording_odom(self, msg: Odometry) -> None:
-        self._coalesce_state_callback("odom", msg, self._process_recording_odom, 0.066)
-
-    def _process_recording_odom(self, msg: Odometry) -> None:
-        v=msg.twist.twist
-        with STATE.lock:
-            STATE.odom_snapshot=dict(stamp_ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec,
-                frame=msg.header.frame_id,child_frame=msg.child_frame_id,
-                linear=[v.linear.x,v.linear.y,v.linear.z],angular=[v.angular.x,v.angular.y,v.angular.z])
-        STATE.recv('odom')
-
-    def _on_recording_joints(self, msg: JointState) -> None:
-        self._coalesce_state_callback("joint_states", msg, self._process_recording_joints, 0.10)
-
-    def _process_recording_joints(self, msg: JointState) -> None:
-        now=time.monotonic()
-        age=(self.node.get_clock().now().nanoseconds-msg.header.stamp.sec*10**9-msg.header.stamp.nanosec)/1e9
-        if -.2<=age<=.5:
-            with STATE.lock:
-                for name,position in zip(msg.name,msg.position):
-                    if math.isfinite(position):
-                        STATE.projection_joints[name]=float(position)
-                        STATE.projection_joint_times[name]=now
-                STATE.projection_seq+=1
-        with STATE.lock:
-            STATE.joint_snapshot=dict(stamp_ns=msg.header.stamp.sec*10**9+msg.header.stamp.nanosec,
-                names=list(msg.name),position=list(msg.position),velocity=list(msg.velocity))
-        STATE.recv('joint_states')
-
-    def _on_loc_map(self, msg: PointCloud2) -> None:
-        frame = str(msg.header.frame_id or "").lstrip("/")
-        if frame != "map":
-            with STATE.lock:
-                STATE.loc_map_rejected_count += 1
-                rejected_count = STATE.loc_map_rejected_count
-                STATE.loc_map_last_rejected_frame = frame or "<empty>"
-            if rejected_count == 1 or rejected_count % 20 == 0:
-                push_log("warn", f"拒绝非 map 定位先验点云 frame={frame or '<empty>'} "
-                         f"count={rejected_count}")
-            return
-        if not self._allow_cloud_decode("loc_map", 0.5):
-            return
-        xyz = pc2_to_xyz(msg)
-        with STATE.lock:
-            STATE.loc_pts = xyz
-            STATE.loc_seq += 1
-            STATE.loc_map_frame = "map"
-            STATE.loc_map_revision += 1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-        STATE.recv("loc_map")
-
-    def _allow_cloud_decode(self, key: str, min_period_s: float) -> bool:
-        ts = getattr(self, '_cloud_decode_ts', None)
-        if ts is None:
-            ts = {}
-            self._cloud_decode_ts = ts
-        now = time.monotonic()
-        if now - ts.get(key, 0.0) < min_period_s:
-            return False
-        ts[key] = now
-        return True
-
-    def _on_cloud(self, msg: PointCloud2) -> None:
-        # fastlio_mapping remains alive as the odometry engine of the saved-map
-        # localization desk.  Its periodic map is an internal working cloud,
-        # not a mapping-session result; decoding/marking it as cloud_map makes
-        # the automatic presentation flip to mapping and wastes substantial CPU.
-        if PROCS.desk_mode == "fast_lio_loc":
-            return
-        frame = str(msg.header.frame_id or "").lstrip("/")
-        localization_mode = (effective_session_mode() == "localization")
-        if localization_mode and frame != "map":
-            with STATE.lock:
-                STATE.cloud_map_rejected_count = getattr(
-                    STATE, "cloud_map_rejected_count", 0) + 1
-            return
-        STATE.recv("cloud_map")
-        if not self._allow_cloud_decode("cloud_map", 2.0):
-            return
-        xyz = pc2_to_xyz(msg)
-        with STATE.lock:
-            STATE.cloud_pts = xyz
-            STATE.cloud_frame = frame
-            STATE.cloud_seq += 1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_input_cloud(self, msg: PointCloud2) -> None:
-        STATE.recv("input_cloud_vendor")
-        STATE.recv("input_cloud")
-        with STATE.lock:
-            STATE.input_cloud = msg
-            STATE.input_cloud_source = "/livox/lidar/geo_filtered"
-        self._capture_auto_reloc_scan(msg)
-
-    def _on_fast_lio_body_cloud(self, msg: PointCloud2) -> None:
-        """Use FAST-LIO's body cloud only while the vendor input is absent/stale."""
-        if not self._allow_cloud_decode("fast_lio_body_input", 0.5):
-            return
-        vendor_age = STATE.age_of("input_cloud_vendor")
-        if vendor_age is not None and vendor_age <= 1.0:
-            return
-        STATE.recv("input_cloud")
-        with STATE.lock:
-            STATE.input_cloud = msg
-            STATE.input_cloud_source = "/n01/fast_lio/cloud_registered_body"
-        self._capture_auto_reloc_scan(msg)
-
-    def _capture_auto_reloc_scan(self, msg: PointCloud2) -> None:
-        if getattr(STATE, "auto_reloc_capture_scan", False):
-            xyz = pc2_to_xyz(msg)
-            if xyz is not None and len(xyz) > 0:
-                with STATE.lock:
-                    STATE.auto_reloc_scan_xyz = xyz
-                    STATE.auto_reloc_scan_frame = str(msg.header.frame_id or "")
-                    STATE.auto_reloc_capture_scan = False
-
-    def _on_live_map_cloud(self, msg: PointCloud2) -> None:
-        if msg.header.frame_id.lstrip('/')!='map':return
-        STATE.recv('bridge_cloud')
-        with STATE.lock:
-            in_mapping = (STATE.mapping.get('session') == 'mapping')
-        if not self._allow_cloud_decode("bridge_cloud", 0.20 if in_mapping else 0.45):
-            return
-        xyz=pc2_to_xyz(msg)
-        scan_stamp_ns = (int(msg.header.stamp.sec) * 1_000_000_000
-                         + int(msg.header.stamp.nanosec))
-        with STATE.lock:
-            STATE.live_pts=xyz
-            STATE.scan_stamp_ns = scan_stamp_ns
-            if STATE.scan_body_stamp_ns > 0 and scan_stamp_ns > 0:
-                STATE.scan_pose_skew_ms = abs(
-                    STATE.scan_body_stamp_ns - scan_stamp_ns) / 1_000_000.0
-            # The bridge labels ground using the pose at scan acquisition.
-            if (STATE.mapping.get('session') == 'mapping' and msg.height == 1
-                    and not msg.is_bigendian and msg.point_step == 16
-                    and [(f.name, f.offset, f.datatype, f.count) for f in msg.fields]
-                    == [('x', 0, 7, 1), ('y', 4, 7, 1), ('z', 8, 7, 1), ('ground', 12, 7, 1)]
-                    and len(msg.data) == msg.width * 16):
-                samples = np.frombuffer(bytes(msg.data), dtype='<f4').reshape(-1, 4)
-                floor = samples[(samples[:, 3] > .5) & np.isfinite(samples).all(axis=1), :2]
-                if len(STATE.mapping_floor_cells) < 200_000:
-                    cells = np.unique(np.floor(floor / .1).astype(np.int64), axis=0)
-                    STATE.mapping_floor_cells.update(map(tuple, cells))
-
-            STATE.live_seq+=1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_robot_description(self,msg):
-        try:
-            model=RobotProjection(msg.data);error=''
-        except Exception as exc:
-            model=None;error=str(exc)
-        if model is not None and isinstance(msg.data, str) and msg.data.strip():
-            cache_path = Path(SCENE3D_CACHE_DIR) / _ROBOT_DESCRIPTION_CACHE_NAME
-            tmp_path = cache_path.with_name(
-                f".{cache_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-            try:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_path.write_text(msg.data, encoding="utf-8")
-                os.replace(tmp_path, cache_path)
-            except OSError as exc:
-                push_log("warn", f"URDF 本地缓存写入失败：{exc}")
-            finally:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-        with STATE.lock:
-            STATE.robot_projection=model;STATE.robot_projection_error=error
-            STATE.robot_description_xml=msg.data
-            STATE.projection_seq+=1
-        STATE.recv('robot_model')
-
-    def _on_nav_inflated(self,msg):
-        if msg.header.frame_id.lstrip('/')!='map':return
-        STATE.recv('nav_inflated')
-        if not self._allow_cloud_decode("nav_inflated", 0.45):
-            return
-        xyz=pc2_to_xyz(msg)
-        with STATE.lock:
-            body=getattr(STATE,'body_pose_xyz',None)
-        if xyz is not None and body is not None:
-            xyz=xyz[np.abs(xyz[:,2]-body[2])<=.05]
-            if len(xyz):
-                q=np.floor(xyz[:,:2]/.05).astype(np.int64)
-                keys=(q[:,0]<<32)^(q[:,1]&0xFFFFFFFF)
-                _,ids=np.unique(keys,return_index=True)
-                xyz=xyz[ids]
-        with STATE.lock:
-            STATE.nav_inflated_pts=xyz;STATE.nav_inflated_seq+=1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_nav_static(self, msg: PointCloud2) -> None:
-        STATE.recv("nav_static")
-        if not self._allow_cloud_decode("nav_static", 0.45):
-            return
-        xyz = pc2_to_xyz(msg)
-        with STATE.lock:
-            STATE.nav_static_pts = xyz
-            STATE.nav_map_seq += 1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_nav_dynamic(self, msg: PointCloud2) -> None:
-        STATE.recv("nav_dynamic")
-        if not self._allow_cloud_decode("nav_dynamic", 0.45):
-            return
-        xyz = pc2_to_xyz(msg)
-        with STATE.lock:
-            STATE.nav_dyn_pts = xyz
-            STATE.nav_scan_stamp_ns = int(msg.header.stamp.sec)*1_000_000_000+int(msg.header.stamp.nanosec)
-            STATE.nav_map_seq += 1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_nav_ready(self, msg) -> None:
-        with STATE.lock:
-            STATE.nav_ready = bool(msg.data)
-        STATE.recv("nav_ready")
-
-    @staticmethod
-    def _json_or_empty(text: str) -> dict:
-        try:
-            value = json.loads(text)
-            return value if isinstance(value, dict) else {}
-        except (ValueError, TypeError):
-            return {}
-
-    def _on_goal_status(self, msg: String) -> None:
-        with STATE.lock:
-            STATE.goal_status = self._json_or_empty(msg.data)
-        STATE.recv("goal_status")
-
-    def _on_nav_health(self, msg: String) -> None:
-        with STATE.lock:
-            STATE.nav_health = self._json_or_empty(msg.data)
-        STATE.recv("nav_health")
-
-    def _on_readiness(self, msg: String) -> None:
-        # 桥接的 0.5 s 诊断：保存下来，供数据链说明 /cloud、/body_pose 红色根因。
-        with STATE.lock:
-            STATE.readiness = self._json_or_empty(msg.data)
-        STATE.recv("readiness")
-
-    def _on_feasibility(self, msg: String) -> None:
-        with STATE.lock:
-            STATE.feasibility = self._json_or_empty(msg.data)
-        STATE.recv("feasibility")
-
-    def _on_nav_fused(self,msg):
-        STATE.recv('nav_fused')
-        if not self._allow_cloud_decode('nav_fused', 0.50):
-            return
-        xyz=pc2_to_xyz(msg)
-        with STATE.lock:
-            STATE.nav_fused_pts=xyz;STATE.nav_map_seq+=1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_reference_grid(self,msg):
-        try:
-            data=np.asarray(msg.data,dtype=np.int8).reshape(msg.info.height,msg.info.width)
-        except Exception:  # noqa: BLE001
-            return
-        with STATE.lock:
-            first=getattr(STATE,'ref_grid',None) is None
-            STATE.ref_grid=(data,msg.info.origin.position.x,msg.info.origin.position.y,
-                            msg.info.resolution,time.monotonic())
-            STATE.grid_seq+=1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-        if first:
-            push_log('info', f"参考栅格已收到：{data.shape[1]}×{data.shape[0]}，占用 {int((data==100).sum())}")
-        STATE.recv('grid_map')
-
-    def _on_live_grid(self,msg):
-        STATE.recv('grid_map')
-        if getattr(STATE,'live_grid',None) is not None and not self._allow_cloud_decode('live_grid', 0.45):
-            return
-        try:
-            data=np.asarray(msg.data,dtype=np.int8).reshape(msg.info.height,msg.info.width)
-        except Exception:  # noqa: BLE001
-            return
-        with STATE.lock:
-            first=getattr(STATE,'live_grid',None) is None
-            STATE.live_grid=(data,msg.info.origin.position.x,msg.info.origin.position.y,
-                             msg.info.resolution,time.monotonic())
-            STATE.grid_seq+=1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-        if first:
-            push_log('info', f"实时栅格已收到：{data.shape[1]}×{data.shape[0]}，占用 {int((data==100).sum())}")
-
-    def _on_search_grid(self, msg):
-        if (msg.header.frame_id != 'map' or msg.info.resolution <= 0
-                or msg.info.width * msg.info.height != len(msg.data)):
-            return
-        if getattr(STATE, 'search_grid', None) is not None and not self._allow_cloud_decode('search_grid', 0.45):
-            return
-        data = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
-        with STATE.lock:
-            STATE.search_grid = (data, msg.info.origin.position.x, msg.info.origin.position.y,
-                                 msg.info.resolution, time.monotonic())
-            STATE.grid_seq += 1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_planning_grid(self, msg):
-        data = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
-        with STATE.lock:
-            STATE.planning_grid = (data, msg.info.origin.position.x, msg.info.origin.position.y,
-                                   msg.info.resolution, time.monotonic())
-            STATE.grid_seq += 1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_global_grid(self,msg):
-        if getattr(STATE,'global_grid',None) is not None and not self._allow_cloud_decode('global_grid', 0.45):
-            return
-        try:
-            data=np.asarray(msg.data,dtype=np.int8).reshape(msg.info.height,msg.info.width)
-        except Exception:  # noqa: BLE001
-            return
-        with STATE.lock:
-            STATE.global_grid=(data,msg.info.origin.position.x,msg.info.origin.position.y,
-                               msg.info.resolution,time.monotonic())
-            STATE.grid_seq+=1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_nav_risk(self,msg):
-        STATE.recv('nav_risk')
-        if not self._allow_cloud_decode('nav_risk', 0.45):
-            return
-        xyz=pc2_to_xyz(msg)
-        with STATE.lock:
-            STATE.nav_risk_pts=xyz;STATE.nav_risk_seq+=1
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_scene_status(self,msg):
-        now = time.monotonic()
-        data = self._json_or_empty(msg.data)
-        with STATE.lock:
-            inlier = data.get("prior_inlier_ratio")
-            try:
-                low_inlier = float(inlier) < 0.5
-            except (TypeError, ValueError):
-                low_inlier = False
-            if low_inlier:
-                if getattr(STATE, "scene_low_inlier_since", None) is None:
-                    STATE.scene_low_inlier_since = now
-            else:
-                STATE.scene_low_inlier_since = None
-            try:
-                drift_events = int(data.get("posterior_drift_events", 0) or 0)
-            except (TypeError, ValueError):
-                drift_events = 0
-            last_drift_events = getattr(STATE, "scene_last_drift_events", 0)
-            if drift_events > last_drift_events:
-                STATE.scene_drift_event_monotonic = now
-            STATE.scene_last_drift_events = max(last_drift_events, drift_events)
-            data["_received_monotonic"] = now
-            data["_low_inlier_since_monotonic"] = STATE.scene_low_inlier_since
-            data["_drift_event_monotonic"] = getattr(
-                STATE, "scene_drift_event_monotonic", None)
-            STATE.scene_status=data
-        STATE.recv('scene_status')
-
-    def _on_planning_status(self,msg):
-        data=self._json_or_empty(msg.data)
-        with STATE.lock:STATE.planning_status=data
-        STATE.recv('planning_status')
-
-    def _on_accepted_goal(self, msg):
-        stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        p, q = msg.pose.position, msg.pose.orientation
-        if msg.header.frame_id != 'map' or stamp <= 0 or not all(
-                math.isfinite(v) for v in (p.x,p.y,q.x,q.y,q.z,q.w)):
-            return
-        with STATE.lock:
-            if stamp <= STATE.plan_goal_ns:
-                return
-            STATE.clear_task_display()
-            STATE.goal_seq += 1
-            STATE.plan_goal_ns = stamp
-            STATE.goal_target = (float(p.x), float(p.y))
-            STATE.external_goal_yaw = math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
-            STATE.plan_pending = STATE.global_pending = True
-            STATE.navigation_task.begin_goal(STATE.goal_seq)
-            STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-
-    def _on_global_path(self, msg: RosPath) -> None:
-        points = [(float(p.pose.position.x), float(p.pose.position.y))
-                  for p in msg.poses]
-        stamp_ns = (int(msg.header.stamp.sec) * 1000000000
-                    + int(msg.header.stamp.nanosec))
-        with STATE.lock:
-            render_before = (STATE.global_seq, getattr(STATE, "global_active", False),
-                             getattr(STATE, "global_stale", False))
-            if not points:
-                # 空 Path 是“清空”信号（当前 scan_planner 实际不会发，属防御）：
-                # 只清活动态，不再提前 return，保证 recv 与状态一致。
-                if STATE.global_pts:
-                    STATE.global_active = False
-                    STATE.global_stale = True
-                    STATE.global_seq += 1
-            else:
-                pending = STATE.global_pending
-                goal_ns = STATE.plan_goal_ns
-                old_replay = bool(
-                    pending and goal_ns and stamp_ns
-                    and stamp_ns + 1_000_000_000 < goal_ns)
-                if old_replay:
-                    STATE.global_stale = bool(STATE.global_pts)
-                    STATE.global_seq += 1
-                else:
-                    STATE.global_xy = points
-                    STATE.global_pts = len(points)
-                    STATE.global_frame = msg.header.frame_id or ""
-                    STATE.global_active = True
-                    STATE.global_stale = False
-                    STATE.global_pending = False
-                    STATE.global_success_ns = time.time_ns()
-                    target = STATE.goal_target
-                    STATE.global_goal_distance = (
-                        math.hypot(points[-1][0] - target[0],
-                                   points[-1][1] - target[1])
-                        if target is not None else None)
-                    visual=path_visual_key(points)
-                    if visual!=getattr(STATE,'global_visual_key',None):
-                        STATE.global_visual_key=visual;STATE.global_seq+=1
-            if render_before != (STATE.global_seq, STATE.global_active, STATE.global_stale):
-                STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-        STATE.recv("global_path")
-
-    def _on_plan_path(self, msg: RosPath) -> None:
-        points = [(float(p.pose.position.x), float(p.pose.position.y))
-                  for p in msg.poses]
-        path_stamp_ns = (int(msg.header.stamp.sec) * 1000000000
-                         + int(msg.header.stamp.nanosec))
-        with STATE.lock:
-            render_before = (STATE.plan_seq, getattr(STATE, "plan_active", False),
-                             getattr(STATE, "plan_stale", False))
-            if points:
-                pending = STATE.plan_pending
-                goal_ns = STATE.plan_goal_ns
-                # The trajectory monitor replays the last active path. A replay
-                # of the previous goal must not satisfy the new goal. Compare
-                # the Path header stamp with the goal send time (1 s clock
-                # tolerance for DDS/clock granularity).
-                old_replay = bool(
-                    pending and goal_ns and path_stamp_ns
-                    and path_stamp_ns + 1_000_000_000 < goal_ns)
-                if old_replay:
-                    STATE.plan_pending = True
-                    STATE.plan_active = False
-                    STATE.plan_stale = bool(STATE.plan_pts)
-                    STATE.plan_seq += 1
-                else:
-                    STATE.plan_xy = points
-                    STATE.plan_pts = len(points)
-                    STATE.plan_frame = msg.header.frame_id or ""
-                    STATE.plan_active = True
-                    STATE.plan_stale = False
-                    STATE.plan_pending = False
-                    STATE.plan_success_ns = time.time_ns()
-                    STATE.plan_success_stamp_ns = path_stamp_ns
-                    target = STATE.goal_target
-                    if target is not None:
-                        STATE.plan_goal_distance = math.hypot(
-                            points[-1][0] - target[0], points[-1][1] - target[1])
-                    else:
-                        STATE.plan_goal_distance = None
-                    visual=path_visual_key(points)
-                    if visual!=getattr(STATE,'plan_visual_key',None):
-                        STATE.plan_visual_key=visual;STATE.plan_seq+=1
-            elif STATE.plan_pts:
-                # An empty Path clears the active window. Keep the last
-                # non-empty path for display until the next point/plan.
-                STATE.plan_active = False
-                STATE.plan_stale = True
-                STATE.plan_seq += 1
-            if render_before != (STATE.plan_seq, STATE.plan_active, STATE.plan_stale):
-                STATE.render_rev = getattr(STATE, "render_rev", 0) + 1
-        STATE.recv("plan_path")
-
-    # ---- 服务调用 ----
-    def _drain_cmds(self) -> None:
-        while True:
-            try:
-                kind, name, desc, cb = STATE.cmdq.get_nowait()
-            except queue.Empty:
-                return
-            client = self.srv_clients.get(name)
-            if client is None:
-                push_log("err", f"{desc}: 未知服务 {name}")
-                cb(False, "未知服务")
-                continue
-            self.svc_wait.append((name, client, desc, cb, time.monotonic()))
-
-    def _service_waiting(self) -> None:
-        keep = deque()
-        for name, client, desc, cb, t0 in self.svc_wait:
-            if time.monotonic() - t0 > 5.0:
-                push_log("err", f"{desc}: 服务 /{name} 5s 内不可用（节点未启动？）")
-                cb(False, "服务不可用")
-                continue
-            if not client.service_is_ready():
-                keep.append((name, client, desc, cb, t0))
-                continue
-            try:
-                fut = client.call_async(Trigger.Request())
-            except Exception as exc:  # noqa: BLE001
-                push_log("err", f"{desc}: 调用异常 {exc}")
-                cb(False, str(exc))
-                continue
-            self.pending_calls.append((name, fut, cb, desc, time.monotonic()))
-            push_log("info", f"已发送服务请求 {name}")
-            cb(None, "已发送")   # 立即反馈“已发送”，结果稍后到
-        self.svc_wait = keep
-
-    def _service_pending(self) -> None:
-        keep = []
-        for name, fut, cb, desc, t0 in self.pending_calls:
-            if not fut.done():
-                if time.monotonic() - t0 > 10.0:
-                    push_log("err", f"{desc}: 10s 无响应，放弃等待")
-                    cb(False, "超时")
-                    continue
-                keep.append((name, fut, cb, desc, t0))
-                continue
-            try:
-                resp = fut.result()
-                ok = bool(resp.success)
-                text = str(resp.message or "")
-                push_log("ok" if ok else "err", f"{desc}: {'成功' if ok else '失败'} {text}")
-                cb(ok, text)
-            except Exception as exc:  # noqa: BLE001
-                push_log("err", f"{desc}: 结果异常 {exc}")
-                cb(False, str(exc))
-        self.pending_calls = keep
-
-    def _publish_initialpose(self) -> None:
-        payload = None
-        with STATE.lock:
-            if STATE.pending_initialpose is not None:
-                payload = STATE.pending_initialpose
-                STATE.pending_initialpose = None
-        if payload is None or self.pose_pub is None:
-            return
-        yaw = payload["yaw"]
-        msg = PoseWithCovarianceStamped()
-        msg.header.stamp = self.node.get_clock().now().to_msg()
-        msg.header.frame_id = payload["frame"]
-        msg.pose.pose.position.x = payload["x"]
-        msg.pose.pose.position.y = payload["y"]
-        with STATE.lock:
-            current_z = STATE.pose_z
-        if current_z is not None:
-            msg.pose.pose.position.z = float(current_z)
-        msg.pose.pose.orientation.z = math.sin(yaw / 2.0)
-        msg.pose.pose.orientation.w = math.cos(yaw / 2.0)
-        cov = [0.0] * 36
-        cov[0] = cov[7] = cov[14] = cov[35] = 0.01
-        msg.pose.covariance = cov
-        self.pose_pub.publish(msg)
-        push_log("info", f"/initialpose 已发布（{payload['frame']}，仅重定位会话接受）")
-
-    def _publish_goal(self) -> None:
-        payload = None
-        with STATE.lock:
-            if STATE.pending_goal is not None:
-                payload = STATE.pending_goal
-                STATE.pending_goal = None
-        if payload is None or self.goal_pub is None:
-            return
-        yaw = float(payload["yaw"])
-        msg = PoseStamped()
-        msg.header.stamp.sec=payload["goal_id"]//10**9
-        msg.header.stamp.nanosec=payload["goal_id"]%10**9
-        msg.header.frame_id = str(payload["frame"])
-        msg.pose.position.x = float(payload["x"])
-        msg.pose.position.y = float(payload["y"])
-        msg.pose.position.z = 0.0
-        msg.pose.orientation.z = math.sin(yaw / 2.0)
-        msg.pose.orientation.w = math.cos(yaw / 2.0)
-        self.goal_pub.publish(msg)
-        push_log("info", f"已发布导航目标 map ({msg.pose.position.x:.2f}, "
-                         f"{msg.pose.position.y:.2f}) yaw={math.degrees(yaw):.1f}°")
-
-    def _poll_params(self) -> None:
-        now = time.monotonic()
-        if now < self.param_next:
-            return
-        self.param_next = now + 10.0
-        jobs = (("loc", ["map_path"]), ("map", ["save_dir"]))
-        for tool, names in jobs:
-            client = self.param_clients.get(tool)
-            if client is None or not client.service_is_ready():
-                continue
-            try:
-                req = GetParameters.Request()
-                req.names = names
-                fut = client.call_async(req)
-                fut.add_done_callback(lambda f, t=tool: self._on_param_result(t, f))
-            except Exception:  # noqa: BLE001
-                pass
-
-    def _check_nodes(self) -> None:
-        """用节点参数服务是否就绪推断 loc/map 节点在位。1 Hz。"""
-        now = time.monotonic()
-        if now - self.last_node_check < 1.0:
-            return
-        self.last_node_check = now
-        with STATE.lock:
-            STATE.loc_node_up = bool(
-                self.param_clients.get("loc") and self.param_clients["loc"].service_is_ready())
-            STATE.map_node_up = bool(
-                self.param_clients.get("map") and self.param_clients["map"].service_is_ready())
-
-    def force_census(self) -> None:
-        """让下一次 spin 循环立刻重做普查（页面“立即刷新”按钮）。"""
-        self.last_census = 0.0
-
-    def _census(self) -> None:
-        """全图节点普查 + 关键话题发布者计数。0.2 Hz 上限，全部只读。
-
-        数据源：rclpy 图 API（DDS 发现结果），不走 ros2 CLI，
-        因此不需要 daemon、直接读取当前 ROS_DOMAIN_ID 的 DDS 发现结果。
-        """
-        now = time.monotonic()
-        if now - self.last_census < 5.0 or self.node is None:
-            return
-        self.last_census = now
-        try:
-            pairs = self.node.get_node_names_and_namespaces()
-        except Exception as exc:  # noqa: BLE001
-            push_log("warn", f"节点普查失败: {exc}")
-            return
-
-        counts: dict[str, int] = {}
-        for name, ns in pairs:
-            key = _abs_name(name, ns)
-            counts[key] = counts.get(key, 0) + 1
-        dups = sorted(n for n, c in counts.items() if c > 1)
-
-        pubs: dict[str, list[str]] = {}
-        for topic in CENSUS_TOPICS:
-            try:
-                infos = self.node.get_publishers_info_by_topic(topic)
-            except Exception:  # noqa: BLE001
-                infos = []
-            pubs[topic] = sorted({_abs_name(i.node_name, i.node_namespace) for i in infos})
-
-        snap = _ps_snapshot()          # 每次普查只取一次宿主进程/性能快照
-        with PROCS.lock:
-            desk_mode = PROCS.desk_mode
-        nav_active = any(
-            any(token in name for token in
-                ("scan_planner", "navigation_controller", "static_map",
-                 "dynamic_obstacle_tracker"))
-            for name in counts
-        )
-        # 不持有 STATE.lock；复用本轮 census 的 ps，既不增加 timer 也不增加 ps。
-        PERF_LOGGER.sample(desk_mode=desk_mode, nav_active=nav_active,
-                           snapshot=snap, now_mono=now)
-        rows = []
-        for name in sorted(counts):
-            base = name.lstrip("/")
-            supported = _node_hints(name)[1] is not None
-            plan = node_kill_plan(base, snap) if supported else None
-            protected = bool(plan and plan["protected"] and not plan["killable"] and not plan.get("unmanaged"))
-            killable = plan["killable"] if plan else []
-            unmanaged = plan.get("unmanaged", []) if plan else []
-            # PPID=1 仅作为“父进程已退出”的提示；不能据此判断归属或自动停止。
-            orphan_pids = [p["pid"] for p in (killable + unmanaged)
-                           if p.get("ppid") == 1]
-            if name.startswith("/n01_slam_lite_gui"):
-                owner = "本 GUI 进程（线程）"
-            elif plan and (plan["killable"] or unmanaged):
-                visible = plan["killable"] + unmanaged
-                owner = "、".join(_fmt_proc(p) for p in visible[:2])
-                if len(visible) > 2:
-                    owner += f" +{len(visible) - 2}"
-                if plan["killable"]:
-                    owner += "（本 GUI 受管，可停止）"
-                elif unmanaged:
-                    owner += "（外部/未登记进程，只展示）"
-                if orphan_pids:
-                    owner += "（PPID=1，父进程已退出）"
-                if plan["protected"]:
-                    owner += "（另有受保护 " + "、".join(
-                        f"pid {p['pid']}" for p in plan["protected"][:2]) + "）"
-            elif plan and plan["protected"]:
-                owner = "受保护 " + "、".join(f"pid {p['pid']}"
-                                             for p in plan["protected"][:2])
-            elif supported:
-                owner = "未找到宿主进程"
-            else:
-                # 白名单外（例如 N01 导航栈）：宽松匹配只为定位“谁占了同名节点”，
-                # 本 GUI 不会停止这些进程。
-                avail, _known = host_procs(base, snap)
-                if avail:
-                    owner = "、".join(_fmt_proc(p) for p in avail[:2])
-                    if len(avail) > 2:
-                        owner += f" +{len(avail) - 2}"
-                    owner += "（仅展示，不在可停止白名单）"
-                else:
-                    owner = "—"
-            if protected:
-                state = "重复·受保护" if counts[name] > 1 else "受保护"
-            elif counts[name] > 1:
-                state = "重复·孤儿" if orphan_pids else "重复"
-            elif orphan_pids:
-                state = "孤儿（残留）"
-            else:
-                state = "正常"
-            rows.append({
-                "name": name,
-                "count": counts[name],
-                "owner": owner,
-                "state": state,
-                "killable": bool(plan and plan["killable"]),
-            })
-
-        with STATE.lock:
-            STATE.node_rows = rows
-            STATE.dup_groups = dups
-            STATE.topic_pubs = pubs
-            STATE.census_at = time.monotonic()
-            detail_target = getattr(STATE, "node_detail_target", None)
-        if detail_target:
-            namespace, _, short_name = detail_target.rpartition("/")
-            try:
-                sections = []
-                for title, getter in (
-                        ("发布", self.node.get_publisher_names_and_types_by_node),
-                        ("订阅", self.node.get_subscriber_names_and_types_by_node)):
-                    entries = getter(short_name, namespace or "/")
-                    sections.append(title + "：\n" + ("\n".join(
-                        f"  {topic}  [{', '.join(types)}]" for topic, types in sorted(entries)) or "  —"))
-                detail = detail_target + "\n" + "\n\n".join(sections)
-            except Exception as exc:
-                detail = f"{detail_target}：接口读取失败（节点可能已退出）：{exc}"
-            with STATE.lock:
-                if getattr(STATE, "node_detail_target", None) == detail_target:
-                    STATE.node_detail = detail
-        # 只在重名/孤儿集合变化时记日志：否则每 2 秒重复一条，把运行日志刷满
-        sig = tuple(dups)
-        if sig != self.last_dup_sig:
-            if dups:
-                push_log("warn", f"节点普查：发现 {len(dups)} 组重名节点 {dups}")
-            elif self.last_dup_sig:
-                push_log("ok", "节点普查：重名已消失")
-            self.last_dup_sig = sig
-        osig = tuple(r["name"] for r in rows if "孤儿" in r["state"])
-        if osig != self.last_orphan_sig:
-            if osig:
-                push_log("warn", f"节点普查：未托管残留 {list(osig)}（ppid=1，父 launch "
-                                  f"已死；所有权未确认，仅展示不自动清理）")
-            elif self.last_orphan_sig:
-                push_log("ok", "节点普查：未托管残留已清零")
-            self.last_orphan_sig = osig
-
-    def _on_param_result(self, tool: str, fut) -> None:
-        try:
-            vals = fut.result().values
-            text = vals[0].string_value if vals else ""
-        except Exception:  # noqa: BLE001
-            return
-        with STATE.lock:
-            if tool == "loc":
-                STATE.loc["map_path"] = text or "(空)"
-            else:
-                STATE.mapping["save_dir"] = text or "(空)"
-
-
 # Keep one worker object per interpreter even if this module is imported/reloaded
 # through an embedding server. A new OS process gets a new registry automatically.
 _registry = getattr(builtins, "_N01_SLAM_GUI_ROS_WORKER_REGISTRY", None)
@@ -1922,595 +416,24 @@ if not isinstance(_registry, dict) or _registry.get("pid") != os.getpid():
     setattr(builtins, "_N01_SLAM_GUI_ROS_WORKER_REGISTRY", _registry)
 WORKER = _registry["worker"]
 
+_coordinators = getattr(builtins, "_N01_GUI_COORDINATOR_REGISTRY", None)
+if not isinstance(_coordinators, dict) or _coordinators.get("pid") != os.getpid():
+    _coordinators = {"pid": os.getpid(), "coordinator": RobotCoordinator()}
+    builtins._N01_GUI_COORDINATOR_REGISTRY = _coordinators
+COORDINATOR = _coordinators["coordinator"]
 
 # ---------------------------------------------------------------------------
 # 可选节点管理（默认关闭）
 # ---------------------------------------------------------------------------
-class ProcManager:
-    """管理 desk、RViz、Foxglove bridge；子进程继承已 source 的环境。"""
-
-    def __init__(self, runtime_logs_dir: str | Path | None = None) -> None:
-        self.lock = threading.Lock()
-        self.procs: dict[str, dict] = {}
-        self.desk_mode = ""
-        self.slam_selection = {}
-        self.bag_path = ""
-        self.runtime_logs_dir = Path(runtime_logs_dir or (RUNTIME_DIR / "logs"))
-        self.active_desk_log_path: str | None = None
-        self.last_desk_log_path: str | None = None
-
-    def _open_desk_log(self):
-        mode = re.sub(r"[^a-zA-Z0-9_-]+", "_", self.desk_mode or "unknown")
-        path = self.runtime_logs_dir / f"desk_{mode}_{time.strftime('%Y%m%d_%H%M%S')}.log"
-        try:
-            self.runtime_logs_dir.mkdir(parents=True, exist_ok=True)
-            stream = path.open("a", encoding="utf-8", buffering=1)
-        except OSError as exc:
-            push_log("warn", f"desk 完整日志无法落盘：{exc}")
-            return None, None
-        self.active_desk_log_path = self.last_desk_log_path = str(path)
-        return stream, path
-
-    def running(self, key: str) -> bool:
-        with self.lock:
-            item = self.procs.get(key)
-            return bool(item and item["proc"].poll() is None)
-
-    def status_text(self) -> str:
-        with self.lock:
-            items = []
-            for key, item in self.procs.items():
-                if item["proc"].poll() is None:
-                    items.append(item["desc"])
-        return "、".join(items) if items else "无"
-
-    def _spawn(self, key: str, cmd: list[str], desc: str, env=None) -> bool:
-        desk_log = desk_log_path = None
-        with self.lock:
-            old = self.procs.get(key)
-            if old and old["proc"].poll() is None:
-                push_log("warn", f"{desc} 已在运行")
-                return False
-            if not os.path.isfile(GUARD_SCRIPT):
-                push_log("err", f"生命周期看门狗缺失：{GUARD_SCRIPT}；拒绝启动 {desc}")
-                return False
-            gui_start_ticks = _proc_start_ticks(os.getpid())
-            if gui_start_ticks is None:
-                push_log("err", "无法读取 GUI 进程身份（/proc starttime），拒绝启动受管进程")
-                return False
-            # 受管子进程必须经看门狗启动；没有降级为裸 launch 的路径。
-            cmd = [sys.executable, GUARD_SCRIPT, str(os.getpid()),
-                   str(gui_start_ticks), *cmd]
-            # 读端另留一个 dup 给看门狗：GUI 退出后若有进程被保留（PCD 保存
-            # 重试），保留组写日志时管道仍需有读者，否则首个 write 就 EPIPE/被
-            # SIGPIPE——要保留的节点自己先死掉。
-            out_r, out_w = os.pipe()
-            os.set_inheritable(out_r, True)
-            guard_env = dict(os.environ if env is None else env)
-            guard_env["N01_GUARD_READ_FD"] = str(out_r)
-            if key == "desk":
-                desk_log, desk_log_path = self._open_desk_log()
-            try:
-                proc = subprocess.Popen(
-                    cmd, stdout=out_w, stderr=subprocess.STDOUT,
-                    start_new_session=True, env=guard_env, pass_fds=(out_r,))
-            except Exception as exc:  # noqa: BLE001
-                push_log("err", f"启动 {desc} 失败: {exc}")
-                if desk_log is not None:
-                    try:
-                        desk_log.close()
-                    except OSError:
-                        pass
-                    self.active_desk_log_path = None
-                for _fd in (out_r, out_w):
-                    try:
-                        os.close(_fd)
-                    except OSError:
-                        pass
-                return False
-            finally:
-                try:
-                    os.close(out_w)
-                except OSError:
-                    pass
-            # start_new_session=True → 子进程自成会话组，pgid == pid。
-            # 记下 pgid：父进程先死时仍能清理整组残余。
-            try:
-                pgid = os.getpgid(proc.pid)
-            except ProcessLookupError:
-                pgid = proc.pid
-            item = {"proc": proc, "desc": desc, "pgid": pgid,
-                    "desk_log": desk_log, "desk_log_path": desk_log_path}
-            self.procs[key] = item
-        push_log("info", f"启动 {desc}: {' '.join(cmd)}")
-        if desk_log_path is not None:
-            push_log("info", f"desk 完整日志落盘：{desk_log_path}")
-        reader = os.fdopen(out_r, "r", encoding="utf-8", errors="replace")
-        reader_thread = threading.Thread(
-            target=self._reader, args=(key, proc, reader, desk_log, desk_log_path),
-            daemon=True)
-        item["reader_thread"] = reader_thread
-        reader_thread.start()
-        return True
-
-    def _reader(self, key: str, proc: subprocess.Popen, reader,
-                raw_log=None, raw_log_path: Path | None = None) -> None:
-        recent_output = deque(maxlen=12)
-        raw_io_failed = False
-        last_flush = time.monotonic()
-        try:
-            for line in reader:
-                # 必须先于 GUI 过滤/折叠写入，保留厂商退出时的完整 CTimeLogger。
-                if raw_log is not None and not raw_io_failed:
-                    try:
-                        raw_log.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + line)
-                        if time.monotonic() - last_flush >= 1.0:
-                            raw_log.flush()
-                            last_flush = time.monotonic()
-                    except OSError as exc:
-                        raw_io_failed = True
-                        push_log("warn", f"desk 完整日志写入失败：{exc}")
-                gui_line = line.rstrip()
-                if gui_line:
-                    recent_output.append(gui_line)
-                    if _keep_desk_line(gui_line):
-                        low = gui_line.lower()
-                        severity = "warn" if any(
-                            marker in low for marker in ("[warn]", "warning", "dropping lidar",
-                                                        "not able to use velocity")) else "info"
-                        push_log(severity, f"{key}| {gui_line}")
-        except Exception:  # noqa: BLE001
-            pass
-        finally:
-            try:
-                reader.close()
-            except OSError:
-                pass
-            if raw_log is not None:
-                try:
-                    raw_log.flush()
-                    raw_log.close()
-                except OSError:
-                    pass
-                with self.lock:
-                    if self.active_desk_log_path == str(raw_log_path):
-                        self.active_desk_log_path = None
-                push_log("info", f"desk 完整日志落盘：{raw_log_path}（已关闭）")
-        rc = proc.poll()
-        push_log("info" if rc == 0 else "warn", f"{key} 进程退出 rc={rc}")
-        if key == 'execution':
-            with self.lock:
-                item = self.procs.get(key)
-                unexpected = bool(item and item['proc'] is proc)
-            # Give the ROS subscriber thread a brief window to deliver the
-            # terminal ARRIVED execution_status before classifying process exit.
-            if unexpected:
-                for _ in range(5):
-                    with STATE.lock:
-                        if STATE.motion_feedback.terminal:
-                            break
-                    time.sleep(0.1)
-            arrived_by_log = (rc == 0 and any('Terminal state ARRIVED published' in ln for ln in recent_output))
-            with STATE.lock:
-                unfinished = not STATE.motion_feedback.terminal
-                exec_arrived = (str(getattr(STATE.motion_feedback, 'state', '')).upper() == 'ARRIVED')
-                if unexpected and unfinished:
-                    STATE.motion_feedback.terminal = True
-                    if arrived_by_log or exec_arrived:
-                        STATE.motion_result = '已确认到达目标（执行器已安全退出）'
-                        STATE.navigation_task.finish('ARRIVED', STATE.motion_result)
-                        result, level = STATE.motion_result, 'info'
-                    else:
-                        detail = next((line for line in reversed(recent_output)
-                                       if 'Error:' in line or 'Exception:' in line),
-                                      recent_output[-1] if recent_output else '无进程输出')
-                        STATE.motion_result = f'行驶失败：执行器退出 rc={rc}，未确认到达目标；原因：{detail}'
-                        STATE.navigation_task.finish('FAILED', STATE.motion_result)
-                        result, level = STATE.motion_result, 'err'
-            if unexpected and unfinished:
-                publish_motion_events([dict(text=result, level=level, notify=True, terminal=True)])
-        if key == "desk":
-            with self.lock:
-                item = self.procs.get(key)
-                owns_current_desk = bool(item and item.get("proc") is proc)
-            was_mapping = owns_current_desk and self.desk_mode in (
-                "mapping", "fast_lio_mapping")
-            # A deliberate FAST-LIO map switch may already have installed a new
-            # desk by the time the old reader drains.  Never let that old reader
-            # erase the new desk mode.
-            if owns_current_desk:
-                self.desk_mode = ""
-            if was_mapping and self.running("bag"):
-                push_log("warn", "建图 desk 已退出；同步停止 bag 录制，避免孤儿录包")
-                self.stop("bag")
-
-    def start_bag(self) -> bool:
-        """Start one ros2 bag recording for the mapping session."""
-        if self.running("bag"):
-            push_log("warn", "已有 bag 录制在运行，拒绝重复启动")
-            return False
-        try:
-            os.makedirs(MAPPING_BAG_DIR, exist_ok=True)
-        except OSError as exc:
-            push_log("err", f"创建 bag 目录失败：{MAPPING_BAG_DIR}: {exc}")
-            return False
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        path = os.path.join(MAPPING_BAG_DIR, f"bag_{stamp}")
-        if os.path.exists(path):
-            path = f"{path}_{os.getpid()}"
-        cmd = ["ros2", "bag", "record", "-o", path, *MAPPING_BAG_TOPICS]
-        ok = self._spawn("bag", cmd, f"bag 录制 {path}")
-        if not ok:
-            push_log("err", "建图 bag 录制启动失败；不会继续启动建图 desk")
-            return False
-        # Catch an immediate rosbag2 startup failure before starting the desk.
-        time.sleep(0.4)
-        with self.lock:
-            item = self.procs.get("bag")
-            early_exit = bool(item and item["proc"].poll() is not None)
-        if early_exit:
-            push_log("err", "bag 进程启动后立即退出；不会继续启动建图 desk")
-            self.stop("bag")
-            return False
-        self.bag_path = path
-        push_log("ok", f"建图 bag 录制已启动：{path}")
-        push_log("info", "录制话题：" + " ".join(MAPPING_BAG_TOPICS))
-        return True
-
-    def deactivate_mapping(self, timeout: float = 60.0) -> tuple[bool, str]:
-        """Ask mapping_lite_node to save the PCD, synchronously (UI thread blocks)."""
-        cmd = ["ros2", "service", "call",
-               f"{MAP_NODE}/deactivate_mapping", "std_srvs/srv/Trigger", "{}"]
-        try:
-            cp = subprocess.run(cmd, capture_output=True, text=True,
-                                timeout=timeout, check=False,
-                                env=os.environ.copy())
-        except subprocess.TimeoutExpired:
-            return False, f"deactivate_mapping 超时 {timeout:.0f}s"
-        except Exception as exc:  # noqa: BLE001
-            return False, f"deactivate_mapping 异常：{type(exc).__name__}: {exc}"
-        text = (cp.stdout or "") + (cp.stderr or "")
-        ok = cp.returncode == 0 and (
-            "success=True" in text or "success: true" in text.lower())
-        return ok, text
-
-    def save_fast_lio_map(self, timeout: float = 60.0) -> tuple[bool, str]:
-        """Persist the configured FAST-LIO2 PCD before stopping its process."""
-        cmd = ["ros2", "service", "call", "/n01/fast_lio/map_save",
-               "std_srvs/srv/Trigger", "{}"]
-        try:
-            cp = subprocess.run(cmd, capture_output=True, text=True,
-                                timeout=timeout, check=False,
-                                env=os.environ.copy())
-        except subprocess.TimeoutExpired:
-            return False, f"FAST-LIO2 map_save 超时 {timeout:.0f}s"
-        except Exception as exc:  # noqa: BLE001
-            return False, f"FAST-LIO2 map_save 异常：{type(exc).__name__}: {exc}"
-        output = (cp.stdout or "") + (cp.stderr or "")
-        ok = cp.returncode == 0 and (
-            "success=True" in output or "success: true" in output.lower())
-        return ok, output
-
-    def start_desk(self, mode: str, skip_rsp: bool = False, record_bag: bool = True) -> bool:
-        # Robot description/TF are exclusively owned by the chassis desktop
-        # launcher. GUI SLAM modules must never spawn a second RSP.
-        skip_rsp = True
-        if getattr(STATE, 'body_root_model_ready', None) is not True:
-            push_log('err', '拒绝启动：底盘模型尚未切换为机身根模型，或静态TF未收到；请从桌面入口重启底盘一次，清除旧的固定0.9m地面关系，再启动建图/定位。')
-            return False
-        # 节点图检查优先于本 GUI 自己的进程表，覆盖“外部终端已经启动”的情况。
-        # 普查结果过期/不存在时拒绝：否则“图里有旧 desk”看不见，会叠出第二套。
-        with STATE.lock:
-            loc_up, map_up = STATE.loc_node_up, STATE.map_node_up
-            census_at = STATE.census_at
-        if not census_at or time.monotonic() - census_at > 15.0:
-            push_log("err", "节点普查结果不可用或已过期，拒绝启动 desk"
-                              "（无法确认前置链是否已在运行）")
-            return False
-        if mode == "loc" and map_up:
-            push_log("err", "互斥阻止：mapping_lite_node 已在运行，不能同时启动定位")
-            return False
-        if mode == "mapping" and loc_up:
-            push_log("err", "互斥阻止：localization_lite_node 已在运行，不能同时启动建图")
-            return False
-        with self.lock:
-            old = self.procs.get("desk")
-            if old and old["proc"].poll() is None:
-                push_log("warn", f"已有 {old['desc']} 在运行，请先停止")
-                return False
-        # desk 前置链（互补滤波 / cloud_preprocessor / static TF / RSP）若已在图里，
-        # 新 desk 会再起一套 → /imu/data、/livox/lidar/geo_filtered、/tf_static 双源。
-        # 一律拦截：无论那是外部终端故意起的还是上次残留，再叠一套都只会制造
-        # 双权威源；要起新的，先明确停掉旧的那一套（体检页单停 / 未托管残留检查）。
-        with STATE.lock:
-            rows = list(STATE.node_rows)
-        fast_lio_residue = [r["name"] for r in rows
-                            if r["name"] in FAST_LIO_NODES
-                            and r.get("count", 0) > 0]
-        if fast_lio_residue:
-            push_log("err", f"拒绝启动甲方 desk：FAST-LIO2 后端仍在运行 "
-                            f"{fast_lio_residue}；请从原启动入口停止后再切换")
-            return False
-        residue = [r["name"] for r in rows
-                   if r["name"] in DESK_CHAIN_NODES and r.get("count", 0) > 0
-                   # 已选择由地盘 RSP 提供 TF 时，它的 robot_state_publisher 是预期存在的
-                   and not (skip_rsp and r["name"] == "/robot_state_publisher")]
-        orphans = [r["name"] for r in rows
-                   if r["name"] in DESK_CHAIN_NODES and "孤儿" in r.get("state", "")
-                   and not (skip_rsp and r["name"] == "/robot_state_publisher")]
-        if orphans:
-            # 父 launch 已死 = 确定的残留，再起一套必然双源，直接拒绝
-            push_log("err", f"拒绝启动 desk：检测到孤儿前置链残留 {orphans}"
-                              f"（ppid=1，父 launch 已死）。"
-                              f"先到“节点体检”页查看进程详情，确认来源后回到原启动终端 Ctrl+C；"
-                              f"不会自动终止未托管进程")
-            return False
-        if residue:
-            rsp_only = (residue == ["/robot_state_publisher"] and not skip_rsp)
-            hint = ("图里的 robot_state_publisher 是地盘 hive2_driver 的。"
-                    "请勾选“不启动 SLAM 的 RSP”，或先停掉地盘 RSP 再起 SLAM 自带 RSP。"
-                    if rsp_only else
-                    "先核对进程归属，并从原启动终端正常停止后再启动 desk。")
-            push_log("err", f"拒绝启动 desk：前置链节点已在位 {residue}，"
-                              f"再起一套会让 /imu/data、/tf_static 出现双源。{hint}")
-            return False
-        launch = "localization_lite_desk.launch.py" if mode == "loc" else "mapping_lite_desk.launch.py"
-        if mode == "loc":
-            # One click starts desk + adapter + SCAN bridge so /body_pose and
-            # /cloud (the navigation inputs) exist before navigation starts.
-            # The helper sources ROS + vendor SLAM + this workspace; desk_guard
-            # alone only has the vendor AMENT_PREFIX_PATH.
-            cmd = ["bash", os.path.join(NAV_REPO, "scripts", "runtime", "start_localization_stack.sh")]
-        else:
-            cmd = ["bash", os.path.join(NAV_REPO, "scripts", "runtime", "start_localization_stack.sh"),
-                   "slam_mode:=mapping"]
-        if os.path.isfile(STATIC_TF_PARAMS):
-            cmd.append(f"static_tf_params_file:={STATIC_TF_PARAMS}")
-            push_log("info", f"静态 TF 使用 N-01 参数：{STATIC_TF_PARAMS}")
-        else:
-            push_log("warn", f"缺少静态 TF 覆盖文件：{STATIC_TF_PARAMS}；"
-                              "desk 将使用厂商默认 auto-calibration")
-        params_file = LOCALIZATION_PARAMS if mode == "loc" else MAPPING_PARAMS
-        if os.path.isfile(params_file):
-            key = "localization_params_file" if mode == "loc" else "mapping_params_file"
-            cmd.append(f"{key}:={params_file}")
-            push_log("info", f"SLAM 参数使用统一雷达参考：{params_file}")
-        else:
-            push_log("warn", f"缺少统一 SLAM 参数文件：{params_file}")
-        if skip_rsp:
-            # 甲方契约：传感器帧唯一定义在 quad_leg_description，
-            # 由 hive2_driver 的 RSP 发布（机身根模型）；SLAM 自带的 3-link URDF 是 z=0.30。
-            cmd.append("launch_robot_state_publisher:=false")
-            push_log("info", "已关闭 desk 自带 RSP：机身与雷达安装链由地盘 RSP 提供")
-        desc = "定位 desk" if mode == "loc" else "建图 desk"
-        if skip_rsp:
-            desc += "（无自带 RSP）"
-        if mode == "loc" and self.running("bag"):
-            push_log("err", "建图 bag 仍在录制；请先结束建图，再启动定位")
-            return False
-        bag_started = False
-        if mode == "mapping" and record_bag:
-            if not self.start_bag():
-                return False
-            bag_started = True
-        # Set the intent before spawn so an immediate desk exit is still seen as
-        # a mapping session by _reader and tears down the bag.
-        self.desk_mode = mode
-        ok = self._spawn("desk", cmd, desc)
-        if not ok:
-            self.desk_mode = ""
-            if bag_started:
-                push_log("warn", "建图 desk 启动失败，停止同时启动的 bag 录制")
-                self.stop("bag")
-                self.bag_path = ""
-        return ok
-
-    def start_fast_lio(self, mode: str, saved_map_path: str,
-                       fast_lio_map_path: str = DEFAULT_FAST_LIO_MAP,
-                       record_bag: bool = True,
-                       allow_navigation_nodes: bool = False) -> bool:
-        """Start the repository-owned FAST-LIO2 backend through the same guard."""
-        if getattr(STATE, 'body_root_model_ready', None) is not True:
-            push_log('err', '拒绝启动：底盘模型仍有旧固定地面关系或TF未收到，请先从桌面入口重启底盘。')
-            return False
-        if mode not in ("loc", "mapping"):
-            push_log("err", f"未知 FAST-LIO2 模式：{mode}")
-            return False
-        if self.running("desk"):
-            push_log("warn", "已有建图定位后端在运行，请先停止后再切换")
-            return False
-        with STATE.lock:
-            names = {r["name"] for r in STATE.node_rows}
-            census_at = STATE.census_at
-        if not census_at or time.monotonic() - census_at > 15.0:
-            push_log("err", "节点普查结果不可用或已过期，拒绝启动 FAST-LIO2")
-            return False
-        blocked_nodes = {
-            LOC_NODE, MAP_NODE, "/n01/fast_lio/mapping",
-            "/n01_fast_lio_relocalizer", "/n01_fast_lio_pose_adapter",
-            "/n01_localization_adapter", "/n01_ground_reference", "/n01_live_scan_bridge",
-        }
-        if not allow_navigation_nodes:
-            blocked_nodes.add('/scan_planner_node')
-        conflicts = sorted(names & blocked_nodes)
-        if conflicts:
-            push_log("err", f"拒绝启动 FAST-LIO2：发现其它建图定位后端 {conflicts}")
-            return False
-        map_out = os.path.abspath(os.path.expanduser(fast_lio_map_path))
-        helper = os.path.join(NAV_REPO, "scripts", "runtime", "start_fast_lio_gui_backend.sh")
-        if not os.path.isfile(helper):
-            push_log("err", f"FAST-LIO2 GUI 启动器缺失：{helper}")
-            return False
-        if mode == "loc":
-            saved = os.path.abspath(os.path.expanduser(saved_map_path))
-            if not os.path.isfile(saved):
-                push_log("err", f"FAST-LIO2 定位参考 PCD 不存在：{saved}")
-                return False
-            cmd = ["bash", helper, "localization",
-                   f"saved_map_path:={saved}", f"fastlio_map_path:={map_out}"]
-            desc = "FAST-LIO2 定位 + 适配器 + 导航桥接"
-        else:
-            # The realtime wrapper adds map->base_link pose/status adapters so
-            # the GUI can display the robot during the mapping session.
-            cmd = ["bash", helper, "realtime", f"map_file_path:={map_out}",
-                   "enable_nav_bridge:=false"]
-            desc = "FAST-LIO2 建图"
-            if record_bag and not self.start_bag():
-                return False
-        self.desk_mode = f"fast_lio_{mode}"
-        self.fast_lio_map_path = map_out
-        ok = self._spawn("desk", cmd, desc)
-        if not ok:
-            self.desk_mode = ""
-            if mode == "mapping" and record_bag:
-                self.stop("bag")
-        return ok
-
-    def start_rviz(self, mode: str) -> bool:
-        profile = 'localization' if mode == 'loc' else 'mapping'
-        config = os.path.join(NAV_REPO, 'rviz', f'n01_{profile}.rviz')
-        if not os.path.isfile(config):
-            push_log('err', f'找不到 RViz 配置: {config}')
-            return False
-        return self._spawn('rviz', ['rviz2', '-d', config, '--ros-args',
-                                   '-r', f'__node:=n01_{profile}_rviz'],
-                           'RViz 定位视图' if mode == 'loc' else 'RViz 建图视图')
-
-    def start_fast_lio_rviz(self) -> bool:
-        config = os.path.join(NAV_REPO, "src", "n01_fast_lio", "rviz", "fast_lio.rviz")
-        if not os.path.isfile(config):
-            push_log("err", f"找不到 FAST-LIO2 RViz 配置：{config}")
-            return False
-        return self._spawn("rviz", ["rviz2", "-d", config], "FAST-LIO2 RViz")
-
-    def start_navigation_execution(self, speed: float = 0.4, cbf_enabled: bool = False, task_id: str = '', goal_xy=None, start_disabled=False, route=False, final_yaw=True, goal_yaw=None) -> bool:
-        """Start the opt-in very-slow /cmd_vel path executor.
-
-        只跟随经局部规划验证的统一路径，并使用原生四轮几何检查。
-        局部路径无效时停车，不回退到尚未验证的全局参考。
-        """
-        task_id=task_id or 'motion_'+uuid.uuid4().hex
-        speed = float(speed)
-        if not math.isfinite(speed) or not .01<=speed<=1.0:
-            push_log('err','速度上限必须为0.01～1.0 m/s的有限数值');return False
-        cmd = ["bash", os.path.join(NAV_REPO, "scripts", "runtime", "start_navigation_execution.sh"),
-               "--ros-args", "-p", f"enabled:={str(not start_disabled).lower()}", "-p", f"task_id:={task_id}",
-               "-p", f"cbf_enabled:={str(bool(cbf_enabled)).lower()}",
-               "-p", f"max_speed_mps:={speed:.3f}",
-               "-p", "max_yaw_rate_radps:=0.34",
-               "-p", "max_accel_mps2:=0.25",
-               "-p", f"require_final_yaw:={str(bool(route or final_yaw)).lower()}",
-               "-p", f"follow_goal_updates:={str(route).lower()}"]
-        if goal_xy is not None:
-            cmd += ['-p','require_expected_goal:=true','-p',f'expected_goal_x:={float(goal_xy[0])}',
-                    '-p',f'expected_goal_y:={float(goal_xy[1])}']
-            if goal_yaw is not None and math.isfinite(float(goal_yaw)):
-                cmd += ['-p','require_expected_goal_yaw:=true',
-                        '-p',f'expected_goal_yaw:={float(goal_yaw)}']
-        return self._spawn("execution", cmd,
-                           f"导航控制（max {speed:.3f} m/s，SCAN闭环）")
-
-    def start_nav_rviz(self) -> bool:
-        if not os.path.isfile(NAV_RVIZ_CONFIG):
-            push_log("err", f"找不到导航 RViz 配置: {NAV_RVIZ_CONFIG}")
-            return False
-        return self._spawn("nav_rviz", ["rviz2", "-d", NAV_RVIZ_CONFIG, "--ros-args", "-r", "__node:=n01_navigation_rviz"],
-                           "导航 RViz")
-
-    def start_bridge(self) -> bool:
-        return self._spawn("foxglove", ["ros2", "launch", "foxglove_bridge",
-                                         "foxglove_bridge_launch.xml"],
-                           "Foxglove Bridge")
-
-    @staticmethod
-    def _group_members(pgid: int) -> list[int]:
-        members = []
-        for entry in os.listdir("/proc"):
-            if not entry.isdigit():
-                continue
-            pid = int(entry)
-            try:
-                with open(f"/proc/{pid}/stat", "rb") as fh:
-                    raw = fh.read().decode("ascii", "replace")
-                fields = raw.rsplit(") ", 1)[1].split()
-                state, process_group = fields[0], int(fields[2])
-                if process_group == pgid and state != "Z":
-                    members.append(pid)
-            except (OSError, IndexError, ValueError):
-                continue
-        return members
-
-    @classmethod
-    def _group_alive(cls, pgid: int) -> bool:
-        return bool(cls._group_members(pgid))
-
-    @staticmethod
-    def _signal_group(pgid: int, sig) -> None:
-        # 绝不向本 GUI 自己的进程组发信号
-        try:
-            if pgid == os.getpgid(0):
-                return
-        except ProcessLookupError:
-            return
-        try:
-            os.killpg(pgid, sig)
-        except ProcessLookupError:
-            pass
-
-    def stop(self, key: str) -> None:
-        """停止 GUI 自己拉起的子进程 —— 保证整组清空，而不是只看父进程。
-
-        旧实现的残留路径：launch 父进程先退出时 `return` 直接跳过清理，
-        组内子节点（例如互补滤波、cloud_preprocessor）会继续跑，下次再起 desk
-        就叠出第二套 /imu/data、/livox/lidar/geo_filtered、/tf_static。
-        """
-        with self.lock:
-            item = self.procs.get(key)
-            if not item:
-                push_log("info", f"{key} 未在运行")
-                return
-            proc = item["proc"]
-            pgid = item.get("pgid") or proc.pid
-            self.procs.pop(key, None)
-        desc = item["desc"]
-        if proc.poll() is None:
-            push_log("info", f"发送 SIGINT 停止 {desc}（进程组 {pgid}）…")
-            self._signal_group(pgid, signal.SIGINT)
-            try:
-                proc.wait(timeout=12)   # 看门狗内部最多等 8s 再 SIGKILL
-            except subprocess.TimeoutExpired:
-                push_log("err", f"{desc} 12s 未退出，升级 SIGKILL")
-        else:
-            push_log("warn", f"{desc} 父进程已退出（rc={proc.returncode}），"
-                              f"检查进程组 {pgid} 是否有残留子节点")
-        # 无论父进程在不在，都要确认整组确实空了
-        if self._group_alive(pgid):
-            push_log("warn", f"{desc}: 进程组仍有活动成员，升级 SIGKILL")
-            self._signal_group(pgid, signal.SIGKILL)
-            deadline = time.monotonic() + 2.0
-            while self._group_alive(pgid) and time.monotonic() < deadline:
-                time.sleep(0.1)
-        if self._group_alive(pgid):
-            push_log("err", f"{desc}: 进程组 {pgid} 仍有残留，请看“节点体检”页按节点停止")
-        else:
-            push_log("ok", f"{desc}: 进程组 {pgid} 已清空")
-        reader_thread = item.get("reader_thread")
-        if (reader_thread is not None and reader_thread is not threading.current_thread()
-                and reader_thread.is_alive()):
-            reader_thread.join(timeout=2.0)
-        if key == 'desk':
-            with self.lock:
-                # Do not erase a replacement desk installed concurrently after
-                # this owned group was removed from the registry.
-                if not self.procs.get('desk'):
-                    self.desk_mode = ''
-
-    def stop_all(self) -> None:
-        # Stop actuation first, then finalize rosbag2 before its backend exits.
-        # All targets are GUI-owned process groups.
-        for key in ("execution", "bag", "desk", "rviz", "nav_rviz", "foxglove"):
-            self.stop(key)
-
+configure_runtime(SupervisorRuntime(
+    get_state=lambda: STATE,
+    push_log=lambda level, message: push_log(level, message),
+    start_ticks=lambda pid: _proc_start_ticks(pid),
+    keep_line=lambda line: _keep_desk_line(line),
+    publish_motion_events=lambda events: publish_motion_events(events),
+    clear_fast_status_locked=lambda: _clear_fast_status_locked(),
+    run_navigation=lambda *args, **kwargs: run_navigation_lifecycle(*args, **kwargs),
+))
 
 _process_manager_registry = getattr(builtins, '_N01_GUI_PROCESS_MANAGER_REGISTRY', None)
 if not isinstance(_process_manager_registry, dict) or _process_manager_registry.get('pid') != os.getpid():
@@ -2532,6 +455,21 @@ if not isinstance(_perf_registry, dict) or _perf_registry.get("pid") != os.getpi
     setattr(builtins, "_N01_GUI_PERF_LOGGER_REGISTRY", _perf_registry)
 PERF_LOGGER = _perf_registry["logger"]
 
+_diagnostic_views = _registry.setdefault("diagnostic_views", set())
+configure_ros_bridge(RosBridgeRuntime(
+    get_state=lambda: STATE,
+    get_procs=lambda: PROCS,
+    get_task_state=lambda: TASK_STATE,
+    push_log=lambda level, message: push_log(level, message),
+    publish_motion_events=lambda events: publish_motion_events(events),
+    effective_session_mode=lambda: effective_session_mode(),
+    diagnostics_tab_active=lambda: bool(_diagnostic_views),
+    perf_logger=lambda: PERF_LOGGER,
+    pc2_to_xyz=lambda msg: pc2_to_xyz(msg),
+    node_kill_plan=lambda base, snap: node_kill_plan(base, snap),
+    description_cache=lambda: Path(SCENE3D_CACHE_DIR) / _ROBOT_DESCRIPTION_CACHE_NAME,
+    node_prefix="n01_slam_lite_gui",
+))
 
 # ---------------------------------------------------------------------------
 # N-01 导航生命周期：路径常量统一来自 gui_config（Single Source of Truth）
@@ -2543,153 +481,6 @@ except (OSError, ValueError, KeyError, TypeError):
 DEFAULT_NAV_GROUND = (float(_saved_ground['a']*_saved_ground['reference_xy'][0]
                             +_saved_ground['b']*_saved_ground['reference_xy'][1]+_saved_ground['c'])
                       if _saved_ground else 0.0)
-_NAV_ACTION_LOCK = threading.Lock()
-
-def run_navigation_lifecycle(action: str, timeout: float | None = None,
-                              env_extra: dict | None = None) -> tuple[bool, str]:
-    """通过统一 helper 调用导航仓库生命周期入口；不按 ROS 节点名全局 kill。"""
-    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                          "tools", "navigation_lifecycle.py")
-    if not os.path.isfile(helper):
-        return False, f"导航生命周期管理器缺失：{helper}"
-    if timeout is None:
-        # helper 的 start 是 stop(45)+status(20)+start(90) 三段串行，常规最坏 155 s，
-        # 170 s 覆盖它；若某段真挂住，helper 自己的兜底再 +100 s（极端 255 s），
-        # 此时外层杀掉 helper 后由下方 TimeoutExpired 分支再发一次全新 stop——
-        # 与 stop 相同的二级升级，不会把 launch 留成孤儿。
-        # stop：helper 自己的兜底路径最坏 45+100=145 s，若会话真挂住，
-        # 外层在 75 s 杀掉 helper 、再由下方 TimeoutExpired 分支对同一仓库再发
-        # 一次全新 stop（PID 文件幂等）即是设计内的二级升级，最终能停干净；
-        # 所以 stop 预算刻意低于 145 s——让升级尽早发生，而不是把 GUI 卡到 145 s。
-        timeout = {"start": 170.0, "stop": 75.0, "status": 30.0}.get(action, 60.0)
-    if not _NAV_ACTION_LOCK.acquire(blocking=False):
-        return False, "已有导航生命周期操作正在执行，请等待完成。"
-    try:
-        env = os.environ.copy()
-        if env_extra:
-            env.update({str(k): str(v) for k, v in env_extra.items()})
-        cp = subprocess.run([sys.executable, helper, action, "--repo", NAV_REPO],
-                            cwd=os.path.dirname(os.path.abspath(__file__)),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, timeout=timeout, check=False,
-                            env=env)
-        output = cp.stdout[-24000:] + f"\nexit={cp.returncode}"
-        try:
-            log_dir = Path(os.environ.get("N01_RUNTIME_ROOT", str(Path(NAV_REPO).parent / "n01_runtime"))) / "logs"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            log_path = log_dir / f"gui_navigation_{action}_{time.strftime('%Y%m%d_%H%M%S')}_{time.time_ns()}.log"
-            log_path.write_text(cp.stdout + f"\nexit={cp.returncode}\n", encoding="utf-8")
-            output += f"\n完整日志：{log_path}"
-        except OSError as exc:
-            output += f"\n日志落盘失败：{exc}"
-        return cp.returncode == 0, output
-    except subprocess.TimeoutExpired as exc:
-        output = exc.stdout or ""
-        if action=='status':
-            return False,'导航状态查询超时；外部节点保持不变。'
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", "replace")
-        # 超时只杀掉了 helper 这个直接子进程；它下面可能在跑 ros2 launch。
-        # 用仓库自己的 stop（经 PID 文件清理 launch 进程组）做兜底，
-        # 而不是 killpg——nohup setsid 的 launch 在独立会话里，killpg 打不到。
-        note = ""
-        try:
-            stop_cp = subprocess.run(
-                [sys.executable, helper, "stop", "--repo", NAV_REPO],
-                cwd=os.path.dirname(os.path.abspath(__file__)),
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, timeout=100.0, check=False, env=env)
-            note = f"\n超时后已尝试 stop 清理 (exit={stop_cp.returncode})"
-        except subprocess.TimeoutExpired:
-            note = ("\n超时后 stop 清理本身超时；请用诊断页“查看停止计划/执行停止”"
-                    "确认无残留后再重试")
-        except Exception as stop_exc:  # noqa: BLE001
-            note = f"\n超时后 stop 清理异常：{type(stop_exc).__name__}: {stop_exc}"
-        return False, (str(output) + note
-                       + f"\n导航 {action} 超时；请在终端执行 "
-                         f"python3 {helper} status --repo {NAV_REPO}")
-    except Exception as exc:  # noqa: BLE001
-        return False, f"导航 {action} 异常：{type(exc).__name__}: {exc}"
-    finally:
-        _NAV_ACTION_LOCK.release()
-
-
-class GlobalLifecycleManager:
-    """Single orchestration point for GUI-owned SLAM visualization and N-01 navigation."""
-
-    def __init__(self, proc_manager: ProcManager) -> None:
-        self.proc_manager = proc_manager
-        self._lock = threading.RLock()
-        self._navigation_started_by_gui = False
-        self._navigation_identity = None
-
-    @staticmethod
-    def _active_navigation_identity():
-        root=Path(os.environ.get('N01_RUNTIME_ROOT',str(Path(NAV_REPO).parent/'n01_runtime')))
-        try:
-            pid=int((root/'runs/navigation/live_scan_launch.pid').read_text().strip())
-            args=Path(f'/proc/{pid}/cmdline').read_bytes()
-            ticks=_proc_start_ticks(pid)
-            if b'live_scan.launch.py' not in args or ticks is None:return None
-            return pid,ticks
-        except (OSError,ValueError):return None
-
-    def navigation(self, action: str, timeout: float | None = None,
-                   env_extra: dict | None = None) -> tuple[bool, str]:
-        identity=self._active_navigation_identity()
-        with self._lock:
-            owned=(self._navigation_started_by_gui and self._navigation_identity==identity and identity is not None)
-        if action=='start' and identity is not None:
-            return False,'导航已在运行；仅监控，不停止或重启已有实例。请从其原启动入口管理。'
-        if action=='start':
-            state=globals().get('STATE')
-            if state is not None:
-                with state.lock:
-                    census_at=state.census_at
-                    external=any(r.get('name')=='/scan_planner_node' and r.get('count',0)>0
-                                 for r in state.node_rows)
-                if not census_at or time.monotonic()-census_at>15.:
-                    return False,'节点监控尚未就绪，无法确认有无外部导航实例；请稍后手动重试。'
-                if external:return False,'监测到外部导航节点，仅监控；请从其原启动入口管理。'
-        if action=='stop' and not owned:
-            return True,'当前 GUI 未持有该导航实例；保持外部导航不变。'
-        ok, output = run_navigation_lifecycle(action, timeout=timeout,
-                                              env_extra=env_extra)
-        with self._lock:
-            if action == "start" and ok:
-                self._navigation_started_by_gui = True
-                self._navigation_identity = self._active_navigation_identity()
-            elif action == "stop" and ok:
-                self._navigation_started_by_gui = False
-                self._navigation_identity = None
-        return ok, output
-
-    def stop_all(self) -> tuple[bool, str]:
-        # Explicit operator action: stop N-01 through its own manager, then GUI-owned SLAM desk/viz.
-        ok, output = self.navigation("stop", timeout=60.0)
-        self.proc_manager.stop_all()
-        return ok, output
-
-    def shutdown(self) -> tuple[bool, str]:
-        # GUI shutdown only stops navigation if this GUI started it. An independently
-        # launched navigation stack is left untouched unless the operator explicitly asks.
-        with self._lock:
-            owned_navigation = self._navigation_started_by_gui
-        if owned_navigation:
-            ok, output = self.navigation("stop", timeout=75.0)
-        else:
-            ok, output = True, "当前 GUI 未启动导航；独立导航实例保持不变。"
-        self.proc_manager.stop_all()
-        return ok, output
-
-    def shutdown_navigation_only(self) -> tuple[bool, str]:
-        """退出清理时只停导航栈，不动 desk/bag（PCD 保存失败时要保留写盘）。"""
-        with self._lock:
-            owned_navigation = self._navigation_started_by_gui
-        if not owned_navigation:
-            return True, "当前 GUI 未启动导航；独立导航实例保持不变。"
-        return self.navigation("stop", timeout=75.0)
-
 
 _lifecycle_registry = getattr(builtins, '_N01_GUI_LIFECYCLE_REGISTRY', None)
 if not isinstance(_lifecycle_registry, dict) or _lifecycle_registry.get('pid') != os.getpid():
@@ -2704,19 +495,10 @@ LIFECYCLE = _lifecycle_registry['manager']
 # 置位 _PRESERVE_SHUTDOWN_SAVE_FAIL 来禁止本次兜底清理。
 _PRESERVE_SHUTDOWN_SAVE_FAIL = False
 
-
 def _fallback_stop_all() -> None:
-    if _PRESERVE_SHUTDOWN_SAVE_FAIL:
-        push_log("warn", "建图 PCD 保存失败：desk/bag 已保留。请回持久终端执行 "
-                         "`ros2 service call /mapping_lite_node/deactivate_mapping "
-                         "std_srvs/srv/Trigger \"{}\"` 重试保存，确认 PCD 大小合理后"
-                         "再手动停止 desk 与 bag")
-        return
-    PROCS.stop_all()
-
+    fallback_stop_all(PROCS, _PRESERVE_SHUTDOWN_SAVE_FAIL)
 
 atexit.register(_fallback_stop_all)
-
 
 # ---------------------------------------------------------------------------
 # 图表数据
@@ -2724,19 +506,16 @@ atexit.register(_fallback_stop_all)
 UI = ClientUI(lambda: ui.context.client)
 _chart_cache = ViewCache(UI,'chart',{"key": None, "pts": [], "option": None})
 
-
 def _current_body_yaw():
     with STATE.lock:
         pose = STATE.control_pose or STATE.pose
     return float(pose[2]) if pose is not None else None
-
 
 def _freeze_goal_yaw() -> None:
     yaw = _current_body_yaw()
     if yaw is not None:
         with STATE.lock:
             STATE.goal_yaw_frozen = yaw
-
 
 def _goal_yaw_mode(on: bool) -> None:
     if UI.get("goal_yaw"):
@@ -2748,7 +527,6 @@ def _goal_yaw_mode(on: bool) -> None:
     except Exception:  # noqa: BLE001
         pass
 
-
 def _set_view_range(value: float) -> None:
     """Preset buttons write the single manual range value."""
     if UI.get("range"):
@@ -2758,7 +536,6 @@ def _set_view_range(value: float) -> None:
     except Exception:  # noqa: BLE001
         pass
 
-
 # ---------------------------------------------------------------------------
 # UI 基础组件
 # ---------------------------------------------------------------------------
@@ -2766,10 +543,8 @@ from nicegui import app, ui  # noqa: E402
 
 # Widget access resolves the current page; never share Element instances.
 
-
 def _lbl(text: str, cls: str = "text-xs text-slate-300"):
     return ui.label(text).classes(cls)
-
 
 def _kv(key: str, initial: str = "—"):
     """单格原子指标卡（键在上、值在下），避免多列 grid 键值错位与纵向堆叠膨胀。"""
@@ -2777,7 +552,6 @@ def _kv(key: str, initial: str = "—"):
         _lbl(key, "text-[11px] font-medium text-slate-400 leading-tight truncate w-full")
         val = ui.label(initial).classes("font-semibold text-xs text-slate-100 leading-snug break-words w-full")
     return val
-
 
 def _set(el, text: str, color: str | None = None) -> None:
     """只有文本/颜色实际变化时才写 DOM。"""
@@ -2789,7 +563,6 @@ def _set(el, text: str, color: str | None = None) -> None:
     el.set_text(text)
     el.style(replace=f"color:{c}")
 
-
 def update_cached_status(el, text: str, class_name: str) -> bool:
     """Update a status element only when its rendered payload changed."""
     state = (text, class_name)
@@ -2800,9 +573,7 @@ def update_cached_status(el, text: str, class_name: str) -> bool:
     el.classes(replace=class_name)
     return True
 
-
 _UI_SYNC_KEYS: set[str] = set()
-
 
 @contextmanager
 def ui_sync_guard(key: str):
@@ -2816,20 +587,16 @@ def ui_sync_guard(key: str):
     finally:
         _UI_SYNC_KEYS.discard(key)
 
-
 def ui_callback_allowed(key: str) -> bool:
     return key not in _UI_SYNC_KEYS
-
 
 def _session_cn(s: str) -> str:
     return {"idle": "空闲", "relocalization": "重定位", "tracking": "追踪",
             "mapping": "建图中"}.get((s or "").lower(), s or "—")
 
-
 def _session_color(s: str) -> str:
     return {"idle": COL_IDLE, "relocalization": COL_RELOC, "tracking": COL_TRACK,
             "mapping": COL_TRACK}.get((s or "").lower(), TEXT)
-
 
 def _card(title: str):
     card = ui.card().classes("w-full q-pa-sm gap-2 compact-card")
@@ -2837,13 +604,11 @@ def _card(title: str):
         _lbl(title, "text-sm font-semibold text-slate-100")
     return card
 
-
 def _selected_localization_map() -> str:
     try:
         return os.path.abspath(os.path.expanduser(str(UI["map_path"].value or "").strip()))
     except (AttributeError, KeyError, TypeError, asyncio.CancelledError):
         return ""
-
 
 def _validate_selected_localization_map(*, notify: bool = True) -> str:
     path = _selected_localization_map()
@@ -2856,14 +621,12 @@ def _validate_selected_localization_map(*, notify: bool = True) -> str:
         notify_user(message, type="warning")
     return ""
 
-
 def build_slam_profile(fast: bool, task: str, *, record_bag: bool | None = None) -> dict:
     """Build a backend profile, optionally applying the GUI's mapping choice."""
     profile = dict(slam_selection(fast, task))
     if task == "建图" and record_bag is not None:
         profile["record_bag"] = bool(record_bag)
     return profile
-
 
 async def lifecycle_start_slam(mode: str) -> bool:
     if mode not in ('mapping', 'loc'):
@@ -2902,6 +665,7 @@ async def lifecycle_start_slam(mode: str) -> bool:
         getattr(STATE, 'mapping_floor_cells', set()).clear()
         STATE.search_grid = None
         STATE.loc.update(session='—', map_loaded=None, reloc_ok=None, reloc_fitness=None)
+        _clear_fast_status_locked()
         for key in ('n01_status','loc_status','mapping_status','pose','body_pose','cloud_map'):
             STATE.recv_t[key] = 0.0
     push_log('info', f"启动选择：{backend} / {task}；底层模式={profile['engine_mode']}")
@@ -2959,10 +723,22 @@ async def lifecycle_start_slam(mode: str) -> bool:
         PROCS.slam_selection = previous
         raise
 
+async def _start_with_fresh_census(operation, argument):
+    # Idle census ticks can exceed the launch checks' 15-second freshness limit.
+    with STATE.lock:
+        stamp = STATE.census_at
+    if not stamp or time.monotonic() - stamp >= 14.0:
+        WORKER.force_census()
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            with STATE.lock:
+                if STATE.census_at != stamp:
+                    break
+    # The launch checks still reject stale data if the worker timed out.
+    return await operation(argument)
 
 async def guarded_lifecycle_start_slam(mode: str):
-    return await run_with_busy_guard("slam", lifecycle_start_slam, mode)
-
+    return await run_with_busy_guard("slam", _start_with_fresh_census, lifecycle_start_slam, mode)
 
 async def start_selected_rviz() -> None:
     """Open exactly one RViz profile for the active task context."""
@@ -2974,14 +750,12 @@ async def start_selected_rviz() -> None:
                (PROCS.running('desk') and PROCS.desk_mode in ('mapping', 'fast_lio_mapping')))
     await start_slam_rviz('mapping' if mapping else 'loc')
 
-
 def notify_user(message, **kwargs):
     """All result toasts disappear after five seconds; confirmation dialogs are separate."""
     if not UI.available:return None
     kwargs['timeout']=5000
     kwargs['close_button']=False
     return ui.notify(message, **kwargs)
-
 
 def _slow_notice(msg: str, sev: str = "warn", terminal: bool = False) -> None:
     """慢速行驶结果写进 STATE，由 refresh_panels 统一显示（单一写者，避免 0.5 s 被覆盖）。"""
@@ -2991,7 +765,6 @@ def _slow_notice(msg: str, sev: str = "warn", terminal: bool = False) -> None:
             STATE.motion_result = msg
     terminal = terminal or sev == 'err'
     publish_motion_events([dict(text=msg, level=sev, notify=terminal, terminal=terminal)])
-
 
 def _teach_view(message=''):
     if not UI.available:return
@@ -3012,7 +785,6 @@ def _teach_view(message=''):
         UI['teach_station_states'].set_text(json.dumps(points,ensure_ascii=False,indent=2))
     _update_route_overlay()
 
-
 def _teach_map_path():
     with STATE.lock:
         loc=dict(STATE.loc)
@@ -3021,7 +793,6 @@ def _teach_map_path():
     if not path or not os.path.isfile(path):
         raise ValueError('请先选择有效 PCD 地图，再加载或新建路线')
     return path
-
 
 def _teach_context():
     if PROCS.running('execution'):
@@ -3039,7 +810,6 @@ def _teach_context():
     if not path or not os.path.isfile(path):
         raise ValueError('当前定位地图路径不可用')
     return path,(pose[0],pose[1],z,pose[2])
-
 
 def _capture_station_state(after):
     with STATE.lock:
@@ -3062,7 +832,6 @@ def _capture_station_state(after):
         backend=UI['slam_backend'].value,pose=pose,odometry=odom,joints=joints,
         joint_receive_age_s=STATE.age_of('joint_states'),localization=loc,
         prediction=prediction,control=dict(TASK_STATE.feedback)),allow_nan=False))
-
 
 async def teaching_action(action):
     if TASK_STATE.active or TASK_STATE.context is not None:
@@ -3141,7 +910,6 @@ async def teaching_action(action):
     finally:
         TEACH_SESSION.busy=False
 
-
 async def manage_saved_route(action):
     if TEACH_SESSION.busy:return
     if action=='delete' and (TASK_STATE.active or TASK_STATE.context is not None):
@@ -3184,274 +952,11 @@ async def manage_saved_route(action):
     finally:
         TEACH_SESSION.busy=False
 
-
-class RoutePaused(RuntimeError):
-    pass
-
-
-async def _start_owned_motion(method,*args):
-    if TASK_STATE.switching or TASK_STATE.cancel:
-        raise RuntimeError('任务正在结束，请等待停止完成')
-    task_id=args[0] if len(args)==2 else args[2]
-    with STATE.lock:STATE.navigation_task.begin_execution(task_id,time.monotonic())
-    pending=asyncio.create_task(asyncio.to_thread(method,*args))
-    TASK_STATE.pending_spawn=pending
-    try:
-        ok=await asyncio.shield(pending)
-        if not ok:
-            with STATE.lock:STATE.navigation_task.finish('FAILED','执行器启动失败')
-        return ok
-    finally:
-        if pending.done() and TASK_STATE.pending_spawn is pending:
-            TASK_STATE.pending_spawn=None
-
-
-async def _stop_owned_motion(*, emergency: bool = False):
-    pending=TASK_STATE.pending_spawn
-    if pending is not None:
-        if emergency:
-            pending.cancel()
-        else:
-            try:await asyncio.shield(pending)
-            except Exception as exc:push_log('warn',f'启动任务未成功，继续清理：{exc}')
-        if TASK_STATE.pending_spawn is pending:TASK_STATE.pending_spawn=None
-    await asyncio.to_thread(PROCS.stop,'execution')
-
-
-class RouteLocalizationWait(RuntimeError):
-    pass
-
-
-async def _await_route_stable():
-    gate=RecoveryGate(timeout_s=30.)
-    goal_seq=STATE.goal_seq
-    push_log('info','等待定位连续稳定：至少1.2秒及4次新位姿；期间不启动运动')
-    _teach_view('等待定位稳定，机器人保持停车')
-    with STATE.lock:STATE.motion_result='路线等待定位连续稳定，保持停车；稳定后自动重新检查并规划'
-    while True:
-        if STATE.goal_seq!=goal_seq:raise RuntimeError('等待定位期间目标被更改')
-        if PROCS.running('execution'):
-            f=dict(TASK_STATE.feedback)
-            if f.get('state') in ('MANUAL_OVERRIDE','ESTOP'):
-                raise RoutePaused(f'{f["state"]}：等待期间已手动接管或急停')
-            if time.monotonic()-f.get('received_at',0)>3:
-                raise RoutePaused('等待定位期间执行反馈中断')
-        try:
-            _route_live();fresh=True
-        except RouteLocalizationWait:
-            fresh=False
-        with STATE.lock:revision=(getattr(STATE,'control_pose_revision',0) if _route_uses_prediction() else STATE.pose_revision)
-        result=gate.update(time.monotonic(),fresh,revision)
-        if result=='ready':
-            push_log('ok','定位连续稳定，重新检查当前站点并规划')
-            return
-        if result=='timeout':
-            raise RoutePaused('30秒内定位未恢复稳定，保留站点，请检查定位后手动继续')
-        await asyncio.sleep(.1)
-
-
-async def _hold_route_for_localization(reason):
-    push_log('warn',str(reason)+'；停驶等待定位稳定，暂不结束路线')
-    if PROCS.running('execution'):
-        began=time.monotonic()
-        while True:
-            if TASK_STATE.pause:raise RoutePaused('用户暂停')
-            if TASK_STATE.cancel:raise RuntimeError('路线已由用户取消')
-            WORKER.hold_route_motion()
-            f=dict(TASK_STATE.feedback)
-            if f.get('state') in ('MANUAL_OVERRIDE','ESTOP'):
-                raise RoutePaused(f'{f["state"]}：等待期间已手动接管或急停')
-            if f.get('received_at',0)>=began and f.get('state') in ('DISABLED','ARRIVED','SESSION_COMPLETE'):
-                break
-            if time.monotonic()-began>2:
-                raise RoutePaused('2秒内未确认执行器停驶，已取消自动恢复')
-            await asyncio.sleep(.1)
-    await _await_route_stable()
-    await asyncio.to_thread(PROCS.stop,'execution')
-
-
 async def pause_recorded_route():
     if not TASK_STATE.active:return
     TASK_STATE.pause=True
     await asyncio.to_thread(PROCS.stop,'execution')
     push_log('warn','路线暂停已请求，等待停止确认')
-
-
-def _check_route_binding():
-    binding=TASK_STATE.binding
-    if not binding:return
-    path,assets=binding
-    with STATE.lock:current=str(STATE.loc.get('map_path',''))
-    if Path(current).resolve()!=Path(path).resolve():raise RuntimeError('运行期间地图已切换')
-    for filename,size,mtime in assets:
-        info=Path(filename).stat()
-        if (info.st_size,info.st_mtime_ns)!=(size,mtime):raise RuntimeError('运行期间地图或模型文件已变化')
-
-
-def _check_route_goal_gate(goal_id):
-    with STATE.lock:
-        gate = STATE.goal_status
-        if gate.get("goal_id") != goal_id or gate.get("last_goal_accepted") is not False:
-            return
-        reason = gate.get("reason")
-    from navigation_flow import describe_domain
-    raise RoutePaused(f"本站目标未受理：{describe_domain(reason, {'stage': 'goal_gate'})}")
-
-
-async def _wait_route_motion(task_id,target,phase,token=None):
-    # The controller owns physical validity/arrival; GUI only checks task identity,
-    # explicit operator actions and feedback transport. No second pose veto here.
-    began=time.monotonic()
-    goal_id=STATE.plan_goal_ns
-    while True:
-        if TASK_STATE.pause:raise RoutePaused('用户暂停')
-        if TASK_STATE.cancel:raise RuntimeError('用户取消')
-        _check_route_binding()
-        if token is not None and STATE.goal_seq!=token:raise RuntimeError('运行目标已更改')
-        _check_route_goal_gate(goal_id)
-        f=dict(TASK_STATE.feedback);now=time.monotonic()
-        if f.get('task_id')==task_id and f.get('goal_id')==goal_id:
-            if f.get('state')=='ARRIVED':
-                with STATE.lock:
-                    STATE.clear_path_display()
-                return
-            if f.get('state')in('MANUAL_OVERRIDE','ESTOP'):
-                from navigation_flow import describe
-                label='手动接管' if f['state']=='MANUAL_OVERRIDE' else '急停'
-                raise RoutePaused(f'{label}：{describe(f.get("reason",""))}')
-            if f.get('state')in('GOAL_CHANGED','FAILED'):
-                from navigation_flow import describe
-                raise RuntimeError(describe(f.get('reason')) if f.get('reason') else '执行已结束')
-        if now-began>3 and now-f.get('received_at',0)>3:raise RuntimeError('执行反馈中断，无法确认运动状态')
-        if not PROCS.running('execution'):raise RuntimeError('控制器提前退出')
-        await asyncio.sleep(.1)
-
-
-async def _start_route_motion_when_ready(task_id,token=None,executor_authority=False):
-    began=time.monotonic()
-    goal_id=STATE.plan_goal_ns
-    while True:
-        if TASK_STATE.pause:raise RoutePaused('用户暂停')
-        if TASK_STATE.cancel:raise RuntimeError('路线已由用户取消')
-        if token is not None and STATE.goal_seq!=token:raise RuntimeError('运行目标已更改')
-        if executor_authority:
-            _check_route_goal_gate(goal_id)
-        if not PROCS.running('execution'):raise RuntimeError('执行器在初始化期间退出')
-        f=dict(TASK_STATE.feedback)
-        if f.get('task_id')==task_id:
-            if f.get('state') in ('MANUAL_OVERRIDE','ESTOP'):
-                raise RoutePaused(f'启动期间 {f["state"]}')
-            if f.get('state')=='DISABLED' and time.monotonic()-f.get('received_at',0)<1:
-                if not executor_authority or (f.get('goal_id') == goal_id and f.get('start_ready') is True):break
-        if time.monotonic()-began>180:
-            raise RoutePaused('控制器在180秒内未获得有效执行依据；保持未启用，保留站点')
-        await asyncio.sleep(.1)
-    # No commands can be emitted before construction and observer discovery finish.
-    if not executor_authority:
-        await _await_route_stable()
-        _route_live()
-    if token is not None and STATE.goal_seq!=token:raise RuntimeError('运行目标已更改')
-    WORKER.set_route_enabled(True)
-    push_log('info',f'执行器已就绪且定位稳定，启用本次任务 {task_id}')
-
-
-
-def _route_uses_prediction():
-    return isinstance(getattr(STATE,'readiness',{}).get('pose_prediction'),dict)
-
-
-def _route_live():
-    if TASK_STATE.pause:
-        raise RoutePaused('用户暂停')
-    if TASK_STATE.cancel:
-        raise RuntimeError('路线已由用户取消')
-    with STATE.lock:
-        loc=dict(STATE.loc);pose=STATE.pose
-        stamp_age_at_rx=STATE.pose_stamp_age_at_rx
-    if (loc.get('session') != 'tracking' or loc.get('reloc_ok') is not True
-            or loc.get('map_loaded') is not True):
-        raise RuntimeError(f'定位失效：session={loc.get("session")} reloc_ok={loc.get("reloc_ok")}')
-    pose_age=STATE.age_of('pose')
-    status_age=STATE.age_of('loc_status')
-    stamp_age=None if stamp_age_at_rx is None or pose_age is None else stamp_age_at_rx+pose_age
-    # Only the bridge's bounded, timestamp-aware prediction may replace the raw
-    # route pose. Never relabel the old SLAM pose as a fresh measurement.
-    if _route_uses_prediction():
-        bridge_age=STATE.age_of('readiness')
-        bridge=getattr(STATE,'readiness',{})
-        if (bridge_age is None or bridge_age>.75 or
-                bridge.get('status')!='LIVE_SCAN_INPUTS_READY' or
-                bridge.get('body_pose_live_fresh') is not True):
-            raise RouteLocalizationWait('预测位姿链路未就绪或过期，等待稳定')
-        pose=getattr(STATE,'control_pose',None)
-        pose_age=STATE.age_of('body_pose')
-        at_rx=getattr(STATE,'control_pose_stamp_age',None)
-        stamp_age=None if at_rx is None or pose_age is None else at_rx+pose_age
-        status_age=bridge_age
-    valid_control = (control_pose_fresh(stamp_age,pose_age) if _route_uses_prediction()
-                     else pose_age is not None and pose_age<=.5 and stamp_age is not None and -.2<=stamp_age<=.8)
-    if (pose is None or not valid_control
-            or status_age is None or status_age>1.5):
-        detail=lambda age:'无数据' if age is None else f'{age:.3f}s'
-        raise RouteLocalizationWait(f'等待定位：接收间隔={detail(pose_age)}（限0.500s），'
-                                    f'位姿年龄={detail(stamp_age)}（预测控制位姿限0.400s），'
-                                    f'状态间隔={detail(status_age)}（限1.500s）')
-    binding=TASK_STATE.binding
-    if binding:
-        if str(loc.get('map_path',''))!=binding[0]:
-            raise RuntimeError('运行期间地图已切换')
-        for path,size,mtime in binding[1]:
-            info=Path(path).stat()
-            if (info.st_size,info.st_mtime_ns)!=(size,mtime):
-                raise RuntimeError('运行期间地图或安装模型文件已改变')
-    return str(loc.get('map_path','')),pose
-
-
-async def _execute_recorded_route(route,context,speed):
-    from teach_routes import validate,execution_points
-    path,_=_route_live()
-    identity=await asyncio.to_thread(map_identity,path,REPO_ROOT/'config/n01_sensor_geometry.json')
-    validate(route,identity)
-    files=[path, str(REPO_ROOT/'config/n01_sensor_geometry.json')]
-    TASK_STATE.binding=(path,[(p,Path(p).stat().st_size,Path(p).stat().st_mtime_ns)for p in files])
-    points=execution_points(route)
-    task_id='route_'+uuid.uuid4().hex
-    started=False
-    for index in range(context['index'],len(points)):
-        context['index']=index;target=points[index]
-        if TASK_STATE.cancel:raise RuntimeError('用户取消')
-        if TASK_STATE.pause:raise RoutePaused('用户暂停')
-        current=await asyncio.to_thread(map_identity,path,REPO_ROOT/'config/n01_sensor_geometry.json')
-        validate(route,current)
-        label=f'{index+1}/{len(points)} {target["name"]}'
-        _teach_view('路线运行：'+label);push_log('info','路线运行：'+label)
-        # Always use the original recorded pose. Controller translates, aligns
-        # final heading and confirms measured stop; no separate rotation process.
-        WORKER.request_goal(target['x'],target['y'],target['yaw'],'map')
-        token=STATE.goal_seq
-        with STATE.lock:
-            STATE.navigation_task.begin_execution(task_id,time.monotonic())
-            STATE.motion_feedback=MotionFeedback()
-        if not started:
-            TASK_STATE.feedback={}
-            ok=await _start_owned_motion(PROCS.start_navigation_execution,speed,False,task_id,None,True,True)
-            if not ok:raise RuntimeError('导航控制器启动失败')
-            await _start_route_motion_when_ready(task_id,token,executor_authority=True)
-            started=True
-        await _wait_route_motion(task_id,target,'translate',token)
-        push_log('ok','到达并完成朝向、停车确认：'+label)
-        remaining=target['wait_s'] if context['remaining_wait'] is None else context['remaining_wait']
-        end=time.monotonic()+remaining
-        while time.monotonic()<end:
-            if TASK_STATE.pause:raise RoutePaused('用户暂停')
-            if TASK_STATE.cancel:raise RuntimeError('用户取消')
-            _check_route_binding()
-            context['remaining_wait']=max(0.,end-time.monotonic())
-            if TASK_STATE.feedback.get('state')in('MANUAL_OVERRIDE','ESTOP'):raise RoutePaused('停留期间手动接管或急停')
-            await asyncio.sleep(.1)
-        context['remaining_wait']=None;context['index']=index+1
-    return len(points)
-
 
 async def run_recorded_route(resume=False):
     temporary = TEACH_SESSION.active and TEACH_SESSION.source == 'map'
@@ -3510,42 +1015,6 @@ async def run_recorded_route(resume=False):
     TASK_STATE.task=task
     UI.keep_task(task)
 
-
-async def _run_route_mission(route,context,speed):
-    with STATE.lock:
-        STATE.motion_result='路线执行中：先到起点，再按站点顺序移动'
-    message='';success=False;paused=False
-    try:
-        await _await_route_stable()
-        while True:
-            try:
-                count=await _execute_recorded_route(route,context,speed)
-                success=True;message=f'路线完成：{route["name"]}，已依次到达{count}个站点'
-                break
-            except RouteLocalizationWait as exc:
-                await _hold_route_for_localization(exc)
-    except RoutePaused as exc:
-        paused=True;message=f'路线已暂停：{exc}；保留当前站点，点击继续后重新检查并规划'
-    except asyncio.CancelledError:
-        message='路线已取消：执行会话关闭；未跳过当前站点'
-        raise
-    except (RuntimeError,ValueError,OSError,KeyError) as exc:
-        message=f'路线结束：{exc}；未跳过失败站点'
-    finally:
-        await _stop_owned_motion()
-        TASK_STATE.active=False
-        TASK_STATE.binding=None
-        if not paused:TASK_STATE.context=None
-        if TASK_STATE.task is asyncio.current_task():TASK_STATE.task=None
-        with STATE.lock:
-            STATE.motion_result=message
-            STATE.navigation_task.finish('ARRIVED' if success else ('PAUSED' if paused else ('CANCELLED' if TASK_STATE.cancel else 'FAILED')),message)
-            STATE.motion_feedback.terminal=True
-        _teach_view(message)
-        push_log('ok' if success else 'err',message)
-        if not paused:publish_motion_events([dict(text=message,level='ok' if success else 'err',notify=True,terminal=True)])
-
-
 def build_teaching_panel():
     with ui.element('div').classes('w-full sub-panel p-2.5 flex flex-col gap-2').bind_visibility_from(
             UI['navigation_mode'], 'value', backward=lambda v: v in ('手动记录路线', '地图巡航路线')):
@@ -3602,7 +1071,6 @@ def build_teaching_panel():
                     UI['teach_station_states'] = ui.label('[]').classes(
                         'text-[11px] font-mono whitespace-pre-wrap max-h-40 overflow-auto w-full')
         _teach_view()
-
 
 async def start_navigation_motion() -> None:
     if PROCS.running('desk') and PROCS.desk_mode in ('mapping', 'fast_lio_mapping'):
@@ -3676,7 +1144,6 @@ async def start_navigation_motion() -> None:
     _slow_notice(f"已请求导航运行，最大 {speed:.3f} m/s，CBF={'开启' if cbf_enabled else '关闭（仅 SCAN）'}，等待执行反馈" if ok else "导航运行启动失败；查看日志",
                  "ok" if ok else "err")
 
-
 async def apply_navigation_speed() -> None:
     try:
         speed=float(UI['slow_speed'].value if UI.get('slow_speed') else STATE.nav_speed_mps)
@@ -3735,7 +1202,6 @@ async def stop_navigation_motion() -> None:
     if not had_owner and not paused:
         _slow_notice('本次执行已取消：'+message, 'warn', terminal=True)
 
-
 async def change_navigation_mode(mode):
     if mode==TASK_STATE.mode:return
     if TASK_STATE.switching:return
@@ -3751,7 +1217,6 @@ async def change_navigation_mode(mode):
         push_log('err',f'模式切换未完成：{exc}')
     finally:
         TASK_STATE.switching=False
-
 
 async def _prompt_save_posterior_map(posterior_grid, source_pcd: str, base_grid, base_boundary, ground_plane, ground_xy, drift_events: int = 0) -> None:
     """After stopping navigation, let the operator choose to save the updated posterior map or skip."""
@@ -3815,7 +1280,6 @@ async def _prompt_save_posterior_map(posterior_grid, source_pcd: str, base_grid,
         err = f"保存后验地图失败：{exc}"
         push_log("err", err)
         notify_user(err, type="negative")
-
 
 async def navigation_action(action: str) -> None:
     env_extra = None
@@ -3947,10 +1411,10 @@ async def navigation_action(action: str) -> None:
     if ok and action == "stop" and stop_posterior_snapshot is not None:
         await _prompt_save_posterior_map(*stop_posterior_snapshot)
 
-
 async def guarded_navigation_action(action: str):
+    if action == 'start':
+        return await run_with_busy_guard('navigation', _start_with_fresh_census, navigation_action, action)
     return await run_with_busy_guard('navigation', navigation_action, action)
-
 
 async def stop_managed_all() -> None:
     await asyncio.to_thread(PROCS.stop, "execution")
@@ -3968,7 +1432,6 @@ async def stop_managed_all() -> None:
             if entered:
                 UI["mg_mode"].value = "定位 desk"
 
-
 async def confirm_stop_managed_all() -> bool:
     """Confirm the global low-frequency shutdown before touching any lifecycle."""
     if not await _confirm("停止全部 GUI 托管模块？建图会先尝试保存，导航与可视化将停止。"):
@@ -3985,6 +1448,28 @@ def _reviewed_execution_inputs():
     return (health_age is not None and health_age<=1.
             and reviewed_path_continuity(health,path_ok))
 
+def _navigation_pill(moving, ready, mode):
+    if moving:
+        return "MOVING", "bg-cyan-950 border-cyan-600 text-cyan-200"
+    if ready is True:
+        return "READY", "bg-emerald-950 border-emerald-600 text-emerald-200"
+    if ready is None:
+        return ("建图不适用" if mode == "mapping" else "未启动",
+                "bg-slate-900 border-slate-600 text-slate-300")
+    return "BLOCKED", "bg-red-950 border-red-600 text-red-200"
+
+def _localization_match(loc, mode):
+    if mode == "mapping":
+        return "建图模式（未启用定位）", MUTED
+    ok = bool(loc.get("reloc_ok"))
+    label = "已收敛" if ok else "未收敛"
+    try:
+        fitness = float(loc.get("reloc_fitness"))
+    except (TypeError, ValueError):
+        return label, COL_OK if ok else COL_WARN
+    profile = active_profile()
+    color = COL_OK if ok else (COL_ERR if fitness > profile.convergence_threshold else COL_WARN)
+    return f"{label} · {format_metric(profile, fitness)}", color
 
 def _nav_ready_state() -> bool | None:
     """navigation_ready 是 nav runtime 的 4 Hz 心跳；心跳停下后缓存值不能再当 READY。"""
@@ -3995,18 +1480,12 @@ def _nav_ready_state() -> bool | None:
         return None
     return value
 
-
 def refresh_lifecycle() -> None:
     if not UI.get("life_loc"):
         return
     with STATE.lock:
         loc = dict(STATE.loc); mapping = dict(STATE.mapping)
-    loc_running = STATE.loc_node_up or (
-        PROCS.desk_mode == "fast_lio_loc"
-        and PROCS.running("desk"))
-    map_running = STATE.map_node_up or (
-        PROCS.desk_mode == "fast_lio_mapping"
-        and PROCS.running("desk"))
+    loc_running, map_running = _slam_running()
     loc_state = loc.get("session", "—")
     _set(UI["life_loc"], f"{'运行' if loc_running else '停止'} / {loc_state}",
          COL_OK if loc_running else COL_IDLE)
@@ -4017,7 +1496,6 @@ def refresh_lifecycle() -> None:
          "READY" if nav_ready is True else ("BLOCKED" if nav_ready is False else "—"),
          COL_OK if nav_ready is True else (COL_ERR if nav_ready is False else MUTED))
 
-
 def _x_display_works(display: str):
     """Actually probe an X display; DISPLAY being set is not enough."""
     try:
@@ -4027,7 +1505,6 @@ def _x_display_works(display: str):
         return cp.returncode == 0
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return None
-
 
 def _display_info() -> tuple[str, bool, bool]:
     """返回 (说明, 是否可尝试启动, 是否使用 :0 兜底)。
@@ -4061,9 +1538,7 @@ def _display_info() -> tuple[str, bool, bool]:
     return ("无可用 X/Wayland 显示，RViz2 原生窗口无法弹出；"
             "请在桌面终端设置 DISPLAY/XAUTHORITY，或使用 Foxglove"), False, False
 
-
 KILL_OPTIONS = {f"/{k}": k for k in sorted(NODE_EXEC_HINTS)}
-
 
 # ---------------------------------------------------------------------------
 # 动作
@@ -4078,7 +1553,6 @@ async def _confirm(message: str) -> bool:
     dlg.open()
     return bool(await dlg)
 
-
 UI_EVENTS: queue.Queue = queue.Queue()
 
 # UI event handlers are scheduled as independent tasks by NiceGUI.  Keep one
@@ -4086,7 +1560,6 @@ UI_EVENTS: queue.Queue = queue.Queue()
 # same owned process group.  The guarded entry points below always release the
 # key, including when the operation raises.
 _ACTION_BUSY: set[str] = set()
-
 
 def _set_action_buttons_enabled(key: str, enabled: bool) -> None:
     button_keys = {
@@ -4102,7 +1575,6 @@ def _set_action_buttons_enabled(key: str, enabled: bool) -> None:
         except (AttributeError, KeyError, RuntimeError, asyncio.CancelledError):
             pass
 
-
 async def run_with_busy_guard(key: str, operation, *args, **kwargs):
     """Run one async UI lifecycle operation at a time and always release it."""
     if key in _ACTION_BUSY:
@@ -4115,7 +1587,6 @@ async def run_with_busy_guard(key: str, operation, *args, **kwargs):
     finally:
         _ACTION_BUSY.discard(key)
         _set_action_buttons_enabled(key, True)
-
 
 def run_with_sync_busy_guard(key: str, operation, *args, **kwargs):
     """Synchronous counterpart used by immediate map-alignment actions."""
@@ -4130,14 +1601,12 @@ def run_with_sync_busy_guard(key: str, operation, *args, **kwargs):
         _ACTION_BUSY.discard(key)
         _set_action_buttons_enabled(key, True)
 
-
 def _status_cb(ok, text) -> None:
     """工作线程回调：只入队，不直接碰 UI 元素。"""
     if ok is None:
         UI_EVENTS.put(str(text))
     else:
         UI_EVENTS.put(f"{'成功' if ok else '失败'}: {text}")
-
 
 async def srv_click(name: str) -> None:
     if not STATE.ros_ready:
@@ -4162,7 +1631,6 @@ async def srv_click(name: str) -> None:
             return
     WORKER.call_service(name, desc, _status_cb)
 
-
 def _service_button(name: str, desc: str) -> None:
     """Visible feedback for service buttons; never silently no-op."""
     leaf = name.rsplit("/", 1)[-1]
@@ -4170,7 +1638,6 @@ def _service_button(name: str, desc: str) -> None:
     if UI.get("loc_svc_result"):
         _set(UI["loc_svc_result"], f"已请求：{desc}", COL_WARN)
     WORKER.call_service(leaf, desc, _status_cb)
-
 
 def request_enter_tracking() -> None:
     """Refuse locally while relocalization is not matched, with a visible reason."""
@@ -4181,26 +1648,26 @@ def request_enter_tracking() -> None:
         loc = dict(STATE.loc)
     ok = loc.get("reloc_ok")
     fit = loc.get("reloc_fitness")
-    if ok is not True or fit is None or float(fit) > FITNESS_THRESHOLD:
-        msg = (f"进入跟踪被拒绝：reloc_ok={ok}, fitness="
-               f"{'—' if fit is None else f'{float(fit):.5f}'}，阈值 {FITNESS_THRESHOLD}。"
+    profile = active_profile()
+    threshold = profile.convergence_threshold
+    if ok is not True or fit is None or float(fit) > threshold:
+        msg = (f"进入跟踪被拒绝：reloc_ok={ok}, {profile.metric_name}="
+               f"{'—' if fit is None else f'{float(fit):.5f}'}，阈值 {threshold}。"
                "请先修正初始位姿/地图并等待重定位匹配。")
         if UI.get("loc_track_result"):
             _set(UI["loc_track_result"], msg, COL_ERR)
         push_log("warn", msg)
         notify_user(msg, type="warning")
         return
+    if not profile.has_vendor_services:
+        msg = f"FAST-LIO2 已自动进入 tracking（RMSE={float(fit):.5f} m）"
+        if UI.get("loc_track_result"):
+            _set(UI["loc_track_result"], msg, COL_OK)
+        notify_user(msg, type="positive")
+        return
     if UI.get("loc_track_result"):
         _set(UI["loc_track_result"], "重定位已通过，正在进入跟踪…", COL_OK)
-    backend = (UI["slam_backend"].value
-               if UI.get("slam_backend") else BACKEND_VENDOR)
-    if backend == BACKEND_FAST_LIO:
-        # The FAST-LIO adapter publishes tracking immediately after ICP succeeds;
-        # it deliberately has no vendor enter_tracking service.
-        notify_user("FAST-LIO2 ICP 已通过，适配器已自动进入 tracking", type="positive")
-        return
     WORKER.call_service("enter_tracking", "进入跟踪", _status_cb)
-
 
 def send_initialpose() -> None:
     if not STATE.ros_ready:
@@ -4211,7 +1678,6 @@ def send_initialpose() -> None:
     yaw = math.radians(UI["ip_yaw"].value or 0.0)
     WORKER.request_initialpose(float(x), float(y), float(yaw), UI["ip_frame"].value)
     UI["ip_result"].set_text("已排队发布")
-
 
 def _prior_alignment_can_apply(scene, odom):
     scene_age = STATE.age_of("scene_status")
@@ -4236,7 +1702,6 @@ def _prior_alignment_can_apply(scene, odom):
         and abs(float(feedback.get("cmd_linear_x", 0.) or 0.)) < .01
         and abs(float(feedback.get("cmd_angular_z", 0.) or 0.)) < .01
     )
-
 
 def quick_align_to_prior() -> None:
     """One-click fast scan-to-prior alignment using GridMap's 2-D correlative matcher."""
@@ -4288,341 +1753,131 @@ def quick_align_to_prior() -> None:
     push_log("ok", msg)
     notify_user(msg, type="positive")
 
-
 def guarded_quick_align_to_prior():
     return run_with_sync_busy_guard('quick_align', quick_align_to_prior)
 
-
-_AUTO_ALIGN_STATE = {"drift_since": 0.0, "last_sent": 0.0}
 _LAST_POSE_STORE = LastPoseStore(
     Path(os.environ.get("N01_RUNTIME_ROOT", str(REPO_ROOT.parent / "n01_runtime"))) / "last_known_pose.json"
 )
-_AUTO_RELOC_STATE = {"running": False, "last_saved_s": 0.0}
 
+def _backend_coordinator_step() -> None:
+    mode = effective_session_mode()
+    COORDINATOR.persist_last_reliable_pose(
+        STATE, mode, _LAST_POSE_STORE, _active_fitness_threshold(), loc_converged)
+    COORDINATOR.maybe_auto_align_to_prior(
+        STATE, mode, _prior_alignment_can_apply, WORKER.request_initialpose, push_log)
+    COORDINATOR.maybe_auto_sync_nav_context(STATE, mode, _fit_nav_ground, push_log)
 
 def _persist_last_reliable_pose() -> None:
-    """Periodically save the last reliable tracking pose for Tier-1 auto-relocalization."""
-    if effective_session_mode() != "localization":
-        return
-    now = time.monotonic()
-    if now - _AUTO_RELOC_STATE["last_saved_s"] < 5.0:
-        return
-    with STATE.lock:
-        loc = dict(STATE.loc)
-        scene = dict(getattr(STATE, "scene_status", {}) or {})
-        pose = getattr(STATE, "control_pose", None) or STATE.pose
-    if pose is None or str(loc.get("session", "")).lower() != "tracking":
-        return
-    if scene.get("posterior_write_frozen") is True:
-        return
-    if not loc_converged(loc, FITNESS_THRESHOLD):
-        return
-    map_path = ""
-    if UI.get("map_path") and UI["map_path"].value:
-        map_path = str(UI["map_path"].value).strip()
-    elif UI.get("nav_pcd") and UI["nav_pcd"].value:
-        map_path = str(UI["nav_pcd"].value).strip()
-    if not map_path:
-        return
-    if _LAST_POSE_STORE.save(map_path, float(pose[0]), float(pose[1]), float(pose[2])):
-        _AUTO_RELOC_STATE["last_saved_s"] = now
-
+    fallback = ''
+    if getattr(UI, 'available', True):
+        fallback = getattr(UI.get('map_path'), 'value', '') or getattr(UI.get('nav_pcd'), 'value', '')
+    COORDINATOR.persist_last_reliable_pose(
+        STATE, effective_session_mode(), _LAST_POSE_STORE, _active_fitness_threshold(), loc_converged,
+        fallback_map_path=fallback)
 
 def _maybe_auto_align_to_prior() -> None:
-    """Safely auto-publish fast scan-to-prior alignment when stationary and strongly drifted."""
-    _persist_last_reliable_pose()
-    if not UI.available or not STATE.ros_ready:
-        _AUTO_ALIGN_STATE["drift_since"] = 0.0
-        return
-    if UI.get("auto_align_on") and not UI["auto_align_on"].value:
-        _AUTO_ALIGN_STATE["drift_since"] = 0.0
-        return
-    now = time.monotonic()
-    if now - _AUTO_ALIGN_STATE["last_sent"] < 15.0:
-        return
-    with STATE.lock:
-        _raw_sc = getattr(STATE, "scene_status", None)
-        sc = dict(_raw_sc) if isinstance(_raw_sc, dict) else {}
-        pose = STATE.pose
-        odom = getattr(STATE, "odom_snapshot", None)
-    if pose is None or not _prior_alignment_can_apply(sc, odom):
-        _AUTO_ALIGN_STATE["drift_since"] = 0.0
-        return
-    corr = sc.get("align_correction_xyyaw")
-    ready = bool(sc.get("align_suggestion_ready", False))
-    raw_inl = float(sc.get("prior_inlier_ratio", 1.0) or 0.0)
-    aln_inl = float(sc.get("aligned_inlier_ratio", raw_inl) or 0.0)
-    if not (ready and isinstance(corr, (list, tuple)) and len(corr) >= 3):
-        _AUTO_ALIGN_STATE["drift_since"] = 0.0
-        return
-    dx, dy, dyaw = float(corr[0]), float(corr[1]), float(corr[2])
-    shift = math.hypot(dx, dy)
-    high_conf_drift = (
-        raw_inl < 0.45
-        and aln_inl >= 0.65
-        and (aln_inl - raw_inl) >= 0.20
-        and shift <= 1.25 and abs(dyaw) <= 0.32
-        and (shift >= 0.18 or abs(dyaw) >= 0.087)
-    )
-    if not high_conf_drift:
-        _AUTO_ALIGN_STATE["drift_since"] = 0.0
-        return
-    if _AUTO_ALIGN_STATE["drift_since"] <= 0.0:
-        _AUTO_ALIGN_STATE["drift_since"] = now
-        return
-    if now - _AUTO_ALIGN_STATE["drift_since"] < 2.5:
-        return
-    _AUTO_ALIGN_STATE["drift_since"] = 0.0
-    _AUTO_ALIGN_STATE["last_sent"] = now
-    nx = float(pose[0]) + dx
-    ny = float(pose[1]) + dy
-    nyaw = math.atan2(math.sin(float(pose[2]) + dyaw), math.cos(float(pose[2]) + dyaw))
-    if UI.get("ip_x"):
-        UI["ip_x"].value = round(nx, 3)
-    if UI.get("ip_y"):
-        UI["ip_y"].value = round(ny, 3)
-    if UI.get("ip_yaw"):
-        UI["ip_yaw"].value = round(math.degrees(nyaw), 1)
-    frame = UI["ip_frame"].value if UI.get("ip_frame") else "map"
-    WORKER.request_initialpose(nx, ny, nyaw, frame)
-    msg = (
-        f"检测到静止漂移，已提交自动重定位初值：Δ=({dx:+.2f}m, {dy:+.2f}m, {math.degrees(dyaw):+.1f}°) · "
-        f"重合率 {raw_inl * 100:.0f}%→{aln_inl * 100:.0f}%"
-    )
-    if UI.get("ip_result"):
-        UI["ip_result"].set_text(msg)
-    push_log("ok", msg)
-    notify_user(msg, type="positive")
+    COORDINATOR.maybe_auto_align_to_prior(
+        STATE, effective_session_mode(), _prior_alignment_can_apply, WORKER.request_initialpose, push_log)
 
+FAST_LIO_RMSE_THRESHOLD = FAST_LIO_PROFILE.convergence_threshold
+
+def _clear_fast_status_locked():
+    STATE.fast_lio_relocalization = {}
+    STATE.recv_t.pop("fast_lio_relocalization", None)
+
+def _observed_nodes():
+    return {row["name"] for row in getattr(STATE, "node_rows", ())
+            if row.get("count", 1) and row.get("name")}
+
+_selected_backend = BACKEND_VENDOR
+
+def _backend_changed(event):
+    global _selected_backend
+    if ui_callback_allowed("slam-backend"):
+        _selected_backend = event.value
+        refresh_backend_descriptions()
+
+def active_backend() -> str:
+    selected = _selected_backend
+    if getattr(UI, "available", True):
+        selected = getattr(UI.get("slam_backend"), "value", selected)
+    age = getattr(STATE, "age_of", lambda key: None)("fast_lio_relocalization")
+    return resolve_runtime_backend(
+        getattr(PROCS, "desk_mode", ""), getattr(PROCS, "running", lambda key: False)("desk"),
+        _observed_nodes(), age is not None and age <= 4.0,
+        getattr(STATE, "loc_node_up", False), getattr(STATE, "map_node_up", False),
+        "fast_lio" if selected in (BACKEND_FAST_LIO, "fast_lio") else "vendor")
+
+def active_profile() -> BackendProfile:
+    return profile_for(active_backend())
+
+def _slam_running():
+    profile = active_profile()
+    names = _observed_nodes()
+    desk = PROCS.desk_mode if PROCS.running("desk") else ""
+    loc = bool(names.intersection(profile.loc_nodes))
+    mapping = bool(names.intersection(profile.map_nodes))
+    if profile.id == "fast_lio":
+        # The frontend also runs during localization and the adapter in both modes.
+        mode = effective_session_mode()
+        if not mode and mapping:
+            mode = "localization" if "/n01_fast_lio_relocalizer" in names else "mapping"
+        loc = loc and mode != "mapping"
+        mapping = mapping and mode != "localization"
+    return (STATE.loc_node_up or loc or desk in ("loc", "fast_lio_loc"),
+            STATE.map_node_up or mapping or desk in ("mapping", "fast_lio_mapping"))
+
+def _active_fitness_threshold() -> float:
+    return active_profile().convergence_threshold
 
 def _fast_lio_backend_selected() -> bool:
-    if PROCS.desk_mode == "fast_lio_loc":
-        return True
-    try:
-        return bool(UI.get("slam_backend") and UI["slam_backend"].value == BACKEND_FAST_LIO)
-    except (AttributeError, KeyError, TypeError):
-        return False
+    return active_profile().id == "fast_lio"
 
+def _mission_notice(msg, level):
+    kind = {"success": "positive", "error": "negative"}.get(level, level)
+    notify_user(msg, type=kind)
 
-def _fast_lio_status_text(status: dict) -> str:
-    state = str(status.get("state") or "WAITING")
-    fitness = status.get("fitness")
-    rmse = status.get("inlier_rmse")
-    fit_text = "—" if fitness is None else f"{float(fitness) * 100:.1f}%"
-    rmse_text = "—" if rmse is None else f"{float(rmse) * 100:.1f} cm"
-    return f"{state} · 重合率 {fit_text} · RMSE {rmse_text}"
+def _report_localization(msg, level):
+    color = {"warning": COL_WARN, "success": COL_OK, "error": COL_ERR}[level]
+    if UI.get("ip_result"):
+        UI["ip_result"].set_text(msg)
+    if UI.get("loc_track_result"):
+        _set(UI["loc_track_result"], msg, color)
 
+def _report_candidate(cand):
+    frame = UI["ip_frame"].value if UI.get("ip_frame") else "map"
+    for key, value in (("ip_x", round(cand.x, 3)), ("ip_y", round(cand.y, 3)),
+                       ("ip_yaw", round(math.degrees(cand.yaw), 1))):
+        if UI.get(key):
+            UI[key].value = value
+    return frame
 
-async def _wait_for_fast_lio_valid(timeout_s: float, since: float = 0.0) -> dict | None:
-    deadline = time.monotonic() + max(0.3, float(timeout_s))
-    while time.monotonic() < deadline:
-        with STATE.lock:
-            status = dict(getattr(STATE, "fast_lio_relocalization", {}) or {})
-        if (bool(status.get("valid"))
-                and float(status.get("received_at", 0.0) or 0.0) >= since):
-            return status
-        await asyncio.sleep(0.10)
-    return None
+configure_mission_backend(MissionBackendRuntime(
+    get_state=lambda: STATE, get_task=lambda: TASK_STATE,
+    get_processes=lambda: PROCS, get_worker=lambda: WORKER,
+    repo_root=REPO_ROOT, transform_path=STATIC_TF_PARAMS,
+    push_log=lambda level, msg: push_log(level, msg),
+    route_status=lambda msg: _teach_view(msg),
+    publish_motion_events=lambda events: publish_motion_events(events),
+    active_backend=lambda: active_backend(), active_profile=lambda: active_profile(),
+    get_map_path=lambda: str((UI["map_path"].value if UI.get("map_path") else "") or "").strip(),
+    get_pose_store=lambda: _LAST_POSE_STORE,
+    get_saved_route=lambda: TEACH_SESSION.loaded,
+    get_grid=lambda: _GRID_BASE_PTS.get("base_grid"),
+    load_grid=lambda path: load_occupancy_base_for_pcd(path),
+    report_candidate=_report_candidate, report_localization=_report_localization,
+    notice=_mission_notice,
+))
 
-
-async def _capture_body_scan_2d(timeout_s: float = 1.5) -> np.ndarray:
-    """Capture one fresh sensor-frame lidar scan on demand (zero steady-state overhead)."""
-    with STATE.lock:
-        STATE.auto_reloc_scan_xyz = None
-        STATE.auto_reloc_scan_frame = ""
-        STATE.auto_reloc_capture_scan = True
-    deadline = time.monotonic() + timeout_s
-    xyz = None
-    frame = ""
-    while time.monotonic() < deadline:
-        with STATE.lock:
-            if STATE.auto_reloc_scan_xyz is not None:
-                xyz = STATE.auto_reloc_scan_xyz
-                frame = STATE.auto_reloc_scan_frame
-                break
-        await asyncio.sleep(0.08)
-    with STATE.lock:
-        STATE.auto_reloc_capture_scan = False
-    if xyz is None or len(xyz) == 0:
-        return np.zeros((0, 2), dtype=np.float32)
-    pts = np.asarray(xyz, dtype=np.float32).copy()
-    # Raw captures are in the lidar/livox frame. Apply the complete calibrated
-    # rigid transform before extracting the base-frame wall slice.
-    if "lidar" in frame.lower() or "livox" in frame.lower() or not frame:
-        pts = transform_lidar_points_to_base(pts)
-    return extract_wall_slice_2d(pts, z_min=-0.45, z_max=1.35)
-
-
-async def _ensure_relocalization_session(
-    feedback_cb, *, after_load: bool, timeout_s: float = 3.5,
-) -> tuple[bool, str]:
-    """Start native full-map search unless the session is already active."""
-    with STATE.lock:
-        loc0 = dict(STATE.loc)
-    session = str(loc0.get("session", "") or "").strip().lower()
-    if session == "relocalization" or (after_load and session == "tracking"):
-        return True, session
-
-    svc_key = "enter_relocalization" if session == "tracking" else "activate_localization"
-    svc_label = "进入重定位" if svc_key == "enter_relocalization" else "开始重定位"
-    feedback_cb(f"当前定位会话为「{session or 'idle'}」，正在自动{svc_label}…", COL_WARN)
-
-    loop = asyncio.get_running_loop()
-    done: asyncio.Future = loop.create_future()
-
-    def _on_svc(ok: bool, text: str) -> None:
-        def _finish() -> None:
-            if not done.done():
-                done.set_result((bool(ok), str(text or "")))
-        loop.call_soon_threadsafe(_finish)
-
-    WORKER.call_service(svc_key, f"自动{svc_label}", _on_svc)
-    try:
-        ok, text = await asyncio.wait_for(done, timeout=max(1.0, float(timeout_s)))
-    except asyncio.TimeoutError:
-        return False, f"自动{svc_label}服务超时（>{timeout_s:.1f}s），请检查定位节点状态。"
-    if not ok:
-        return False, f"自动{svc_label}失败：{text}"
-
-    deadline = time.monotonic() + max(0.5, float(timeout_s))
-    while time.monotonic() < deadline:
-        with STATE.lock:
-            cur_session = str(STATE.loc.get("session", "") or "").strip().lower()
-        if cur_session == "relocalization" or (session != "tracking" and cur_session == "tracking"):
-            return True, cur_session
-        await asyncio.sleep(0.10)
-    return False, f"已调用{svc_label}但未进入重定位会话（当前：{cur_session or 'unknown'}），请检查地图是否已加载。"
-
-
-async def run_auto_relocalization(auto_enter_tracking: bool = True, *, after_load: bool = False) -> bool:
-    """Dispatch search. Engines own tracking transitions, auto_enter_tracking is kept for callers."""
-    if _AUTO_RELOC_STATE["running"]:
-        notify_user("自动重定位正在运行中…", type="info")
-        return False
-    if PROCS.desk_mode in ("mapping", "fast_lio_mapping") and PROCS.running("desk"):
-        notify_user("请先结束建图，再启动定位并重定位", type="info")
-        return False
-    if not STATE.ros_ready:
-        notify_user("ROS 未连接，无法自动重定位", type="negative")
-        return False
-
-    _AUTO_RELOC_STATE["running"] = True
-    try:
-        def _safe_notify(msg: str, **kw) -> None:
-            try:
-                notify_user(msg, **kw)
-            except RuntimeError:
-                pass
-
-        def _feedback(msg: str, color: str = COL_WARN) -> None:
-            if UI.get("ip_result"):
-                UI["ip_result"].set_text(msg)
-            if UI.get("loc_track_result"):
-                _set(UI["loc_track_result"], msg, color)
-            push_log("info", msg)
-
-        def _send_cand(cand) -> None:
-            frame = UI["ip_frame"].value if UI.get("ip_frame") else "map"
-            if UI.get("ip_x"):
-                UI["ip_x"].value = round(cand.x, 3)
-            if UI.get("ip_y"):
-                UI["ip_y"].value = round(cand.y, 3)
-            if UI.get("ip_yaw"):
-                UI["ip_yaw"].value = round(math.degrees(cand.yaw), 1)
-            WORKER.request_initialpose(cand.x, cand.y, cand.yaw, frame)
-
-        if _fast_lio_backend_selected():
-            with STATE.lock:
-                fast_status = dict(getattr(STATE, "fast_lio_relocalization", {}) or {})
-            if bool(fast_status.get("valid")):
-                msg = "FAST-LIO2 定位已锁定：" + _fast_lio_status_text(fast_status)
-                _feedback(msg, COL_OK)
-                _safe_notify(msg, type="positive")
-                return True
-
-            state = str(fast_status.get("state") or "WAITING")
-            _feedback(f"FAST-LIO2 尚未锁定（{state}），启动占据栅格全图粗匹配…")
-            map_path = str((UI["map_path"].value if UI.get("map_path") else "") or "").strip()
-            base_layer = _GRID_BASE_PTS.get("base_grid")
-            if base_layer is None and map_path and os.path.isfile(map_path):
-                try:
-                    base_layer, _ = await asyncio.to_thread(load_occupancy_base_for_pcd, map_path)
-                except Exception:
-                    base_layer = None
-            if base_layer is None:
-                with STATE.lock:
-                    base_layer = getattr(STATE, "global_grid", None) or getattr(STATE, "ref_grid", None)
-            scan_xy = await _capture_body_scan_2d(1.5)
-            if base_layer is None:
-                msg = "FAST-LIO2 自动重定位缺少地图占据栅格，请手动点选初始位姿。"
-                _feedback(msg, COL_ERR)
-                _safe_notify(msg, type="warning")
-                return False
-            if len(scan_xy) < 16:
-                msg = "未收到足够 FAST-LIO2 机体系激光点云，请检查点云链路或手动点选初始位姿。"
-                _feedback(msg, COL_ERR)
-                _safe_notify(msg, type="warning")
-                return False
-            grid_data, ox, oy, ores = base_layer[:4]
-            res = await asyncio.to_thread(
-                global_scan_search_2d, grid_data, float(ox), float(oy), float(ores), scan_xy)
-            if res.ambiguous:
-                msg = (f"FAST-LIO2 粗匹配存在走廊/环境歧义（{res.best_inlier*100:.0f}% vs "
-                       f"{res.second_distinct_inlier*100:.0f}%），请手动点选初始位姿。")
-                _feedback(msg, COL_ERR)
-                _safe_notify(msg, type="warning")
-                return False
-            for idx, cand in enumerate(res.candidates, 1):
-                _feedback(
-                    f"FAST-LIO2 候选 {idx}/{len(res.candidates)}：({cand.x:.2f}, {cand.y:.2f}, "
-                    f"{math.degrees(cand.yaw):.0f}°)，等待 ICP 验证…")
-                sent_at = time.monotonic()
-                _send_cand(cand)
-                locked = await _wait_for_fast_lio_valid(2.5, since=sent_at)
-                if locked is not None:
-                    msg = "FAST-LIO2 自动重定位成功：" + _fast_lio_status_text(locked)
-                    _feedback(msg, COL_OK)
-                    _safe_notify(msg, type="positive")
-                    return True
-            msg = "FAST-LIO2 候选均未通过 ICP，请移动 1–2 米或手动点选初始位姿。"
-            _feedback(msg, COL_ERR)
-            _safe_notify(msg, type="warning")
-            return False
-
-        ready_reloc, reloc_detail = await _ensure_relocalization_session(_feedback, after_load=after_load)
-        if not ready_reloc:
-            _feedback(reloc_detail, COL_ERR)
-            _safe_notify(reloc_detail, type="negative")
-            return False
-
-        if reloc_detail == "tracking":
-            _feedback("定位引擎已进入跟踪", COL_OK)
-        else:
-            _feedback("已由定位引擎执行全图自动重定位，收敛后自动进入跟踪…")
-        return True
-    except Exception as exc:  # noqa: BLE001
-        err_msg = f"自动重定位异常：{type(exc).__name__}: {exc}"
-        if UI.get("ip_result"):
-            UI["ip_result"].set_text(err_msg)
-        if UI.get("loc_track_result"):
-            _set(UI["loc_track_result"], err_msg, COL_ERR)
-        push_log("err", err_msg)
-        try:
-            notify_user(err_msg, type="negative")
-        except RuntimeError:
-            pass
-        return False
-    finally:
-        _AUTO_RELOC_STATE["running"] = False
-
+async def run_auto_relocalization(auto_enter_tracking=True, *, after_load=False) -> bool:
+    return await mission_backend.run_auto_relocalization(auto_enter_tracking, after_load=after_load)
 
 async def _on_auto_reloc_click() -> None:
     await run_auto_relocalization(auto_enter_tracking=True)
 
-
 async def _auto_reloc_after_load() -> None:
     await run_auto_relocalization(after_load=True)
-
 
 def rsp_unavailable_message(snapshot):
     processes=[p for p in snapshot if 'robot_state_publisher' in p.get('cmd','')]
@@ -4633,7 +1888,6 @@ def rsp_unavailable_message(snapshot):
                 '保持“不启动 SLAM 的 RSP”勾选，避免重复模型。')
     return ('未发现底盘 RSP 进程，请先从桌面入口启动底盘并等待 ROS 节点与传感器 TF 就绪。'
             '保持“不启动 SLAM 的 RSP”勾选；GUI 不会补起第二套模型。')
-
 
 async def start_desk() -> bool | None:
     """Start the selected desk; lifecycle_start_slam owns the result toast."""
@@ -4702,120 +1956,21 @@ async def start_desk() -> bool | None:
             return False
     return None
 
-
-def _finalize_saved_map_pcd(src_pcd_path: str, saved_xy, saved_body_z,
-                              *, slam_tracking_frame: str = 'lidar_link',
-                              archive_dir: Path | None = None,
-                              archive_prefix: str = '',
-                              clean_pcd: bool = False,
-                              clean_voxel_m: float | None = None):
-    """Archive a saved mapping PCD into its own subfolder, fit ground, and export 2D grid."""
-    src_pcd = Path(src_pcd_path)
-    if archive_dir is not None and archive_prefix:
-        stem = f"{archive_prefix}_{time.strftime('%Y%m%d_%H%M%S')}"
-        bundle_dir = archive_dir / stem
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        dst_pcd = bundle_dir / f"{stem}.pcd"
-        try:
-            shutil.copy2(str(src_pcd), str(dst_pcd))
-            src_pcd = dst_pcd
-        except OSError as exc:
-            push_log('warn', f'PCD 归档到独立子目录失败，保留原路径：{exc}')
-    elif src_pcd.parent.name != src_pcd.stem:
-        bundle_dir = src_pcd.parent / src_pcd.stem
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        dst_pcd = bundle_dir / src_pcd.name
-        try:
-            shutil.move(str(src_pcd), str(dst_pcd))
-            src_pcd = dst_pcd
-        except OSError as exc:
-            push_log('warn', f'PCD 归档到独立子目录失败，保留原路径：{exc}')
-    path = str(src_pcd)
-    pcd_cleaning = None
-    if clean_pcd:
-        try:
-            cleaner = REPO_ROOT / 'scripts' / 'clean_map_pcd.py'
-            cmd = [sys.executable, str(cleaner), '--pcd', path]
-            if clean_voxel_m is not None:
-                cmd.extend(['--voxel', str(clean_voxel_m)])
-            cp_clean = subprocess.run(
-                cmd,
-                cwd=str(REPO_ROOT), capture_output=True, text=True,
-                timeout=120, check=False)
-            if cp_clean.returncode == 0:
-                try:
-                    pcd_cleaning = json.loads((cp_clean.stdout or "").strip())
-                    if not isinstance(pcd_cleaning, dict):
-                        pcd_cleaning = None
-                except (TypeError, ValueError):
-                    pcd_cleaning = None
-                push_log('ok', f'建图点云已自动去噪清洗（动态鬼影/飞点/玻璃反射）：{(cp_clean.stdout or "").strip()}')
-            else:
-                push_log('warn', '点云自动去噪失败（保留原图）：' + ((cp_clean.stdout or '') + (cp_clean.stderr or ''))[-600:])
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            push_log('warn', f'点云自动去噪异常（保留原图）：{exc}')
-    ground_model = None
-    ref_xy = saved_xy if saved_xy is not None else (0.0, 0.0)
-    try:
-        points = np.column_stack(parse_pcd_xyz(path))
-        plane = estimate_ground(points, ref_xy, 6.0, body_z=saved_body_z)
-        profile = save_map_ground(path, vars(plane), ref_xy)
-        geometry = json.loads((REPO_ROOT / 'config/n01_sensor_geometry.json').read_text())
-        metadata = {'schema': 'n01.map_metadata.v1', 'map_frame': 'map',
-                    'slam_tracking_frame': slam_tracking_frame, 'body_frame': 'base_link',
-                    'ground_reference': 'dynamic_plane_projection',
-                    'ground': profile, 'sensor_geometry': geometry}
-        if pcd_cleaning is not None:
-            metadata['pcd_cleaning'] = pcd_cleaning
-        Path(path + '.n01.json').write_text(json.dumps(metadata, indent=2, ensure_ascii=False))
-        ground_model = (plane, ref_xy)
-    except (ValueError, OSError, KeyError) as exc:
-        push_log('warn', f'地图已保存，但地面配置未自动完成：{exc}；定位后需同步地面')
-    # Offline artifact: same stem as the PCD, in occupancy_grid_maps/<stem>/.
-    # The exporter reads this PCD's saved ground profile and performs
-    # reachability flood fill; it never feeds back into localization.
-    try:
-        script = REPO_ROOT / 'scripts' / 'export_occupancy_grid.py'
-        cp = subprocess.run(
-            [sys.executable, str(script), '--pcd', path],
-            cwd=str(REPO_ROOT), capture_output=True, text=True,
-            timeout=120, check=False)
-        if cp.returncode == 0:
-            stem = Path(path).stem
-            push_log('ok', f'同名栅格地图已保存：occupancy_grid_maps/{stem}/{stem}.pgm')
-        else:
-            push_log('warn', '栅格地图导出失败：' + ((cp.stdout or '') + (cp.stderr or ''))[-1200:])
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        push_log('warn', f'栅格地图导出异常：{exc}')
-    return path, ground_model
-
-
-def _finalize_vendor_map(text, saved_xy, saved_body_z):
-    # Only use the path returned by this session's save service.
-    paths = [p for p in re.findall(r"(/[^\s'\"]+\.pcd)", text) if os.path.isfile(p)]
-    if not paths:
-        push_log('warn', '地图已保存，但未取得精确PCD路径；定位后请选新地图并同步地面')
-        return None
-    return _finalize_saved_map_pcd(paths[-1], saved_xy, saved_body_z,
-                                   clean_pcd=True, clean_voxel_m=0.0)
-
-
 def _apply_saved_map(result):
     if result is None:
         return
     path, ground_model = result
+    _refresh_saved_map_selector(path)
+    if UI.get('nav_pcd'):
+        UI['nav_pcd'].value = path
     if ground_model is not None:
         plane, ref_xy = ground_model
-        for name in ('map_path', 'nav_pcd'):
-            if UI.get(name):
-                UI[name].value = path
         with STATE.lock:
             STATE.ground_model = (plane, ref_xy)
         for name in ('nav_ground_z', 'ground_z'):
             if UI.get(name):
                 UI[name].value = round(plane.height(*ref_xy), 3)
         push_log('ok', f'新地图地面与安装模型已保存：{path}.n01.json；定位和导航已选择此图')
-
 
 async def _close_mapping_session() -> bool:
     """Save mapping PCD first, then stop an optional bag and report success."""
@@ -4853,7 +2008,6 @@ async def _close_mapping_session() -> bool:
     # rosbag2 must receive SIGINT before its parent desk goes away.
     await asyncio.to_thread(PROCS.stop, "bag")
     return True
-
 
 async def stop_desk() -> None:
     if not UI["mg_enable"].value:
@@ -4930,10 +2084,8 @@ async def stop_desk() -> None:
         if UI.get("mg_mode"):
             UI["mg_mode"].value = "定位 desk"
 
-
 async def guarded_stop_desk():
     return await run_with_busy_guard('slam', stop_desk)
-
 
 async def start_rviz() -> None:
     _text, available, _fallback = _display_info()
@@ -4945,29 +2097,23 @@ async def start_rviz() -> None:
     if await _confirm("将启动 RViz2 原生窗口（走 vendor 的 vis_world 启动脚本，内部自动 source）。确认？"):
         PROCS.start_rviz(mode)
 
-
 async def stop_rviz() -> None:
     threading.Thread(target=PROCS.stop, args=("rviz",), daemon=True).start()
-
 
 async def start_bridge() -> None:
     if await _confirm("将启动 Foxglove Bridge（0.0.0.0:8765），"
                       "浏览器用 Foxglove Studio 连接。确认？"):
         PROCS.start_bridge()
 
-
 async def stop_bridge() -> None:
     threading.Thread(target=PROCS.stop, args=("foxglove",), daemon=True).start()
-
 
 # ---- 节点体检动作 ----
 KILL_EVENTS: queue.Queue = queue.Queue()
 
-
 def _allow_external() -> bool:
     return bool((UI.get("kill_external_nodes") and UI["kill_external_nodes"].value)
                 or (UI.get("kill_external") and UI["kill_external"].value))
-
 
 def _plan_lines(plan: dict, allow_external: bool = False) -> list[str]:
     out = []
@@ -4982,7 +2128,6 @@ def _plan_lines(plan: dict, allow_external: bool = False) -> list[str]:
         out.append(f"受保护  pid {r['pid']:<6} {r['cmd'][:110]}  ← 不会停止")
     return out
 
-
 async def _confirm_detail(title: str, lines: list[str]) -> bool:
     with ui.dialog() as dlg, ui.card().classes("w-[42rem] gap-3"):
         ui.label(title).classes("text-sm font-semibold")
@@ -4994,14 +2139,12 @@ async def _confirm_detail(title: str, lines: list[str]) -> bool:
     dlg.open()
     return bool(await dlg)
 
-
 def refresh_census_now() -> None:
     if not STATE.ros_ready:
         notify_user("ROS 未连接", type="negative")
         return
     WORKER.force_census()
     notify_user("已请求重新普查，约 2 秒内刷新")
-
 
 async def show_kill_plan() -> None:
     name = UI["kill_target"].value
@@ -5019,7 +2162,6 @@ async def show_kill_plan() -> None:
             "text-xs font-mono whitespace-pre-wrap break-all max-h-72 overflow-auto")
         ui.button("关闭", on_click=dlg.close).props("flat")
     dlg.open()
-
 
 async def kill_selected() -> None:
     override = (UI["kill_name"].value or "").strip() if UI.get("kill_name") else ""
@@ -5060,7 +2202,6 @@ async def kill_selected() -> None:
     UI["kill_result"].set_text(f"{time.strftime('%H:%M:%S')} 停止 {name} 中…")
     threading.Thread(target=_kill_worker, args=(name, allow_external), daemon=True).start()
 
-
 def _kill_worker(name: str, include_external: bool = False) -> None:
     try:
         execute_node_kill(name, include_external)
@@ -5070,10 +2211,8 @@ def _kill_worker(name: str, include_external: bool = False) -> None:
         WORKER.force_census()
         KILL_EVENTS.put(f"{time.strftime('%H:%M:%S')} {name} 停止流程结束（看页底日志）")
 
-
 def _orphan_lines(targets: list[dict]) -> list[str]:
     return [f"{_fmt_proc(t):<32} {t['cmd'][:100]}" for t in targets]
-
 
 async def show_orphans() -> None:
     targets = await asyncio.to_thread(collect_unmanaged_residue)
@@ -5092,7 +2231,6 @@ async def show_orphans() -> None:
         ui.button("关闭", on_click=dlg.close).props("flat")
     dlg.open()
 
-
 # ---------------------------------------------------------------------------
 # 刷新
 # ---------------------------------------------------------------------------
@@ -5102,10 +2240,8 @@ def _age_text(key: str) -> str:
         return "无数据"
     return f"{age * 1000:.0f} ms" if age < 0.5 else f"{age:.1f} s"
 
-
 NODE_CATEGORIES = ["底盘与执行", "传感器", "建图定位", "适配器", "导航规划",
                    "TF与机器人模型", "可视化与GUI", "其他"]
-
 
 def node_category(name: str) -> tuple[str, str]:
     """Classify observed nodes; category never grants permission to stop them."""
@@ -5132,7 +2268,6 @@ def node_category(name: str) -> tuple[str, str]:
         return "底盘与执行", "运控/执行/遥控/底盘状态"
     return "其他", "未识别，按完整节点名核对来源"
 
-
 def node_management_rows(rows, pubs):
     category = UI["node_category"].value if UI.get("node_category") else "全部"
     query = str(UI["node_search"].value or "").strip().lower() if UI.get("node_search") else ""
@@ -5150,7 +2285,6 @@ def node_management_rows(rows, pubs):
         result.append(item)
     return result
 
-
 def select_node_detail(event) -> None:
     name = event.value
     with STATE.lock:
@@ -5159,7 +2293,6 @@ def select_node_detail(event) -> None:
     if name and UI.get("kill_target"):
         UI["kill_target"].value = name
     WORKER.force_census()
-
 
 def refresh_health() -> None:
     """节点普查结果 → 状态页横幅 + 体检页表格。1 Hz，纯 UI 更新。"""
@@ -5199,6 +2332,8 @@ def refresh_health() -> None:
             color = COL_OK
         _set(UI["dup_banner"], txt, color)
 
+    if not _diagnostics_tab_active():
+        return
     node_tbl = UI.get("health_nodes")
     if node_tbl is not None:
         # 控制台“诊断”页放的是标签，旧体检页放的是表格；两者都兼容。
@@ -5265,8 +2400,7 @@ def refresh_health() -> None:
 
     # 进程 / 可视化 / 数据源缺口（原先由已删除的 refresh_status 写入）
     if UI.get("proc_nodes"):
-        with STATE.lock:
-            loc_up, map_up = STATE.loc_node_up, STATE.map_node_up
+        loc_up, map_up = _slam_running()
         if loc_up and map_up:
             _set(UI["proc_nodes"], "定位 ✓ / 建图 ✓（互斥冲突!）", COL_ERR)
         elif loc_up:
@@ -5286,20 +2420,18 @@ def refresh_health() -> None:
         _set(UI["viz_bridge_status"], f"Bridge: {'运行中' if br else '未运行'}",
              COL_OK if br else COL_IDLE)
     if UI.get("ds_table") is not None and not hasattr(UI["ds_table"], "rows") and pubs:
-        missing = [t for t in CENSUS_TOPICS if not pubs.get(t)]
+        required = required_census_topics(active_backend(), effective_session_mode())
+        missing = [t for t in required if not pubs.get(t)]
         multi = [t for t in CENSUS_TOPICS if len(pubs.get(t, [])) > 1
                  and t not in ("/tf", "/tf_static")]
-        text = f"无发布者 {len(missing)}/{len(CENSUS_TOPICS)}"
+        text = f"无发布者 {len(missing)}/{len(required)}"
         if missing:
             text += "：" + ", ".join(missing[:4]) + (" …" if len(missing) > 4 else "")
         if multi:
             text += "；⚠ 多源: " + ", ".join(multi[:4]) + (" …" if len(multi) > 4 else "")
-        # CENSUS_TOPICS 混有建图专属（/mapping_status、/cloud_map）与导航专属话题，
-        # 定位/建图本就互斥（见 proc_nodes 的 OK 判定），单模式运行时缺席是预期：
-        # 只有“多源”才是必须排查的故障，缺席只做黄色提示。
+        # Only missing publishers expected in this session warrant a warning.
         _set(UI["ds_table"], text,
              COL_ERR if multi else (COL_WARN if missing else COL_OK))
-
 
 def _pan_2d(dx_frac: float, dy_frac: float) -> None:
     if not UI.available:
@@ -5312,13 +2444,11 @@ def _pan_2d(dx_frac: float, dy_frac: float) -> None:
     _GRID_CACHE["pan_offset"] = (dx + dx_frac * size_m, dy + dy_frac * size_m)
     draw_grid(force=True)
 
-
 def _reset_pan_2d() -> None:
     if not UI.available:
         return
     _GRID_CACHE["pan_offset"] = (0.0, 0.0)
     draw_grid(force=True)
-
 
 def _zoom_2d(scale: float) -> None:
     if not UI.available or not UI.get("range"):
@@ -5328,7 +2458,6 @@ def _zoom_2d(scale: float) -> None:
     except (TypeError, ValueError):
         cur = 40.0
     _set_view_range(max(5.0, min(200.0, round(cur * scale))))
-
 
 def fit_full_map() -> None:
     """Fit the display range to the loaded map extents, not an arbitrary crop."""
@@ -5346,7 +2475,6 @@ def fit_full_map() -> None:
             _set_view_range(max(5.0, min(200.0, span)))
             return
     notify_user("暂无可拟合的地图点云", type="warning")
-
 
 def drain_ui_events() -> None:
     """把工作线程/服务回调的事件搬到 UI 线程执行。"""
@@ -5372,7 +2500,6 @@ def drain_ui_events() -> None:
         elif UI.get("ip_result"):
             UI["ip_result"].set_text(text)
 
-
 def drain_logs() -> None:
     if not UI.available:return
     deduplicator = globals().get('_GUI_LOG_DEDUP')
@@ -5391,7 +2518,6 @@ def drain_logs() -> None:
             UI['log'].push(line)
     drain_ui_events()
 
-
 # ---------------------------------------------------------------------------
 # 页面
 # ---------------------------------------------------------------------------
@@ -5401,7 +2527,6 @@ def drain_logs() -> None:
 _GRID_VIEW = ViewCache(UI,'grid_view')
 _GRID_CACHE = ViewCache(UI,'grid_cache',{'key':None})
 _MAP_INTERACTION = ViewCache(UI, "map_interaction", {"mode": None})
-
 
 def _update_interaction_buttons() -> None:
     mode = _MAP_INTERACTION.get('mode')
@@ -5420,11 +2545,9 @@ def _update_interaction_buttons() -> None:
         except (AttributeError, KeyError, RuntimeError, asyncio.CancelledError):
             pass
 
-
 def _set_map_interaction(mode: str | None) -> None:
     _MAP_INTERACTION['mode'] = mode
     _update_interaction_buttons()
-
 
 def toggle_map_interaction(mode: str) -> bool:
     """Toggle map picking for a pose, single goal or series of route stations."""
@@ -5455,7 +2578,6 @@ def toggle_map_interaction(mode: str) -> bool:
     notify_user(f'请在 2D 地图上点击设置{label}；再次点击按钮可取消', type='info')
     return True
 
-
 def cancel_active_interaction(*, notify: bool = True) -> bool:
     """Cancel map-click selection and any goal still waiting for a plan."""
     mode = _MAP_INTERACTION.get('mode')
@@ -5482,7 +2604,6 @@ def cancel_active_interaction(*, notify: bool = True) -> bool:
     except (RuntimeError, asyncio.CancelledError):
         pass
     return changed
-
 
 async def cancel_navigation_goal() -> bool:
     """Cancel active execution or pending planning without false error alerts."""
@@ -5513,7 +2634,6 @@ async def cancel_navigation_goal() -> bool:
     notify_user('当前没有活动导航目标', type='info')
     return False
 
-
 def _card2(title: str):
     card = ui.card().classes("w-full p-3 gap-2 compact-card")
     with card:
@@ -5522,38 +2642,23 @@ def _card2(title: str):
             _lbl(title, "text-sm font-semibold text-slate-100 tracking-wide")
     return card
 
-
-def _points_to_grid_layer(points, res=.1, max_cells=1_500_000):
-    """Bin a point set into a coarse 2-D OccupancyGrid for low-cost rendering."""
-    if points is None or not len(points):
-        return None
-    xy = points[:, :2]
-    lo = xy.min(axis=0) - .1
-    hi = xy.max(axis=0) + .1
-    while True:
-        w = max(1, int(math.ceil((hi[0] - lo[0]) / res)))
-        h = max(1, int(math.ceil((hi[1] - lo[1]) / res)))
-        if w * h <= max_cells:
-            break
-        res *= 1.5
-    data = np.full((h, w), -1, np.int8)
-    ix = np.floor((xy[:, 0] - lo[0]) / res).astype(np.int64)
-    iy = np.floor((xy[:, 1] - lo[1]) / res).astype(np.int64)
-    ok = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
-    data[iy[ok], ix[ok]] = 100
-    return (data, float(lo[0]), float(lo[1]), float(res), time.monotonic())
-
-
 def _mapping_static_points(points):
-    """Filter mapping cloud with the same height band used by the nav static layer."""
-    if points is None or not len(points):
-        return None
-    ground = _grid_ground()
-    z = points[:, 2]
-    return points[(z > ground + GROUND_CLEARANCE_M) & (z <= ground + 1.60)]
+    return map_pipeline._mapping_static_points(points, _grid_ground())
 
+_MAP_LAYER_CACHE = {}
 
 def _grid_source():
+    missed_enabled = bool(UI.get('missed_on') and UI['missed_on'].value)
+    cache = globals().get('_MAP_LAYER_CACHE')
+    if cache is None:
+        cache = {}
+
+    def cached_layer(name, key, build):
+        entry = cache.get(name)
+        if entry is None or entry[0] != key:
+            entry = cache[name] = (key, build())
+        return entry[1]
+
     requested=str(UI['src'].value) if UI.get('src') else '自动'
     body_age=STATE.age_of('body_pose')
     live_scan_age=STATE.age_of('bridge_cloud')
@@ -5696,26 +2801,37 @@ def _grid_source():
             detail='建图 · 原始点云（高性能点云投影）'
         else:
             # Same static-only semantics as navigation; no live layer here.
-            pts=_mapping_static_points(cloud)
+            layer = cached_layer('obstacles', (seq[1], round(_grid_ground(), 3)),
+                                 lambda: _points_to_grid_layer(_mapping_static_points(cloud))
+                                 if cloud is not None else None)
             with STATE.lock:
-                floor = np.asarray(list(STATE.mapping_floor_cells), dtype=float).reshape(-1, 2)
-            floor = (floor + .5) * .1
-            floor_layer = _points_to_grid_layer(floor)
-            if floor_layer is not None:
-                floor_layer[0][floor_layer[0] == 100] = 0
-            layer = _points_to_grid_layer(pts)
+                floor_key = (getattr(STATE, 'mapping_floor_seq', 0), len(STATE.mapping_floor_cells))
+                entry = cache.get('floor')
+                if entry is None or entry[0] != floor_key:
+                    floor_cells = list(STATE.mapping_floor_cells)
+            if entry is None or entry[0] != floor_key:
+                floor_layer = None
+                if floor_cells:
+                    floor = np.asarray(floor_cells, dtype=float)
+                    floor_layer = _points_to_grid_layer((floor + .5) * .1)
+                    if floor_layer is not None:
+                        floor_layer[0][floor_layer[0] == 100] = 0
+                entry = cache['floor'] = (floor_key, floor_layer)
+            floor_layer = entry[1]
             points=None;grids=(layer,floor_layer) if layer is not None or floor_layer is not None else None;dynamic=None
             _hole_fn = globals().get('detect_mapping_blind_holes')
-            _GRID_BASE_PTS['missed_xy'] = _hole_fn(layer, floor_layer, pose) if _hole_fn else None
+            if missed_enabled and _hole_fn:
+                _GRID_BASE_PTS['missed_xy'] = _hole_fn(layer, floor_layer, pose)
             detail='建图 · 白=已扫地面 / 灰紫=障碍 / 橙=漏扫盲区 / 紫圈=15m雷达'
     elif source=='定位地图':
-        pts=stack([loc,live])
-        ref_layer=_points_to_grid_layer(loc)
-        live_layer=_points_to_grid_layer(live)
-        _miss_fn = globals().get('detect_localization_missed')
-        missed_prior = _miss_fn(ref_layer, live_layer, pose)[0] if _miss_fn else None
-        _GRID_BASE_PTS['missed_xy'] = missed_prior
+        if not detailed or missed_enabled:
+            ref_layer = cached_layer('prior', seq[0], lambda: _points_to_grid_layer(loc)) if loc is not None else None
+            live_layer = cached_layer('live', seq[3], lambda: _points_to_grid_layer(live)) if live is not None else None
+            _miss_fn = globals().get('detect_localization_missed')
+            if missed_enabled and _miss_fn:
+                _GRID_BASE_PTS['missed_xy'] = _miss_fn(ref_layer, live_layer, pose)[0]
         if detailed:
+            pts=stack([loc,live])
             points=pts;grids=None;dynamic=live;detail='定位 · 原始点云（紫=先验 / 青=实时 / 橙=漏检盲区）'
         else:
             points=None;grids=(ref_layer,live_layer) if (ref_layer is not None or live_layer is not None) else None
@@ -5756,7 +2872,6 @@ def _grid_source():
         push_log('info',f'地图显示切换：{detail}')
     return points,detail,(*seq,source,live is not None,grid_seq,detailed,_GRID_BASE_PTS.get('search') is not None),dynamic,pose,pose_z,trail,grids,style
 
-
 def _grid_ground():
     with STATE.lock:
         fitted=STATE.ground_model
@@ -5767,210 +2882,6 @@ def _grid_ground():
     except (TypeError, ValueError):
         value = DEFAULT_NAV_GROUND
     return value if math.isfinite(value) else DEFAULT_NAV_GROUND
-
-
-def _rasterize(points, view, ground, dynamic_points, style=None):
-    with STATE.lock:
-        fitted = STATE.ground_model
-    return rasterize_points(points, view, ground, dynamic_points, fitted=fitted, style=style)
-
-
-def _grid_overlay(img, view, pose, trail, goal_xy, plan_xy=None,
-                  plan_active=True, goal_failed=False, global_xy=None,
-                  global_active=True, trail_on=True,
-                  missed_on=False, lidar_ring_on=False):
-    draw = ImageDraw.Draw(img)
-    missed_xy = globals().get('_GRID_BASE_PTS', {}).get('missed_xy') if missed_on else None
-    if missed_xy is not None and len(missed_xy):
-        for mx, my in np.asarray(missed_xy, dtype=float)[:600, :2]:
-            if not (math.isfinite(mx) and math.isfinite(my)):
-                continue
-            px_m, py_m = _map_xy_to_pixel(mx, my, view)
-            if 0 <= px_m < GRID_IMAGE_PX and 0 <= py_m < GRID_IMAGE_PX:
-                draw.rectangle([px_m - 2, py_m - 2, px_m + 2, py_m + 2], fill=(249, 115, 22))
-    if lidar_ring_on and pose is not None and view.get('size_m', 0) > 0:
-        px_r, py_r = _map_xy_to_pixel(float(pose[0]), float(pose[1]), view)
-        px_per_m = GRID_IMAGE_PX / float(view['size_m'])
-        rr = max(2, int(round(15.0 * px_per_m)))
-        draw.ellipse([px_r - rr, py_r - rr, px_r + rr, py_r + rr], outline=(224, 64, 251), width=1)
-        rb = max(2, int(round(0.5 * px_per_m)))
-        draw.ellipse([px_r - rb, py_r - rb, px_r + rb, py_r + rb], outline=(251, 146, 60), width=1)
-    if trail_on and trail:
-        pts = [_map_xy_to_pixel(t[0], t[1], view) for t in trail]
-        if len(pts) >= 2:
-            draw.line(pts, fill=GRID_COLORS["trail"], width=2)
-    if pose is not None:
-        x, y, yaw = pose
-        px, py = _map_xy_to_pixel(x, y, view)
-        r = 7
-        draw.polygon([
-            (px + r * math.cos(yaw), py - r * math.sin(yaw)),
-            (px + r * math.cos(yaw + 2.5), py - r * math.sin(yaw + 2.5)),
-            (px + r * math.cos(yaw - 2.5), py - r * math.sin(yaw - 2.5)),
-        ], fill=GRID_COLORS["robot"])
-    if global_xy:
-        global_px = [_map_xy_to_pixel(x, y, view) for x, y in global_xy]
-        if len(global_px) >= 2:
-            draw.line(global_px,
-                      fill=GRID_COLORS["global_plan" if global_active
-                                       else "global_plan_stale"],
-                      width=2 if global_active else 1)
-    if plan_xy:
-        plan_px = [_map_xy_to_pixel(x, y, view) for x, y in plan_xy]
-        if len(plan_px) >= 2:
-            draw.line(plan_px,
-                      fill=GRID_COLORS["plan" if plan_active else "plan_stale"],
-                      width=3 if plan_active else 2)
-    if goal_xy is not None:
-        px, py = _map_xy_to_pixel(goal_xy[0], goal_xy[1], view)
-        goal_color = GRID_COLORS["goal_failed" if goal_failed else "goal"]
-        draw.ellipse([px - 7, py - 7, px + 7, py + 7],
-                     outline=goal_color, width=2)
-        draw.line([(px - 10, py), (px + 10, py)], fill=goal_color, width=1)
-        draw.line([(px, py - 10), (px, py + 10)], fill=goal_color, width=1)
-        try:
-            gyaw = (math.radians(float(UI["goal_yaw"].value))
-                    if UI.get("goal_yaw_on") and UI["goal_yaw_on"].value else None)
-        except (TypeError, ValueError):
-            gyaw = None
-        if gyaw is not None:
-            qx, qy = _map_xy_to_pixel(goal_xy[0] + math.cos(gyaw), goal_xy[1] + math.sin(gyaw), view)
-            draw.line([(px, py), (qx, qy)], fill=goal_color, width=2)
-            for side in (-0.5, 0.5):
-                hx = qx - 10 * math.cos(gyaw + side)
-                hy = qy + 10 * math.sin(gyaw + side)
-                draw.line([(qx, qy), (hx, hy)], fill=goal_color, width=2)
-    return img
-
-
-def _render_grid_frame(points, view, ground, dynamic_points, pose, _pose_z,
-                       observed, inflated, model_polygons, envelope, trail,
-                       goal_xy, plan_xy, plan_active, goal_failed, global_xy,
-                       global_active, trail_on, risk=None, blocked=None, style=None,
-                       missed_on=False, lidar_ring_on=False):
-    """CPU-only rendering; never read or mutate browser widgets in this worker."""
-    rgb, zmin, zmax = _rasterize(points, view, ground, dynamic_points, style)
-    if rgb is None:
-        return None, zmin, zmax
-    return _finish_frame(rgb, view, ground, pose, _pose_z, observed, inflated,
-                         model_polygons, envelope, trail, goal_xy, plan_xy,
-                         plan_active, goal_failed, global_xy, global_active,
-                         trail_on, risk, blocked, zmin, zmax,
-                         missed_on=missed_on, lidar_ring_on=lidar_ring_on)
-
-
-def _finish_frame(rgb, view, ground, pose, _pose_z, observed, inflated,
-                  model_polygons, envelope, trail, goal_xy, plan_xy,
-                  plan_active, goal_failed, global_xy, global_active,
-                  trail_on, risk, blocked, zmin, zmax, goal_yaw=0.0, goal_fp=None,
-                  envelope_conflict=None, base_boundary=None,
-                  missed_on=False, lidar_ring_on=False):
-    """Shared overlay/robot/PNG stage for point-cloud and occupancy-grid views."""
-    img = Image.fromarray(rgb[::-1]).resize(
-        (GRID_IMAGE_PX, GRID_IMAGE_PX), Image.Resampling.BILINEAR)
-    if base_boundary:
-        draw_b = ImageDraw.Draw(img)
-        pts_b = [_map_xy_to_pixel(float(px), float(py), view) for px, py in base_boundary]
-        if len(pts_b) >= 2:
-            draw_b.line(pts_b + [pts_b[0]], fill=(255, 0, 0), width=2)
-    if pose is not None:
-        env = inflated[:, :2] if inflated is not None else None
-        raw = None
-        if observed is not None and _pose_z is not None:
-            mask = ((observed[:, 2] > ground + GROUND_CLEARANCE_M)
-                    & (observed[:, 2] <= ground + 1.60))
-            raw = observed[mask, :2]
-        if raw is not None and len(raw) and _GRID_BASE_PTS.get('mode') in ('导航栅格', '诊断'):
-            # Always render live /grid_map/occupancy obstacles on the map canvas
-            # so anything visible to planner/controller is guaranteed visible in GUI.
-            step = max(1, len(raw) // 4000)
-            draw_obs = ImageDraw.Draw(img)
-            for ox, oy in raw[::step]:
-                px, py = _map_xy_to_pixel(float(ox), float(oy), view)
-                if 0 <= px < GRID_IMAGE_PX and 0 <= py < GRID_IMAGE_PX:
-                    draw_obs.rectangle([px - 1, py - 1, px + 1, py + 1], fill=(79, 239, 219))
-        img = paint_robot(img, view, pose, model_polygons, envelope, env, observed=raw)
-    # Inflation is a separate planning layer: show it as translucent orange
-    # instead of hiding it inside the robot envelope.
-    if inflated is not None and len(inflated):
-        # Draw only the inflation frontier. Filling every inflation voxel
-        # hides the static/live layers and makes the whole map look brown.
-        base = img.convert("RGBA")
-        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
-        draw_inf = ImageDraw.Draw(layer)
-        pts = inflated[:20000, :2]
-        pts = pts[np.isfinite(pts).all(axis=1)]
-        if len(pts):
-            cell = .05
-            keys = set(map(tuple, np.floor(pts / cell).astype(np.int64)))
-            for x, y in keys:
-                if not any((x + dx, y + dy) not in keys
-                           for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-                           if dx or dy):
-                    continue
-                px, py = _map_xy_to_pixel((x + .5) * cell, (y + .5) * cell, view)
-                if 0 <= px < GRID_IMAGE_PX and 0 <= py < GRID_IMAGE_PX:
-                    draw_inf.point((px, py), fill=(255, 150, 40, 220))
-        img = Image.alpha_composite(base, layer).convert("RGB")
-    overlay_kw = {'missed_on': missed_on, 'lidar_ring_on': lidar_ring_on} if (missed_on or lidar_ring_on) else {}
-    img = _grid_overlay(img, view, pose, trail, goal_xy, plan_xy, plan_active,
-                        goal_failed, global_xy, global_active, trail_on, **overlay_kw)
-    if pose is not None and envelope:
-        _verts = envelope.get('vertices_m') or []
-        if _verts:
-            _c, _s = math.cos(pose[2]), math.sin(pose[2])
-            _world = np.asarray(_verts, float) @ np.array([[_c, _s], [-_s, _c]]) + np.asarray(pose[:2], float)
-            _pts = [_map_xy_to_pixel(x, y, view) for x, y in _world]
-            _draw = ImageDraw.Draw(img, 'RGBA')
-            _draw.polygon(_pts, fill=(79, 239, 219, 28), outline=(79, 239, 219, 220))
-    if envelope_conflict:
-        img = _paint_envelope_conflicts(img, view, envelope_conflict)
-    if goal_xy is not None and model_polygons:
-        color = {'free': '#4ade80', 'blocked': '#ef4444',
-                 'unknown': '#94a3b8'}.get(goal_fp or 'unknown', '#94a3b8')
-        img = _paint_goal_robot(img, view, goal_xy, goal_yaw, model_polygons, color)
-    if goal_fp and goal_xy is not None and envelope:
-        verts = envelope.get('vertices_m') or []
-        centers = envelope.get('centers_x_m') or []
-        radius = float(envelope.get('radius_m') or 0.0)
-        if not verts and centers:
-            verts = []
-            for off in centers:
-                for k in range(24):
-                    a = 2*math.pi*k/24
-                    verts.append([off + radius*math.cos(a), radius*math.sin(a)])
-        if verts:
-            c, s2 = math.cos(goal_yaw), math.sin(goal_yaw)
-            world = np.asarray(verts, float) @ np.array([[c, s2], [-s2, c]]) + np.asarray(goal_xy, float)
-            pts = [_map_xy_to_pixel(x, y, view) for x, y in world]
-            color = {'free': '#4ade80', 'blocked': '#ef4444', 'unknown': '#94a3b8'}[goal_fp]
-            draw = ImageDraw.Draw(img, 'RGBA')
-            draw.polygon(pts, fill=(*ImageColor.getrgb(color), 55))
-            draw.line(pts + [pts[0]], fill=color, width=2)
-    window = _GRID_BASE_PTS.get('window')
-    if window:
-        x0, y0, x1, y1 = window
-        p0 = _map_xy_to_pixel(x0, y0, view)
-        p1 = _map_xy_to_pixel(x1, y1, view)
-        draw = ImageDraw.Draw(img)
-        draw.rectangle((min(p0[0], p1[0]), min(p0[1], p1[1]),
-                        max(p0[0], p1[0]), max(p0[1], p1[1])),
-                       outline='#64748b', width=2)
-    if risk is not None:
-        draw=ImageDraw.Draw(img)
-        for x,y in risk[:2000,:2]:
-            px,py=_map_xy_to_pixel(x,y,view)
-            if 0<=px<GRID_IMAGE_PX and 0<=py<GRID_IMAGE_PX:draw.ellipse((px-2,py-2,px+2,py+2),outline='#f9df8d',width=1)
-    if blocked is not None:
-        px,py=_map_xy_to_pixel(blocked[0],blocked[1],view)
-        if 0<=px<GRID_IMAGE_PX and 0<=py<GRID_IMAGE_PX:
-            draw=ImageDraw.Draw(img);color=blocked[2]
-            draw.line((px-7,py-7,px+7,py+7),fill=color,width=3)
-            draw.line((px-7,py+7,px+7,py-7),fill=color,width=3)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", compress_level=6)
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), zmin, zmax
-
 
 def _selected_pcd_path():
     """Return the PCD whose same-stem occupancy base should be displayed."""
@@ -5988,279 +2899,9 @@ def _selected_pcd_path():
         text = str(STATE.loc.get('map_path', '') or '')
     return text if text.lower().endswith('.pcd') else ''
 
-
 def _load_occupancy_base():
     """Load map_server PGM/JSON for display. Never used by localization math."""
     return load_occupancy_base_for_pcd(_selected_pcd_path())
-
-
-def _project_occupancy(ref, live, view, max_n, ref_color=None, live_color=None, base=None, robot_xy=None, reach_layer=None, search_layer=None, mapping=False, base_grid=None):
-    """Project observed occupancy and the planner’s latest search snapshot."""
-    n = max(60, min(max_n, int(round(view['size_m'] / GRID_RES))))
-    res = view['size_m'] / n
-    x0, y0 = view['x0'], view['y0']
-    xs = x0 + (np.arange(n) + .5) * res
-    ys = y0 + (np.arange(n) + .5) * res
-    rgb = np.empty((n, n, 3), np.uint8)
-    rgb[:] = _GRID_UNKNOWN
-    base_layer = sample = None
-    ref_color = ref_color or _GRID_REF
-    live_color = live_color or _GRID_LIVE
-    if base is not None and len(base):
-        bx = np.floor((base[:, 0] - x0) / res).astype(np.int64)
-        by = np.floor((base[:, 1] - y0) / res).astype(np.int64)
-        ok = (bx >= 0) & (bx < n) & (by >= 0) & (by < n)
-        rgb[by[ok], bx[ok]] = _GRID_BASE
-    def sample_layer(layer):
-        if layer is None:
-            return np.full((n, n), -1, dtype=np.int8)
-        data, ox, oy, ores = layer[:4]
-        h, w = data.shape
-        ix = np.floor((xs - ox) / ores).astype(int)
-        iy = np.floor((ys - oy) / ores).astype(int)
-        valid = ((iy >= 0) & (iy < h))[:, None] & ((ix >= 0) & (ix < w))[None, :]
-        sample = data[np.ix_(np.clip(iy,0,h-1), np.clip(ix,0,w-1))]
-        return np.where(valid, sample, -1)
-
-    if base_grid is not None:
-        base_layer = sample_layer(base_grid)
-        # map_server convention: 0 occupied, 254 free, otherwise unknown.
-        # Render with the exact same unified palette as the live navigation grid
-        # so static obstacles are consistently purple (never mixed black + purple).
-        rgb[base_layer == 0] = ref_color
-        rgb[base_layer >= 250] = _GRID_REACHABLE
-        rgb[(base_layer > 0) & (base_layer < 250)] = _GRID_UNKNOWN
-
-    background = sample_layer(reach_layer)
-    static = sample_layer(ref)
-    current = sample_layer(live)
-    known = (background == 0) | (static == 0) | (current == 0)
-    # Posterior / real-time map semantics: live free (current == 0) or session
-    # posterior free (background == 0) immediately erases vanished static obstacles
-    # from the prior display, while posterior obstacles (background == 100) keep
-    # untouched prior walls + newly confirmed stationary obstacles.
-    cleared_free = (current == 0) | (background == 0)
-    if reach_layer is not None:
-        obstacles = (background == 100) & (current != 0)
-    else:
-        obstacles = (static == 100) & (current != 0)
-    search = sample_layer(search_layer)
-
-    def search_coverage(layer):
-        if layer is None:
-            return np.zeros((n, n), dtype=bool)
-        data, ox, oy, ores = layer[:4]
-        h, w = data.shape
-        ix = np.floor((xs - ox) / ores).astype(int)
-        iy = np.floor((ys - oy) / ores).astype(int)
-        return ((iy >= 0) & (iy < h))[:, None] & ((ix >= 0) & (ix < w))[None, :]
-
-    covered = search_coverage(search_layer)
-    if base_grid is not None:
-        rgb[cleared_free] = _GRID_REACHABLE
-    else:
-        rgb[known] = _GRID_FREE
-        if search_layer is None:
-            # No planner reachability grid: do not pretend every known-free cell
-            # is unreachable. Mark it as not assessed.
-            rgb[known] = _GRID_UNASSESSED
-        else:
-            rgb[known & ~covered] = _GRID_UNASSESSED
-            rgb[(current == 0) if mapping else (known & covered & (search == 0))] = _GRID_REACHABLE
-    rgb[obstacles] = ref_color
-    rgb[current == 100] = live_color
-    return rgb
-
-
-def _goal_footprint_status(goal_xy, yaw, envelope, grids):
-    """Return free/blocked/unknown for the goal footprint against reference/live grids."""
-    if goal_xy is None or not envelope or not grids:
-        return None
-    from n01_live_navigation.robot_footprint import polygon_hits
-    layers = [layer for layer in grids if layer is not None]
-    if not layers:
-        return 'unknown'
-    res = layers[0][3]
-    verts = envelope.get('vertices_m')
-    scaled = yaw * 64 / (2 * math.pi)
-    heading = math.copysign(math.floor(abs(scaled) + .5), scaled) * 2 * math.pi / 64
-    c, sn = math.cos(heading), math.sin(heading)
-    if verts:
-        polygon = np.asarray(verts) @ np.array([[c, sn], [-sn, c]])
-        margin = float(envelope.get('environment_margin_m', 0.))
-        extent = int(np.ceil((np.abs(polygon).max() + margin) / res))
-        axis = np.arange(-extent, extent + 1) * res
-        offsets = np.stack(np.meshgrid(axis, axis), axis=-1).reshape(-1, 2)
-        offsets = offsets[polygon_hits(offsets, polygon, margin)]
-    else:
-        centers = envelope.get('centers_x_m')
-        if not centers:
-            return 'unknown'
-        radius = float(envelope.get('radius_m', 0.))
-        axis = np.arange(-math.ceil(radius/res), math.ceil(radius/res)+1) * res
-        disk = np.stack(np.meshgrid(axis, axis), axis=-1).reshape(-1, 2)
-        disk = disk[np.linalg.norm(disk, axis=1) <= radius]
-        offsets = np.concatenate([disk + [x*math.cos(yaw), x*math.sin(yaw)] for x in centers])
-    points = offsets + goal_xy
-    states = np.full(len(points), -1, dtype=np.int8)
-    for data, ox, oy, resolution, *_ in layers:
-        x, y = np.floor((points - [ox, oy]) / resolution).astype(int).T
-        inside = (x >= 0) & (y >= 0) & (x < data.shape[1]) & (y < data.shape[0])
-        idx = np.flatnonzero(inside)
-        values = data[y[idx], x[idx]]
-        known = values >= 0
-        states[idx[known]] = values[known]
-    if np.any(states == 100):
-        return 'blocked'
-    return 'free' if len(states) and np.all(states == 0) else 'unknown'
-
-
-def _envelope_conflict_cells(pose, yaw, envelope, grids, global_grid=None, max_cells=800):
-    """Return obstacle cells under the footprint, with layer names."""
-    if pose is None or not envelope:
-        return []
-    verts = envelope.get('vertices_m') or []
-    centers = envelope.get('centers_x_m') or []
-    radius = float(envelope.get('radius_m') or 0.0)
-    if not verts and centers:
-        verts = []
-        for off in centers:
-            for k in range(24):
-                a = 2*math.pi*k/24
-                verts.append([off + radius*math.cos(a), radius*math.sin(a)])
-    if not verts:
-        return []
-    poly = np.asarray(verts, float)
-    c, s = math.cos(yaw), math.sin(yaw)
-    world = poly @ np.array([[c, s], [-s, c]]) + np.asarray(pose[:2], float)
-    lo, hi = world.min(axis=0), world.max(axis=0)
-    step = .05
-    layers = []
-    for layer in (grids or []):
-        if layer is not None:
-            layers.append(layer)
-    if global_grid is not None:
-        layers.append(global_grid)
-    cells = []
-    for x in np.arange(lo[0], hi[0]+step, step):
-        for y in np.arange(lo[1], hi[1]+step, step):
-            inside = False
-            j = len(world)-1
-            for i in range(len(world)):
-                xi, yi = world[i]; xj, yj = world[j]
-                if (yi > y) != (yj > y) and x < (xj-xi)*(y-yi)/(yj-yi+1e-12)+xi:
-                    inside = not inside
-                j = i
-            if not inside:
-                continue
-            layer = None
-            for k, item in enumerate(layers):
-                data, ox, oy, res = item[0], item[1], item[2], item[3]
-                ix = int(math.floor((x-ox)/res)); iy = int(math.floor((y-oy)/res))
-                if 0 <= iy < data.shape[0] and 0 <= ix < data.shape[1] and int(data[iy, ix]) == 100:
-                    layer = ('static' if k == 0 else 'live' if k == 1 else 'global')
-                    break
-            if layer:
-                cells.append((float(x), float(y), layer, float(math.hypot(x-pose[0], y-pose[1]))))
-    if not cells:
-        # Inflation can fail the envelope while raw cells sit just outside the
-        # polygon. Show the nearest occupied cells instead of an empty overlay.
-        for k, item in enumerate(layers):
-            data, ox, oy, res = item[0], item[1], item[2], item[3]
-            ix0 = int(math.floor((pose[0]-.8-ox)/res)); ix1 = int(math.floor((pose[0]+.8-ox)/res))
-            iy0 = int(math.floor((pose[1]-.8-oy)/res)); iy1 = int(math.floor((pose[1]+.8-oy)/res))
-            for iy in range(max(0, iy0), min(data.shape[0], iy1+1)):
-                for ix in range(max(0, ix0), min(data.shape[1], ix1+1)):
-                    if int(data[iy, ix]) != 100:
-                        continue
-                    x = ox + (ix+.5)*res; y = oy + (iy+.5)*res
-                    d = float(math.hypot(x-pose[0], y-pose[1]))
-                    if d <= .8:
-                        cells.append((float(x), float(y),
-                                      'static' if k == 0 else 'live' if k == 1 else 'global', d))
-    cells.sort(key=lambda c: c[3])
-    return cells[:max_cells]
-
-
-def _render_occupancy_frame(grids, view, ground, pose, _pose_z, observed,
-                            inflated, model_polygons, envelope, trail, goal_xy,
-                            plan_xy, plan_active, goal_failed, global_xy,
-                            global_active, trail_on, blocked, goal_yaw=0.0,
-                            style=None, max_n=GRID_MAX_N,
-                            missed_on=False, lidar_ring_on=False):
-    ref, live = grids if grids else (None, None)
-    ref_color, live_color = (style[0], style[1]) if style else (_GRID_REF, _GRID_LIVE)
-    with STATE.lock:
-        _pstatus = dict(getattr(STATE, 'planning_status', {}) or {})
-        _global_grid = getattr(STATE, 'global_grid', None)
-        snapshot = getattr(STATE, 'planning_grid', None)
-        margin = (getattr(STATE, 'scene_status', {}) or {}).get('environment_margin_m')
-    if margin is not None and envelope:
-        envelope = dict(envelope, environment_margin_m=margin)
-    base = _global_grid if _global_grid is not None else ref
-    if snapshot is not None and time.monotonic() - snapshot[4] < 3.:
-        goal_fp = _goal_footprint_status(goal_xy, goal_yaw, envelope, (snapshot,))
-    else:
-        goal_fp = _goal_footprint_status(goal_xy, goal_yaw, envelope, (base, live))
-        if goal_fp == 'free':
-            goal_fp = 'unknown'
-    rgb = _project_occupancy(ref, live, view, max_n, ref_color, live_color,
-                             _GRID_BASE_PTS.get('pts'), pose[:2] if pose is not None else None,
-                             _GRID_BASE_PTS.get("global"), _GRID_BASE_PTS.get("search"),
-                             _GRID_BASE_PTS.get("mode") == "建图",
-                             base_grid=_GRID_BASE_PTS.get('base_grid'))
-    _reason = str(_pstatus.get('reason') or _pstatus.get('global_reason') or _pstatus.get('local_reason') or '')
-    # A failure belongs to one goal. As soon as the operator picks or sends a
-    # different goal, the old highlight must disappear instead of following the
-    # new preview.
-    with STATE.lock:
-        _current_goal = int(getattr(STATE, 'plan_goal_ns', 0) or 0)
-    _status_goal = int(_pstatus.get('goal_id', 0) or 0)
-    _final_goal = _pstatus.get('final_goal')
-    _goal_matches = True
-    if goal_xy is not None and isinstance(_final_goal, (list, tuple)) and len(_final_goal) >= 2:
-        try:
-            _goal_matches = math.hypot(float(goal_xy[0])-float(_final_goal[0]),
-                                       float(goal_xy[1])-float(_final_goal[1])) <= .10
-        except (TypeError, ValueError):
-            _goal_matches = False
-    if _status_goal not in (0, _current_goal) or not _goal_matches:
-        _reason = ''
-    _conflict = []
-    try:
-        if _reason.startswith('start_'):
-            _start_yaw = float(pose[2]) if pose is not None else goal_yaw
-            _conflict = _envelope_conflict_cells(pose, _start_yaw,
-                                                 envelope, (ref, live), _global_grid)
-        elif _reason.startswith('goal_'):
-            if goal_xy is not None:
-                _conflict = _envelope_conflict_cells((goal_xy[0], goal_xy[1]),
-                                                     goal_yaw, envelope, (ref, live), _global_grid)
-    except Exception:  # noqa: BLE001
-        _conflict = []
-    zmin, zmax = ground + GROUND_CLEARANCE_M, ground + 1.60
-    return _finish_frame(rgb, view, ground, pose, _pose_z, observed, inflated,
-                         model_polygons, envelope, trail, goal_xy, plan_xy,
-                         plan_active, goal_failed, global_xy, global_active,
-                         trail_on, None, blocked, zmin, zmax, goal_yaw, goal_fp, _conflict,
-                         base_boundary=_GRID_BASE_PTS.get('base_boundary'),
-                         missed_on=missed_on, lidar_ring_on=lidar_ring_on)
-
-
-def _mapping_3d_revision(cache, now: float, point_cell_count: int,
-                         plane_bucket: tuple[float, float, float],
-                         force: bool = False):
-    """Return a stable map revision unless the low-power rebuild gate opens."""
-    previous = cache.get("map_3d_mapping_revision")
-    previous_count = int(cache.get("map_3d_mapping_count", 0))
-    elapsed = now - cache.get("map_3d_mapping_compile_s", -math.inf)
-    change = abs(point_cell_count - previous_count) / max(1, previous_count)
-    rebuild = force or previous is None or (elapsed >= 6.0 and change >= 0.05)
-    if not rebuild:
-        return previous, False
-    generation = int(cache.get("map_3d_mapping_generation", 0)) + 1
-    return ("mapping", generation, plane_bucket), True
-
 
 async def draw_3d(force: bool = False) -> None:
     if not UI.available or UI["view_layout"].value == "2D":
@@ -6437,7 +3078,6 @@ async def draw_3d(force: bool = False) -> None:
     finally:
         cache["map_3d_busy"] = False
 
-
 def tick_3d_pose() -> None:
     """Update only the live robot transform; never touch static scene assets."""
     if not UI.available or UI["view_layout"].value == "2D":
@@ -6482,7 +3122,6 @@ def tick_3d_pose() -> None:
     finally:
         cache["pose_3d_busy"] = False
 
-
 def draw_grid(force: bool = False) -> None:
     if not UI.available:
         return
@@ -6494,7 +3133,6 @@ def draw_grid(force: bool = False) -> None:
         cache['grid_task'] = task
         UI.view().tasks.add(task)
         task.add_done_callback(UI.view().tasks.discard)
-
 
 async def _draw_grid_pending() -> None:
     cache = UI.view().caches
@@ -6519,11 +3157,12 @@ async def _draw_grid_pending() -> None:
         if UI.get('grid_info'):
             UI['grid_info'].set_text(f'地图刷新失败：{exc}')
 
-
 async def _draw_grid_async(force: bool = False) -> None:
     if not UI.get("map_image"):
         return
     points, label, seq, dynamic_points, pose, _pose_z, trail, grids, style = _grid_source()
+    if not force and UI.get('view_layout') and UI['view_layout'].value == '3D':
+        return
     try:
         visible_extent = max(5.0, min(200.0, float(UI["range"].value)))
     except (KeyError, TypeError, ValueError):
@@ -6692,9 +3331,11 @@ async def _draw_grid_async(force: bool = False) -> None:
         _GRID_CACHE['image_source']=placeholder
         push_log('warn', msg)
         return
+    arrow_yaw = None
     try:
         if UI.get("goal_yaw_on") and UI["goal_yaw_on"].value:
             goal_yaw = math.radians(float(UI["goal_yaw"].value))
+            arrow_yaw = goal_yaw
         else:
             with STATE.lock:
                 frozen = getattr(STATE, "goal_yaw_frozen", None)
@@ -6710,7 +3351,7 @@ async def _draw_grid_async(force: bool = False) -> None:
     view_params = (
         str(UI["src"].value), str(UI.get("render").value) if UI.get("render") else '',
         round(view["x0"], 3), round(view["y0"], 3), round(view["size_m"], 3),
-        round(ground, 3), round(float(goal_yaw), 4), trail_on, missed_on,
+        round(ground, 3), round(float(goal_yaw), 4), arrow_yaw, trail_on, missed_on,
         lidar_ring_on, inflated is not None, bool(envelope),
     )
     snapshot_cls = globals().get("DisplaySnapshotKey")
@@ -6718,18 +3359,31 @@ async def _draw_grid_async(force: bool = False) -> None:
     snapshot_key = (snapshot_cls(render_revision_key, view_params)
                     if snapshot_cls is not None else (render_revision_key, view_params))
 
+    layers = dict(_GRID_BASE_PTS)
+    with STATE.lock:
+        fitted = getattr(STATE, "ground_model", None)
+        planning_status = dict(getattr(STATE, "planning_status", {}) or {})
+        global_grid = getattr(STATE, "global_grid", None)
+        snapshot = getattr(STATE, "planning_grid", None)
+        margin = (getattr(STATE, "scene_status", {}) or {}).get("environment_margin_m")
+        current_goal = int(getattr(STATE, "plan_goal_ns", 0) or 0)
+
     def render_snapshot():
         if grids:
             return _render_occupancy_frame(
                 grids, view, ground, pose, _pose_z, observed, inflated,
                 model_polygons, envelope, trail, goal_xy, plan_xy, plan_active,
                 goal_failed, global_xy, global_active, trail_on, blocked,
-                goal_yaw, style, GRID_MAX_N, missed_on, lidar_ring_on)
+                goal_yaw, style, GRID_MAX_N, missed_on, lidar_ring_on,
+                layers=layers, arrow_yaw=arrow_yaw, planning_status=planning_status,
+                global_grid=global_grid, snapshot=snapshot, margin=margin,
+                current_goal=current_goal)
         return _render_grid_frame(
             points, view, ground, dynamic_points, pose, _pose_z, observed,
             inflated, model_polygons, envelope, trail, goal_xy, plan_xy,
             plan_active, goal_failed, global_xy, global_active, trail_on, risk,
-            blocked, style, missed_on, lidar_ring_on)
+            blocked, style, missed_on, lidar_ring_on,
+            layers=layers, arrow_yaw=arrow_yaw, fitted=fitted)
 
     if process_cache is not None:
         source, zmin, zmax = await asyncio.to_thread(
@@ -6784,7 +3438,6 @@ async def _draw_grid_async(force: bool = False) -> None:
                if STATE.age_of('bridge_cloud') is not None and STATE.age_of('bridge_cloud')<1.
                else "实时层未就绪／已过期"))
 
-
 def _update_route_overlay():
     image = UI.get('map_image')
     mode = UI.get('navigation_mode')
@@ -6814,7 +3467,6 @@ def _update_route_overlay():
     if content != _GRID_CACHE.get('route_overlay', ''):
         image.set_content(content)
         _GRID_CACHE['route_overlay'] = content
-
 
 def on_map_click(e) -> None:
     mode = _MAP_INTERACTION.get('mode')
@@ -6884,7 +3536,6 @@ def on_map_click(e) -> None:
     notify_user(f"已选目标点 ({x:.2f}, {y:.2f})，到导航页点击发送目标", type="positive")
     draw_grid(force=True)
 
-
 def _goal_failure_reason() -> str:
     with STATE.lock:
         gate = dict(STATE.goal_status)
@@ -6909,7 +3560,6 @@ def _goal_failure_reason() -> str:
             return text
     return "目标已接受，但 180 s 内没有新路径（规划器无输出）"
 
-
 def _goal_send_blocker() -> str:
     ready = _nav_ready_state()
     if ready is None:
@@ -6921,7 +3571,6 @@ def _goal_send_blocker() -> str:
     with STATE.lock:
         blockers = STATE.nav_health.get("blockers", []) if health_age is not None and health_age <= 2.0 else []
     return "导航未就绪：" + ("、".join(describe(item) for item in blockers) or "等待导航就绪")
-
 
 async def send_goal() -> None:
     if TASK_STATE.active:
@@ -7112,6 +3761,9 @@ async def _restart_fast_lio_localization(path: str) -> bool:
             f"正在切换 FAST-LIO2 参考地图：{path}\n仅重启定位 desk，导航/底盘保持不变…")
     await asyncio.to_thread(PROCS.stop, 'desk')
     PROCS.desk_mode = ''
+    with STATE.lock:
+        _clear_fast_status_locked()
+        STATE.loc.update(session='—', map_loaded=None, reloc_ok=None, reloc_fitness=None)
 
     # The process group is gone, but DDS discovery/node census can trail it for
     # a few refreshes.  Wait briefly instead of spawning into a stale conflict.
@@ -7135,13 +3787,10 @@ async def _restart_fast_lio_localization(path: str) -> bool:
     if ok:
         with STATE.lock:
             STATE.loc['map_path'] = path
-            STATE.loc.update(session='—', map_loaded=None, reloc_ok=None,
-                             reloc_fitness=None)
         if UI.get('nav_pcd'):
             UI['nav_pcd'].value = path
         push_log('ok', f'FAST-LIO2 定位 desk 已用新地图重启：{path}')
     return bool(ok)
-
 
 def _localization_map_services_ready() -> bool:
     """Return whether parameter update and vendor map loading are both ready."""
@@ -7157,7 +3806,6 @@ def _localization_map_services_ready() -> bool:
         return bool(set_client.service_is_ready() and load_client.service_is_ready())
     except (AttributeError, RuntimeError):
         return False
-
 
 async def apply_map_path(*, activate: bool = True, wait_for_service_s: float = 12.0,
                          notify_result: bool = True) -> bool:
@@ -7261,10 +3909,8 @@ async def apply_map_path(*, activate: bool = True, wait_for_service_s: float = 1
         _notify("定位地图加载失败，请查看日志", type="negative")
         return False
 
-
 async def guarded_apply_map_path():
     return await run_with_busy_guard('slam', apply_map_path)
-
 
 def refresh_backend_descriptions() -> None:
     if not UI.get('slam_backend') or not ui_callback_allowed("slam-backend"):
@@ -7282,7 +3928,6 @@ def refresh_backend_descriptions() -> None:
             if entered and UI["map_save_dir"].value != path:
                 UI["map_save_dir"].value = path
 
-
 async def inspect_selected_bag() -> None:
     field = UI['loc_bag_result']
     field.set_text('正在只读核验 bag 元数据…')
@@ -7294,7 +3939,6 @@ async def inspect_selected_bag() -> None:
                        + ' 与当前 PCD 的对应关系需核对建图记录。')
     except (OSError, ValueError, KeyError, TypeError) as exc:
         field.set_text(f'bag 核验失败：{exc}')
-
 
 async def run_tf_check() -> None:
     script = os.path.join(NAV_REPO, "scripts", "n01_frame_contract_check.py")
@@ -7311,11 +3955,9 @@ async def run_tf_check() -> None:
     except Exception as exc:  # noqa: BLE001
         UI["tf_check"].set_text(f"TF 检查失败：{type(exc).__name__}: {exc}")
 
-
 def _age_text_for(key: str) -> str:
     age = STATE.age_of(key)
     return "—" if age is None else (f"{age * 1000:.0f} ms" if age < 0.5 else f"{age:.1f} s")
-
 
 # ---------------------------------------------------------------------------
 # Modular console: overall lifecycle -> mapping -> localization -> navigation
@@ -7331,7 +3973,6 @@ SERVICE_LABELS = {
     "load_map": "加载地图",
 }
 
-
 def _fresh_color(age):
     if age is None:
         return MUTED
@@ -7341,7 +3982,6 @@ def _fresh_color(age):
         return COL_WARN
     return COL_ERR
 
-
 def _fresh_text(age):
     if age is None:
         return "—"
@@ -7349,12 +3989,10 @@ def _fresh_text(age):
         return f"{age * 1000:.0f} ms"
     return f"{age:.2f} s"
 
-
 def _worst_age(*ages) -> float | None:
     """取多个年龄中最老的一个；全部无数据时返回 None。"""
     present = [a for a in ages if a is not None]
     return max(present) if present else None
-
 
 def _update_fresh(labels) -> None:
     if labels is None:
@@ -7368,7 +4006,6 @@ def _update_fresh(labels) -> None:
         return
     age = STATE.age_of("input_cloud")
     _set(labels, _fresh_text(age), _fresh_color(age))
-
 
 async def start_full_stack() -> None:
     """Start the normal localization + navigation stack, not mapping."""
@@ -7392,7 +4029,6 @@ async def start_full_stack() -> None:
             return
     await navigation_action("start")
 
-
 async def start_slam_rviz(mode: str) -> None:
     """Start the RViz profile matching the selected localization backend."""
     if PROCS.running("rviz"):
@@ -7415,7 +4051,6 @@ async def start_slam_rviz(mode: str) -> None:
           else PROCS.start_rviz(mode))
     notify_user("RViz 已启动" if ok else "RViz 启动失败，请查看运行日志",
               type="positive" if ok else "negative")
-
 
 async def start_nav_visualization() -> None:
     with STATE.lock:
@@ -7442,20 +4077,16 @@ async def start_nav_visualization() -> None:
             push_log("err", msg)
             notify_user(msg, type="negative", timeout=5000)
 
-
         else:
             notify_user("导航 RViz 启动成功", type="positive")
 
-
 async def stop_nav_visualization() -> None:
     await asyncio.to_thread(PROCS.stop, "nav_rviz")
-
 
 async def stop_navigation_module() -> None:
     # Stop the module's standalone RViz first, then the nav lifecycle.
     await asyncio.to_thread(PROCS.stop, "nav_rviz")
     await navigation_action("stop")
-
 
 async def sync_nav_pcd() -> None:
     with STATE.lock:
@@ -7467,40 +4098,12 @@ async def sync_nav_pcd() -> None:
         UI["nav_pcd"].value = path
     notify_user("已同步定位当前地图到导航 PCD；启动导航时生效", type="positive")
 
-
 async def navigation_ground_model(path=None):
-    with STATE.lock:
-        pose = STATE.pose
-        body_z = STATE.pose_z
-        model=STATE.robot_projection;tilt=STATE.body_tilt
-        joints={k:v for k,v in STATE.projection_joints.items() if time.monotonic()-STATE.projection_joint_times.get(k,0)<.5}
-    if (pose is None or body_z is None or not math.isfinite(body_z)
-            or STATE.age_of('pose') is None or STATE.age_of('pose') > 1.5):
-        raise ValueError('定位位姿未就绪或已过期，无法选择地面拟合区域')
-    xy = pose[:2]
     if path is None:
         path = str(UI['nav_pcd'].value or '') if UI.get('nav_pcd') else ''
-    if not path or not os.path.isfile(path):
-        raise ValueError('请先选择导航PCD，再同步地面')
-    points = await asyncio.to_thread(lambda: np.column_stack(parse_pcd_xyz(path)))
-    hint = None
-    hint_error = None
-    if model is not None:
-        try:
-            hint = model.floor_hint(joints, body_z, tilt)
-        except ValueError as exc:
-            hint_error = str(exc)
-    plane = await asyncio.to_thread(estimate_ground, points, xy, 6.0, body_z=body_z, height_hint=hint)
-    if hint_error:
-        push_log('info', f'点云地面拟合成功，未采用轮模型提示：{hint_error}')
-    await asyncio.to_thread(save_map_ground, path, vars(plane), xy)
     with STATE.lock:
-        STATE.ground_model = (plane, xy)
-    return plane, xy
-
-
-_AUTO_SYNC_STATE = {"busy": False, "last_attempt": 0.0, "synced_key": None}
-
+        pose = STATE.pose
+    return await asyncio.to_thread(_fit_navigation_plane, path, pose)
 
 async def sync_nav_ground(silent: bool = False) -> None:
     try:
@@ -7523,59 +4126,6 @@ async def sync_nav_ground(silent: bool = False) -> None:
     if not silent:
         notify_user(msg, type='positive')
 
-
-async def _run_auto_sync_ground(sync_key) -> None:
-    _AUTO_SYNC_STATE["busy"] = True
-    try:
-        await sync_nav_ground(silent=True)
-        _AUTO_SYNC_STATE["synced_key"] = sync_key
-    finally:
-        _AUTO_SYNC_STATE["busy"] = False
-
-
-def _maybe_auto_sync_nav_context() -> None:
-    """Auto-sync nav PCD & ground once localization enters tracking, or when ground drifts."""
-    if not UI.available:
-        return
-    with STATE.lock:
-        loc = dict(STATE.loc)
-        pose = STATE.pose
-        ground_model = getattr(STATE, 'ground_model', None)
-    pose_age = STATE.age_of('pose')
-    if (str(loc.get("session", "")).lower() != "tracking"
-            or loc.get("map_loaded") is not True or loc.get("reloc_ok") is not True
-            or pose is None or pose_age is None or pose_age > 1.5):
-        return
-    loc_pcd = str(loc.get("map_path") or "").strip()
-    if not loc_pcd or not os.path.isfile(loc_pcd):
-        return
-    if UI.get("nav_pcd") and str(UI["nav_pcd"].value or "").strip() != loc_pcd:
-        UI["nav_pcd"].value = loc_pcd
-        push_log("info", f"定位进入跟踪，已自动同步导航 PCD：{loc_pcd}")
-        _AUTO_SYNC_STATE["synced_key"] = None
-    ground_mismatch = False
-    try:
-        cur_ground = float(UI["nav_ground_z"].value if UI.get("nav_ground_z") else DEFAULT_NAV_GROUND)
-    except (TypeError, ValueError):
-        cur_ground = DEFAULT_NAV_GROUND
-        ground_mismatch = True
-    if ground_model is not None:
-        try:
-            plane, _ = ground_model
-            if abs(cur_ground - float(plane.height(pose[0], pose[1]))) > 0.05:
-                ground_mismatch = True
-        except Exception:
-            pass
-    need_sync = (_AUTO_SYNC_STATE["synced_key"] != loc_pcd) or ground_mismatch
-    now = time.monotonic()
-    if need_sync and not _AUTO_SYNC_STATE["busy"] and (now - _AUTO_SYNC_STATE["last_attempt"] >= 5.0):
-        _AUTO_SYNC_STATE["last_attempt"] = now
-        try:
-            asyncio.get_running_loop().create_task(_run_auto_sync_ground(loc_pcd))
-        except RuntimeError:
-            pass
-
-
 async def run_geometry_calibration() -> None:
     """One-click latest-mesh geometry capture; never applies safety values."""
     if not UI.available:
@@ -7591,14 +4141,16 @@ async def run_geometry_calibration() -> None:
         status.set_text("一键标定：采集中，请保持机器人静止、tracking 有效…")
     push_log("info", "一键标定开始：采集最新 mesh footprint / body z / 地面 / self-filter 证据")
     try:
-        cp = await asyncio.to_thread(
-            subprocess.run,
-            [sys.executable, str(script)],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=90, check=False)
+        cp, data = await _run_geometry_calibration_job(script)
     except subprocess.TimeoutExpired:
         if status:
             status.set_text("一键标定超时：请确认 /body_pose、ground_reference、/joint_states 正常")
         push_log("err", "一键标定超时")
+        return
+    except Exception as exc:  # noqa: BLE001
+        if status:
+            status.set_text(f"标定完成但读取 JSON 失败：{exc}")
+        push_log("err", f"一键标定 JSON 读取失败：{exc}")
         return
     out = (cp.stdout or "") + (cp.stderr or "")
     if cp.returncode != 0:
@@ -7607,14 +4159,6 @@ async def run_geometry_calibration() -> None:
         if result:
             result.set_text(out[-5000:])
         push_log("err", f"一键标定失败 exit={cp.returncode}")
-        return
-    path = REPO_ROOT / "config" / "n01_latest_geometry.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        if status:
-            status.set_text(f"标定完成但读取 JSON 失败：{exc}")
-        push_log("err", f"一键标定 JSON 读取失败：{exc}")
         return
     extent = data.get("footprint_extent_m") or [0, 0]
     err = data.get("wheel_bottom_vs_floor_m")
@@ -7639,10 +4183,49 @@ async def run_geometry_calibration() -> None:
     if err is not None and abs(float(err)) > .03:
         push_log("warn", f"标定高度误差 {float(err):+.3f} m；先修 ground_reference/定位，不要直接改参数")
 
+def _worker_connected() -> bool:
+    worker_connected = bool(
+        WORKER.thread is not None and WORKER.thread.is_alive()
+        and WORKER.connected is not None and WORKER.connected.is_set())
+    # Worker 卡在 rclpy init / executor 登入超过 20 s 时报错，避免无限“连接中”。
+    if (not worker_connected and WORKER.thread is not None
+            and WORKER.thread.is_alive() and not STATE.ros_error):
+        started = getattr(WORKER, "started_monotonic", 0.0)
+        if started and time.monotonic() - started > 20.0:
+            with STATE.lock:
+                STATE.ros_error = (
+                    "ROS Worker 初始化超过 20 秒仍未加入 Executor；"
+                    "不会无限等待，也不会启动第二个 Worker。请查看运行日志。")
+    if WORKER.thread is not None and not WORKER.thread.is_alive():
+        with STATE.lock:
+            if not STATE.ros_ready and not STATE.ros_error:
+                STATE.ros_error = "ROS Worker 线程已退出，未建立 ROS 连接；请查看运行日志并重新启动 GUI。"
+    if worker_connected:
+        with STATE.lock:
+            if STATE.ros_error:
+                STATE.ros_error = ""
+    return worker_connected
 
 def refresh_console() -> None:
-    _maybe_auto_sync_nav_context()
-    _maybe_auto_align_to_prior()
+    cache = UI.view().caches
+    path, ground, seq, event = COORDINATOR.snapshot()
+    if path and cache.get('synced_nav_pcd') != path:
+        if UI.get('nav_pcd'):
+            UI['nav_pcd'].value = path
+        cache['synced_nav_pcd'] = path
+    if ground is not None and cache.get('synced_ground') != (path, ground):
+        for key in ('nav_ground_z', 'ground_z'):
+            if UI.get(key):
+                UI[key].value = round(ground, 3)
+        cache['synced_ground'] = (path, ground)
+    if event and seq > cache.get('last_align_seq', 0):
+        cache['last_align_seq'] = seq
+        for key, field in (('ip_x', 'x'), ('ip_y', 'y'), ('ip_yaw', 'yaw_deg')):
+            if UI.get(key):
+                UI[key].value = event[field]
+        if UI.get('ip_result'):
+            UI['ip_result'].set_text(event['message'])
+        notify_user(event['message'], type='positive')
     with STATE.lock:
         loc = dict(STATE.loc)
         mapping = dict(STATE.mapping)
@@ -7697,26 +4280,7 @@ def refresh_console() -> None:
             localization_health_reason=loc_health_reason, scene_status=scene_status,
             scan_pose_skew_ms=scan_skew, scan_active=scan_active,
             navigation_state=nav_state), strip_color)
-    worker_connected = bool(
-        WORKER.thread is not None and WORKER.thread.is_alive()
-        and WORKER.connected is not None and WORKER.connected.is_set())
-    # Worker 卡在 rclpy init / executor 登入超过 20 s 时报错，避免无限“连接中”。
-    if (not worker_connected and WORKER.thread is not None
-            and WORKER.thread.is_alive() and not STATE.ros_error):
-        started = getattr(WORKER, "started_monotonic", 0.0)
-        if started and time.monotonic() - started > 20.0:
-            with STATE.lock:
-                STATE.ros_error = (
-                    "ROS Worker 初始化超过 20 秒仍未加入 Executor；"
-                    "不会无限等待，也不会启动第二个 Worker。请查看运行日志。")
-    if WORKER.thread is not None and not WORKER.thread.is_alive():
-        with STATE.lock:
-            if not STATE.ros_ready and not STATE.ros_error:
-                STATE.ros_error = "ROS Worker 线程已退出，未建立 ROS 连接；请查看运行日志并重新启动 GUI。"
-    if worker_connected:
-        with STATE.lock:
-            if STATE.ros_error:
-                STATE.ros_error = ""
+    worker_connected = _worker_connected()
     if UI.get("ros_badge"):
         if worker_connected:
             _set(UI["ros_badge"], "ROS ✓", COL_OK)
@@ -7759,10 +4323,7 @@ def refresh_console() -> None:
     nav_color=COL_OK if task_phase in ('READY','RUNNING','ARRIVED') else (
         COL_ERR if task_phase=='FAILED' else COL_WARN)
     if UI.get("pill_nav"):
-        nav_pill = "MOVING" if TASK_STATE.active else "READY" if nav_ready else "BLOCKED"
-        nav_tone = ("bg-cyan-950 border-cyan-600 text-cyan-200" if nav_pill == "MOVING" else
-                    "bg-emerald-950 border-emerald-600 text-emerald-200" if nav_pill == "READY" else
-                    "bg-red-950 border-red-600 text-red-200")
+        nav_pill, nav_tone = _navigation_pill(TASK_STATE.active, nav_ready, effective_session_mode())
         update_cached_status(UI["pill_nav"], f"导航 · {nav_pill}", pill_base + nav_tone)
     if UI.get("pill_bag"):
         bag_on = PROCS.running("bag")
@@ -7770,12 +4331,7 @@ def refresh_console() -> None:
             UI["pill_bag"], "录包 · 进行中" if bag_on else "录包 · 停止",
             pill_base + ("bg-cyan-950 border-cyan-600 text-cyan-200" if bag_on else
                          "bg-slate-900 border-slate-600 text-slate-300"))
-    loc_running = STATE.loc_node_up or (
-        PROCS.desk_mode == "fast_lio_loc"
-        and PROCS.running("desk"))
-    map_running = STATE.map_node_up or (
-        PROCS.desk_mode == "fast_lio_mapping"
-        and PROCS.running("desk"))
+    loc_running, map_running = _slam_running()
 
     if UI.get("gl_loc"):
         _set(UI["gl_loc"], f"{'运行' if loc_running else '停止'} · {loc_session}",
@@ -7827,20 +4383,7 @@ def refresh_console() -> None:
              f"运行 · {rviz_view}" if slam_rviz else "停止",
              COL_OK if slam_rviz else MUTED)
 
-    reloc_ok = bool(loc.get("reloc_ok"))
-    try:
-        fitness = float(loc.get("reloc_fitness"))
-    except (TypeError, ValueError):
-        fitness = None
-    if reloc_ok:
-        match_text = "已收敛"
-        match_color = COL_OK
-    elif fitness is not None:
-        match_text = f"未收敛 · fitness={fitness:.3f} / 阈值 {FITNESS_THRESHOLD}"
-        match_color = COL_ERR if fitness > FITNESS_THRESHOLD else COL_WARN
-    else:
-        match_text = "未收敛"
-        match_color = COL_WARN
+    match_text, match_color = _localization_match(loc, effective_session_mode())
     if UI.get("loc_match"):
         _set(UI["loc_match"], match_text, match_color)
     if UI.get("loc_pose"):
@@ -7990,17 +4533,7 @@ def refresh_console() -> None:
             _set(UI["nav_rviz"], "停止", MUTED)
 
     if UI.get("diag_topics"):
-        input_topic = ("/n01/fast_lio/cloud_registered_body"
-                       if _fast_lio_backend_selected() else "/livox/lidar/geo_filtered")
-        pairs = [
-            ("/robot_pose", "pose"), ("/loc_status", "loc_status"),
-            ("/mapping_status", "mapping_status"),
-            ("/localization_map", "loc_map"), ("/cloud_map", "cloud_map"),
-            (input_topic, "input_cloud"),
-            ("/n01/live_navigation/navigation_ready", "nav_ready"),
-            ("/n01/live_navigation/goal_gate_status", "goal_status"),
-            ("/n01/live_navigation/system_health", "nav_health"),
-        ]
+        pairs = diagnostic_topic_pairs(active_backend(), effective_session_mode())
         UI["diag_topics"].set_text(
             " · ".join(f"{name}: {_age_text_for(key)}" for name, key in pairs))
     if UI.get("diag_nodes"):
@@ -8009,110 +4542,17 @@ def refresh_console() -> None:
             f"节点 {len(rows)} · 重名 {len(dups)} {dups[:3] if dups else ''}"
             f" · 孤儿 {len(orphans)} {orphans[:3] if orphans else ''}")
 
+def _data_chain():
+    return DataChain(STATE, active_profile(), active_backend(), effective_session_mode(), _nav_paths_live)
 
+def _node_present(name):
+    return node_present(STATE, name)
 
-# ---------------------------------------------------------------------------
-# 数据链路（GUI 只读监测）
-# ---------------------------------------------------------------------------
-CHAIN_COLUMNS = [
-    ("传感器", [
-        ("LiDAR", "/livox/lidar", "livox_lidar", "livox_lidar_publisher"),
-        ("IMU", "/livox/imu", "livox_imu", "livox_lidar_publisher"),
-        ("底盘里程计", "/odom", "odom", "chassis_controller"),
-    ]),
-    ("预处理 / TF", [
-        ("点云预处理", "/livox/lidar/geo_filtered", "input_cloud",
-         "lidar_cloud_preprocess_node"),
-        ("IMU 互补滤波", "/imu/rpy/filtered", "imu_rpy",
-         "complementary_filter_gain_node"),
-        ("静态 TF", None, None, "static_tf_publisher_node"),
-    ]),
-    ("定位", [
-        ("PCD 地图", None, "map_loaded", None),
-        ("robot_pose", "/robot_pose", "pose", "localization_lite_node"),
-        ("loc_status", "/loc_status", "loc_status", "localization_lite_node"),
-    ]),
-    ("定位适配层", [
-        ("n01 pose", "/n01/localization/pose", "n01_pose",
-         "n01_localization_adapter"),
-        ("n01 status", "/n01/localization/status", "n01_status",
-         "n01_localization_adapter"),
-    ]),
-    ("导航输入桥接", [
-        ("cloud", "/cloud", "bridge_cloud", "n01_live_scan_bridge"),
-        ("body_pose", "/body_pose", "body_pose", "n01_live_scan_bridge"),
-        ("readiness", "/n01/live_navigation/readiness", "readiness",
-         "n01_live_scan_bridge"),
-        ("静态栅格", "/grid_map/static_occupancy", "nav_static", "n01_static_map"),
-        ("动态栅格", "/grid_map/occupancy", "nav_dynamic", "scan_planner_node"),
-    ]),
-    ("规划", [
-        ("全局路径", "/planning/global_path", "global_path", "scan_planner_node"),
-        ("局部路径", "/n01/live_navigation/hive2_candidate_path", "plan_path",
-         "scan_planner_node"),
-    ]),
-]
+def _chain_html():
+    return _data_chain().html()
 
-
-def _node_present(name: str) -> bool:
-    if not name:
-        return False
-    # 普查行用绝对名（/livox_lidar_publisher），CHAIN_COLUMNS 里写的是短名；
-    # 不归一化会导致“节点在但无数据”永远判不出来。
-    target = name if name.startswith("/") else "/" + name
-    with STATE.lock:
-        rows = list(STATE.node_rows)
-    return any(r.get("name") == target and int(r.get("count", 0)) > 0 for r in rows)
-
-
-def _publisher_count(topic: str) -> int:
-    """当前 DDS 图上该话题的发布者数量（0=无发布者，>1=多源）。"""
-    if not topic:
-        return 0
-    with STATE.lock:
-        pub = STATE.topic_pubs.get(topic)
-    return 0 if pub is None else len(pub)
-
-
-_READY_GATES = (
-    ("localization_status_fresh", "loc_status 过期"),
-    ("robot_pose_receive_fresh", "/robot_pose 过期"),
-    ("odom_receive_fresh", "/odom 过期"),
-    ("sensor_extrinsic_ready", "TF 外参未就绪"),
-    ("cloud_output_fresh", "/cloud 过期"),
-    ("body_pose_live_fresh", "/body_pose 过期"),
-)
-
-
-def _readiness_blockers() -> list[str]:
-    """桥接 readiness（0.5 s 周期）里第一个失守的上游门控，用于解释桥接行为红色。"""
-    age = STATE.age_of("readiness")
-    if age is None or age > 2.0:
-        return []
-    with STATE.lock:
-        data = dict(STATE.readiness or {})
-    return [txt for k, txt in _READY_GATES if data.get(k) is False]
-
-
-def _chain_limit(key: str) -> float:
-    """每个链条节点的“新鲜”阈值。
-
-    传感器/位姿/桥接是连续流 → 1 s；规划输出按“当前是否处于规划周期”
-    自适应：运动中局部路径要求 2 s、全局路径 10 s，空闲时放宽到 300 s，
-    避免把一条已就绪的一次性规划结果误标成红色。
-    """
-    if key == "plan_path":
-        return 2.0 if STATE.plan_active else 300.0
-    if key == "global_path":
-        # /planning/global_path 是一次性锁存结果：scan_replan_fsm 只在
-        # plan/replan 事件发布一次（transient_local），执行期间不刷新，
-        # 也从不发空 Path。按接收 age 判过期会让它在下发目标约 10 s 后
-        # 永久变红。“任务进行中/空闲”交给 _chain_state 用局部路径活动判定。
-        return float("inf")
-    if key == "readiness":
-        return 2.0          # 桥接诊断 0.5 s 周期
-    return 1.0
-
+def _chain_hint():
+    return _data_chain().hint()
 
 def _nav_paths_live() -> tuple[bool, bool]:
     """“规划路径仍在任务中”的唯一判据（数据链/导航页/地图共用）。
@@ -8126,159 +4566,6 @@ def _nav_paths_live() -> tuple[bool, bool]:
     plan_age = STATE.age_of("plan_path")
     return (nav_age is not None and nav_age <= 2.0,
             plan_age is not None and plan_age <= 2.0)
-
-
-def _chain_state(topic, key, node):
-    if key == "map_loaded":
-        if not STATE.loc.get("map_loaded"):
-            return "gray", "未加载"
-        status_age = STATE.age_of("loc_status")
-        if status_age is None:
-            return "red", "已加载 · loc_status 无数据"
-        if status_age > 3.0:
-            return "red", "已加载 · loc_status 过期"
-        return "green", "已加载"
-    if topic is None:
-        if node and _node_present(node):
-            return "green", "已运行"
-        return "gray", "未启动"
-
-    age = STATE.age_of(key) if key else None
-    # 锁存型一次性结果：/grid_map/static_occupancy 只在启动时发布一次
-    # （TRANSIENT_LOCAL），收到即长期有效，不能按 1 s 判过期。
-    if key == "nav_static":
-        if age is None:
-            return "gray", "未收到静态地图"
-        return "green", "已加载（锁存）"
-
-    # 全局路径：锁存快照 + 由局部路径活动状态判断“任务是否还在进行”。
-    # trajectory_monitor 在轨迹活动期间以 4 Hz 回放候选路径，清空时发一条
-    # 空 Path；所以 plan_active/plan_pending 才是可靠的任务进行中信号。
-    if key == "global_path":
-        if STATE.global_pending or STATE.plan_pending:
-            return "gray", "空闲 · 已下发目标，等待规划"
-        # 锁存位 + 心跳/局部路径回放同时成立才算“任务中”，与导航页/地图一致，
-        # 避免导航栈停止后这里仍绿“已锁存”。
-        nav_live, plan_live = _nav_paths_live()
-        if (STATE.global_active and STATE.plan_active
-                and nav_live and plan_live):
-            return "green", (f"已锁存 · 最近 {age:.0f} s 前"
-                             if age is not None else "已锁存")
-        if age is None:
-            return "gray", "空闲 · 无活动目标"
-        if STATE.global_stale and age <= 3.0:
-            return "gray", "空闲 · 轨迹已清空"
-        return "gray", f"空闲 · 最近 {age:.0f} s 前"
-
-    # 局部路径是“一次性结果 + 活动期连续流”的混合体：空闲期没有活动候选，
-    # 既不是新鲜、也不是故障，如实显示“空闲”，避免误绿/误红。
-    if key == "plan_path":
-        if not STATE.plan_active:
-            if age is None:
-                return "gray", "空闲 · 无活动目标"
-            if STATE.plan_pending:
-                return "gray", "空闲 · 已下发目标，等待规划"
-            if STATE.plan_stale and age <= 3.0:
-                # 轨迹监视器清空轨迹时会发一条空 Path，age 因此被刷新；
-                # 这里显式说明是“清空”而不是“刚收到新路径”。
-                return "gray", "空闲 · 轨迹已清空"
-            return "gray", f"空闲 · 最近 {age:.0f} s 前"
-
-    limit = _chain_limit(key) if key else 1.0
-    pn = _publisher_count(topic)
-    note = ""
-    if key in ("bridge_cloud", "body_pose"):
-        blockers = _readiness_blockers()
-        if blockers:
-            note = " · " + "、".join(blockers[:2])
-    if age is None:
-        if pn:
-            return "red", (f"{pn} 个发布者，无数据{note}" if pn > 1
-                           else f"发布者在，无数据{note}")
-        if node and _node_present(node):
-            return "red", f"节点在 · 无发布者{note}"
-        return "gray", "未启动"
-    if pn > 1:
-        return "red", f"多源发布者 {pn} · {age:.1f} s"
-    if age <= limit:
-        rate = STATE.rate_of(key) if key else 0.0
-        txt = f"{age * 1000:.0f} ms" if age < 1.0 else f"{age:.1f} s"
-        rate_txt = f"{rate:.0f} Hz · " if rate >= 1.0 else ""
-        return "green", f"{rate_txt}{txt}"
-    return "red", f"过期 {age:.1f} s{note}"
-
-
-CHAIN_CSS = """
-.chain-wrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;padding:4px 0;font-size:11px}
-.ccol{min-width:0;display:flex;flex-direction:column;gap:5px;background:rgba(15,23,42,.45);border:1px solid rgba(148,163,184,.12);border-radius:8px;padding:7px}
-.chead{font-weight:600;font-size:11px;color:#94a3b8;letter-spacing:.02em;padding:0 2px 2px;border-bottom:1px solid rgba(148,163,184,.1)}
-.cn{border:1px solid rgba(51,65,85,.8);border-left-width:3px;border-radius:6px;padding:5px 7px;background:rgba(9,14,26,.85);display:flex;flex-direction:column;gap:1px;color:#e2e8f0}
-.cn b{font-size:11px;line-height:1.25}
-.cn code{font-size:10px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cn small{font-size:10px;color:#94a3b8;line-height:1.25}
-.cn .dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:5px;background:#64748b;vertical-align:middle}
-.cn.green{border-color:rgba(34,197,94,.35);border-left-color:#22c55e;background:rgba(6,28,20,.45)}
-.cn.green .dot{background:#22c55e;box-shadow:0 0 6px rgba(34,197,94,.6)}
-.cn.gray{border-color:rgba(51,65,85,.65);border-left-color:#64748b;opacity:.78}
-.cn.red{border-color:rgba(239,68,68,.45);border-left-color:#ef4444;background:rgba(38,14,18,.65)}
-.cn.red .dot{background:#ef4444;box-shadow:0 0 6px rgba(239,68,68,.6)}
-"""
-
-
-def _chain_html() -> str:
-    columns = []
-    for idx, (title, nodes) in enumerate(CHAIN_COLUMNS, start=1):
-        cells = []
-        for label, topic, key, node in nodes:
-            if key == "input_cloud" and _fast_lio_backend_selected():
-                topic = "/n01/fast_lio/cloud_registered_body"
-                node = "n01_fast_lio_relocalizer"
-            cls, detail = _chain_state(topic, key, node)
-            topic_txt = f"<code>{topic}</code>" if topic else ""
-            cells.append(
-                f'<div class="cn {cls}"><div><span class="dot"></span>'
-                f'<b>{label}</b></div>{topic_txt}<small>{detail}</small></div>')
-        columns.append(
-            f'<div class="ccol"><div class="chead">{idx}. {title}</div>'
-            + "".join(cells) + "</div>")
-    return (
-        f'<div class="chain-wrap">{"".join(columns)}</div>'
-        '<div style="font-size:11px;color:#64748b;margin-top:4px">'
-        '● 绿=数据活跃 · ● 灰=未启动/空闲 · ● 红=节点在但数据缺失或过期</div>')
-
-def _chain_hint() -> str:
-    if PROCS.running('desk') and PROCS.desk_mode in ('mapping', 'fast_lio_mapping'):
-        return '离线建图进行中；结束保存PCD后进入定位'
-    input_topic = ("/n01/fast_lio/cloud_registered_body"
-                   if _fast_lio_backend_selected() else "/livox/lidar/geo_filtered")
-    checks = [
-        ("/livox/lidar", "livox_lidar", "启动 Livox 驱动（定位数据链）"),
-        ("/livox/imu", "livox_imu", "检查 Livox IMU/驱动"),
-        (input_topic, "input_cloud", "检查定位输入点云"),
-        ("/imu/rpy/filtered", "imu_rpy", "启动 IMU 互补滤波"),
-        ("/odom", "odom", "检查底盘里程计"),
-        ("/robot_pose", "pose", "加载 PCD、重定位并进入 tracking"),
-        ("/loc_status", "loc_status", "确认定位节点在 tracking"),
-        ("/n01/localization/pose", "n01_pose", "启动定位适配层"),
-        ("/n01/localization/status", "n01_status", "启动定位适配层"),
-        ("/cloud", "bridge_cloud", "启动导航桥接"),
-        ("/body_pose", "body_pose", "启动导航桥接并确认 anchor"),
-        ("/planning/global_path", "global_path", "启动导航并发送目标"),
-        ("/n01/live_navigation/hive2_candidate_path", "plan_path",
-         "等待规划器产生局部路径"),
-    ]
-    if not STATE.loc.get("map_loaded"):
-        return "下一步：加载 PCD 地图"
-    for topic, key, action in checks:
-        # 与链路卡使用同一判据：只有“红”才算断点。规划输出空闲时是灰，
-        # 一次性锁存的全局路径也不能按 age 判过期，否则会给出错误的“下一步”。
-        cls, detail = _chain_state(topic, key, None)
-        if cls == "red":
-            return f"下一步：{action}（{topic} {detail}）"
-        if STATE.age_of(key) is None and key not in ("plan_path", "global_path"):
-            return f"下一步：{action}（{topic} 无数据）"
-    return "数据链路完整，可以启动导航。"
-
 
 def _apply_recovery():
     """Write the recovery limits to the planner node (live, no restart)."""
@@ -8295,7 +4582,6 @@ def _apply_recovery():
         except BaseException: pass
     apply_async(node,UI["rec_local"].value,UI["rec_global"].value,UI["rec_wait"].value,done)
 
-
 def _resume_recovery():
     """Release one held task; the planner validates target and scene again."""
     from recovery_tuner import resume_async
@@ -8304,13 +4590,10 @@ def _resume_recovery():
     if UI.get("rec_status"):
         UI["rec_status"].text="恢复策略：已发送继续请求" if ok else "恢复策略：ROS 未就绪"
 
-
 _PM_LAST = {}
-
 
 def _pm_key():
     return UI["pm_select"].value if UI.get("pm_select") else None
-
 
 def _pm_text(key, current=None):
     from param_manager import describe
@@ -8319,13 +4602,11 @@ def _pm_text(key, current=None):
     except Exception:  # noqa: BLE001
         return str(key)
 
-
 def _pm_select(key):
     if UI.get("pm_desc"):
         UI["pm_desc"].text = _pm_text(key, _PM_LAST.get(key))
     if UI.get("pm_value") and key in _PM_LAST:
         UI["pm_value"].value = _PM_LAST[key]
-
 
 def _pm_read():
     key = _pm_key()
@@ -8352,7 +4633,6 @@ def _pm_read():
 
     read_async(node, key, done)
 
-
 def _pm_apply():
     key = _pm_key()
     node = getattr(WORKER, "node", None)
@@ -8370,7 +4650,6 @@ def _pm_apply():
 
     apply_async(node, key, UI["pm_value"].value, done)
 
-
 def _recovery_label():
     from recovery_tuner import describe
     try:
@@ -8379,9 +4658,7 @@ def _recovery_label():
     except Exception:  # noqa: BLE001
         return "恢复策略：未触发"
 
-
 _CHAIN_LAST_HTML = ""
-
 
 def _run_flow_html():
     from navigation_flow import build_flow,render_flow
@@ -8396,6 +4673,8 @@ def _run_flow_html():
     return render_flow(build_flow(*snapshot,running=_nav_ready_state() is not None,
         ages={k:STATE.age_of(v)for k,v in [('planning','planning_status'),('scene','scene_status')]}))
 
+def _diagnostics_tab_active() -> bool:
+    return bool(UI.available and UI.get('task_tabs') and UI['task_tabs'].value == '系统与诊断')
 
 def refresh_chain() -> None:
     """实时重算数据链，但只在 HTML 真正变化时才替换 DOM。
@@ -8403,13 +4682,18 @@ def refresh_chain() -> None:
     绿色必须每 tick 重新争取（状态来自 age_of 实时计算）；内容不变时
     跳过 innerHTML 替换，避免每 0.5 s 整块重建造成闪烁与 CPU 抖动。
     """
-    if not UI.available:return
+    if not UI.available:
+        return
+    diagnostics = _diagnostics_tab_active()
+    if not diagnostics and getattr(UI.get('task_tabs'), 'value', None) != '导航':
+        return
     if UI.get('rec_status'):
         UI["rec_status"].text=_recovery_label()
     if UI.get('run_flow_html'):
         content=_run_flow_html()
         if UI['run_flow_html'].content!=content:UI['run_flow_html'].content=content
-    if not UI.get("chain_html"):return
+    if not diagnostics or not UI.get("chain_html"):
+        return
     global _CHAIN_LAST_HTML
     html = _chain_html()
     if html != UI["chain_html"].content:
@@ -8420,8 +4704,6 @@ def refresh_chain() -> None:
         UI["chain_hint"].set_text(hint)
     if UI.get("chain_last"):
         UI["chain_last"].set_text("最后刷新 " + time.strftime("%H:%M:%S"))
-
-
 
 def refresh_panels() -> None:
     """Refresh localization/mapping/freshness labels that refresh_console does not own."""
@@ -8444,9 +4726,7 @@ def refresh_panels() -> None:
     ml = loc.get("map_loaded")
     ro = loc.get("reloc_ok")
     fit = loc.get("reloc_fitness")
-    loc_running = STATE.loc_node_up or (
-        PROCS.desk_mode == "fast_lio_loc"
-        and PROCS.running("desk"))
+    loc_running, _ = _slam_running()
     _set(UI["loc_desk"], "运行" if loc_running else "停止",
          COL_OK if loc_running else COL_IDLE)
     _set(UI["loc_session"], f"{_session_cn(sess)} ({sess})", _session_color(sess))
@@ -8463,8 +4743,9 @@ def refresh_panels() -> None:
     if fit is None:
         _set(UI["loc_fitness"], "—", MUTED)
     else:
-        ok = float(fit) <= FITNESS_THRESHOLD
-        _set(UI["loc_fitness"], f"{float(fit):.5f} {'≤阈值' if ok else '>阈值'}",
+        profile = active_profile()
+        ok = float(fit) <= profile.convergence_threshold
+        _set(UI["loc_fitness"], format_metric(profile, float(fit), precision=5),
              COL_OK if ok else COL_ERR)
     if fast_reloc and _fast_lio_backend_selected():
         state = str(fast_reloc.get("state", "—"))
@@ -8527,20 +4808,18 @@ def refresh_panels() -> None:
         _set(UI['motion_result'], STATE.motion_result)
     refresh_lifecycle()
 
-
 def build_data_chain_panel() -> None:
     ui.add_head_html(f"<style>{CHAIN_CSS}</style>")
     with _card2("适配器链路"):
         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-            UI["chain_hint"] = ui.label(_chain_hint()).classes(
+            UI["chain_hint"] = ui.label('').classes(
                 "text-xs font-medium text-amber-300 grow min-w-0")
             with ui.row().classes("items-center gap-2 shrink-0"):
                 UI["chain_last"] = ui.label("最后刷新 —").classes("text-[11px] text-slate-500")
                 ui.button("刷新链路", icon="sync", on_click=refresh_chain).props("flat dense size=sm")
         with ui.expansion("实时话题与节点链路", icon="account_tree").classes(
                 "w-full compact-expansion"):
-            UI["chain_html"] = ui.html(_chain_html(), sanitize=False).classes("w-full")
-
+            UI["chain_html"] = ui.html('', sanitize=False).classes("w-full")
 
 def _legend_chip(dot_hex: str, label: str, line: bool = False) -> None:
     with ui.row().classes("items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-800/80"):
@@ -8549,6 +4828,20 @@ def _legend_chip(dot_hex: str, label: str, line: bool = False) -> None:
         ui.element("span").style(style)
         ui.label(label).classes("text-[11px] text-slate-300 leading-none")
 
+def _refresh_saved_map_selector(selected_path: str = '') -> None:
+    selector = UI.get('map_path')
+    if not selector:
+        return
+    current = str(selected_path or getattr(selector, 'value', '') or '').strip()
+    opts = _saved_map_options(current)
+    target = current if current in opts else (opts[0] if opts else current)
+    if hasattr(selector, 'set_options'):
+        selector.set_options(opts, value=target)
+    else:
+        selector.options = opts
+        selector.value = target
+    if target:
+        COORDINATOR.set_fallback_map_path(target)
 
 def _saved_map_options(current: str = '') -> list[str]:
     """Return saved PCDs newest-first for the unified localization selector."""
@@ -8571,7 +4864,6 @@ def _saved_map_options(current: str = '') -> list[str]:
     return [path for path, _mtime in sorted(
         candidates.items(), key=lambda pair: pair[1], reverse=True)]
 
-
 def build_console_page() -> None:
     with STATE.lock:
         current_map_path = str(STATE.loc.get('map_path', '') or '')
@@ -8583,87 +4875,7 @@ def build_console_page() -> None:
                 STATE.ground_model = (GroundPlane(**{k: _saved_ground[k] for k in ('a', 'b', 'c', 'support', 'residual')}),
                                       tuple(_saved_ground['reference_xy']))
     ui.dark_mode().enable()
-    ui.add_head_html("""
-    <style>
-      body {
-        background: radial-gradient(circle at 18% 0%, #0f1b33 0%, #070b14 55%, #05080f 100%);
-        color: #e2e8f0;
-      }
-      .console-header {
-        background: rgba(8, 13, 24, 0.92) !important;
-        backdrop-filter: blur(12px);
-        border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-      }
-      .compact-card {
-        background: rgba(12, 19, 34, 0.88) !important;
-        border: 1px solid rgba(148, 163, 184, 0.14);
-        border-radius: 12px;
-        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
-      }
-      .sub-panel {
-        background: rgba(8, 14, 26, 0.72);
-        border: 1px solid rgba(148, 163, 184, 0.12);
-        border-radius: 9px;
-      }
-      .section-pill {
-        width: 3px;
-        height: 14px;
-        border-radius: 2px;
-        background: linear-gradient(180deg, #22d3ee 0%, #3b82f6 100%);
-        display: inline-block;
-      }
-      .status-grid {
-        background: rgba(8, 13, 24, 0.65);
-        border: 1px solid rgba(148, 163, 184, 0.10);
-        border-radius: 9px;
-        padding: 6px;
-      }
-      .kv-cell {
-        background: rgba(15, 23, 42, 0.62);
-        border: 1px solid rgba(148, 163, 184, 0.10);
-        border-radius: 7px;
-        padding: 5px 8px;
-      }
-      .map-stage {
-        background: #080c14;
-        border: 1px solid rgba(56, 189, 248, 0.22);
-        border-radius: 12px;
-        box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.55), 0 6px 20px rgba(0, 0, 0, 0.35);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-      .map-stage img {
-        /* NiceGUI interactive_image computes image_x = offsetX * naturalWidth / img.clientWidth.
-           Keep <img> itself strictly 1:1 square (no object-fit: contain letterboxing inside <img>),
-           centered by the flex .map-stage container, so map clicks map 1:1 to world coordinates. */
-        width: auto !important;
-        height: auto !important;
-        max-width: 100%;
-        max-height: 100%;
-        aspect-ratio: 1 / 1;
-        object-fit: fill;
-        display: block;
-        background: #080c14;
-      }
-      .console-tabs {
-        background: rgba(11, 18, 32, 0.92);
-        border: 1px solid rgba(148, 163, 184, 0.14);
-        border-radius: 10px;
-        padding: 2px;
-      }
-      .q-tab-panels { background: transparent !important; }
-      .q-tab-panel { padding: 8px 0 0 0 !important; }
-      .q-field--dense .q-field__control { min-height: 34px !important; }
-      .q-btn { letter-spacing: 0; font-weight: 500; border-radius: 7px; }
-      .compact-expansion {
-        border: 1px solid rgba(148, 163, 184, 0.11);
-        border-radius: 8px;
-        background: rgba(9, 15, 28, 0.55);
-      }
-      .compact-expansion .q-item { min-height: 32px; padding: 3px 10px; font-size: 12px; }
-    </style>
-    """)
+    ui.add_head_html(CONSOLE_HEAD)
     _watchdog_last = {"t": time.monotonic(), "last_warn": 0.0}
 
     def _ui_watchdog():
@@ -8687,8 +4899,8 @@ def build_console_page() -> None:
             UI["slam_backend"] = ui.select(
                 BACKEND_OPTIONS,
                 value=(BACKEND_FAST_LIO if PROCS.running('desk')
-                       and str(PROCS.desk_mode).startswith('fast_lio') else BACKEND_VENDOR),
-                on_change=lambda _: refresh_backend_descriptions() if ui_callback_allowed("slam-backend") else None,
+                       and str(PROCS.desk_mode).startswith('fast_lio') else _selected_backend),
+                on_change=_backend_changed,
             ).classes("w-48").props("outlined dense options-dense")
             ui.button("智能 RViz", icon="visibility", on_click=start_selected_rviz)\
                 .props("outline dense size=sm color=cyan-4")
@@ -8696,7 +4908,7 @@ def build_console_page() -> None:
             _pill_base = "text-[11px] font-bold px-2 py-1 rounded-full border "
             UI["pill_ros"] = ui.label("ROS · 连接中").classes(_pill_base + "bg-slate-900 border-slate-600 text-slate-300")
             UI["pill_loc"] = ui.label("定位 · 未启动").classes(_pill_base + "bg-slate-900 border-slate-600 text-slate-300")
-            UI["pill_nav"] = ui.label("导航 · BLOCKED").classes(_pill_base + "bg-red-950 border-red-600 text-red-200")
+            UI["pill_nav"] = ui.label("导航 · 未启动").classes(_pill_base + "bg-slate-900 border-slate-600 text-slate-300")
             UI["pill_bag"] = ui.label("录包 · 停止").classes(_pill_base + "bg-slate-900 border-slate-600 text-slate-300")
         with ui.row().classes("items-center gap-1.5 flex-wrap justify-end"):
             UI["ros_reason"] = ui.label("ROS worker 启动中…").classes(
@@ -8719,7 +4931,7 @@ def build_console_page() -> None:
                         draw_grid(force=True)
 
                     with ui.row().classes("w-full items-center gap-1.5 flex-wrap"):
-                        UI["view_layout"] = ui.toggle(["双视图", "2D", "3D"], value="双视图")
+                        UI["view_layout"] = ui.toggle(["双视图", "2D", "3D"], value="2D")
                         for _preset in (10, 20, 40):
                             ui.button(f'{_preset}m', on_click=lambda p=_preset: _set_view_range(p))\
                                 .props('flat dense size=sm').classes('px-1.5 text-slate-300')
@@ -8793,7 +5005,7 @@ def build_console_page() -> None:
                                 '3D跟随视角', value=True, on_change=_overlay_toggled
                             ).props('dense').classes('text-xs text-cyan-300')
                             UI['auto_align_on'] = ui.checkbox(
-                                '自动对齐', value=True
+                                '自动对齐', value=COORDINATOR.auto_align_enabled
                             ).props('dense').classes('text-xs text-amber-300')
                         with ui.row().classes("items-center gap-0.5"):
                             ui.button("←", on_click=lambda: _pan_2d(-0.25, 0.0)).props("flat dense size=sm").classes("px-1.5 text-slate-300")
@@ -8816,13 +5028,14 @@ def build_console_page() -> None:
 
                     UI['map_image'] = ui.interactive_image(
                         _BLANK_PNG, on_mouse=on_map_click, events=['click']
-                    ).classes('map-stage w-full h-[320px] mx-auto overflow-hidden cursor-crosshair')
+                    ).classes('map-stage w-full h-[560px] mx-auto overflow-hidden cursor-crosshair')
                     UI['grid_scale_info'] = ui.label(
                         format_2d_scale_info(GRID_IMAGE_PX, 100.0)
                     ).classes(
                         'w-full text-[11px] font-mono text-cyan-200/90 leading-tight')
                     _scene_3d = Scene3DController()
                     UI["map_3d"] = _scene_3d.scene
+                    UI["map_3d"].set_visibility(False)
                     UI.view().caches["scene_3d"] = _scene_3d
 
                     def _safe_run_javascript(code: str) -> bool:
@@ -8968,7 +5181,7 @@ def build_console_page() -> None:
                                     UI["ip_x"] = ui.number("初始 x[m]", value=0.0, format="%.2f").props("outlined dense").classes("w-24")
                                     UI["ip_y"] = ui.number("初始 y[m]", value=0.0, format="%.2f").props("outlined dense").classes("w-24")
                                     UI["ip_yaw"] = ui.number("yaw[deg]", value=0.0, format="%.1f").props("outlined dense").classes("w-24")
-                                    UI["ip_frame"] = ui.input("坐标系", value="map").props("outlined dense").classes("w-24")
+                                    UI["ip_frame"] = ui.input("坐标系", value=COORDINATOR.initialpose_frame).props("outlined dense").classes("w-24")
                                     ui.button("发送初始位姿", on_click=send_initialpose).props("outline dense color=primary")
                                 with ui.row().classes("w-full gap-2 items-center p-2 flex-wrap"):
                                     UI['loc_bag_path'] = ui.input('bag 目录或 metadata.yaml').props('outlined dense').classes('grow min-w-[220px]')
@@ -8982,7 +5195,7 @@ def build_console_page() -> None:
                                         UI["loc_desk"] = _kv("定位进程")
                                         UI["loc_map_loaded"] = _kv("地图加载")
                                         UI["loc_reloc"] = _kv("重定位")
-                                        UI["loc_fitness"] = _kv("fitness")
+                                        UI["loc_fitness"] = _kv("匹配误差")
                                         UI["loc_pose_age"] = _kv("位姿年龄")
                                         UI["loc_map_pts"] = _kv("地图点数")
                                         UI["loc_ground"] = _kv("地面 z")
@@ -9205,6 +5418,27 @@ def build_console_page() -> None:
             UI["log"] = ui.log(max_lines=300).classes(
                 "w-full h-[180px] text-[11px] font-mono bg-slate-950/80 rounded p-1.5")
 
+    UI['auto_align_on'].on_value_change(lambda e: COORDINATOR.set_auto_align(bool(e.value)))
+    UI['ip_frame'].on_value_change(lambda e: COORDINATOR.set_initialpose_frame(str(e.value or 'map')))
+    for key in ('map_path', 'nav_pcd'):
+        UI[key].on_value_change(lambda e: COORDINATOR.set_fallback_map_path(str(e.value or '')))
+
+    client = UI.view().client
+    view_id = client.id
+    client.on_delete(lambda: _diagnostic_views.discard(view_id))
+
+    def tab_changed(e):
+        if e.value == '定位':
+            _refresh_saved_map_selector()
+        if e.value == '系统与诊断':
+            _diagnostic_views.add(view_id)
+            WORKER.force_census()
+            refresh_chain()
+            refresh_health()
+        else:
+            _diagnostic_views.discard(view_id)
+
+    UI['task_tabs'].on_value_change(tab_changed)
     refresh_backend_descriptions()
 
 def build_page() -> None:
@@ -9214,20 +5448,19 @@ def build_page() -> None:
     build_console_page()
     # Element timers belong to this page and are cancelled on deletion. The
     # process-wide worker and owned ROS nodes survive browser reconnects.
-    for interval,callback in ((1.,refresh_console),(1.,refresh_panels),(1.,refresh_chain),
-                              (2.,refresh_health),(.30,draw_grid),(1.,draw_3d),
-                              (.16,tick_3d_pose),(1.,drain_logs)):
+    for interval,callback in ((1.,refresh_console),(2.,refresh_panels),(2.,refresh_chain),
+                              (3.,refresh_health),(1.,draw_grid),(1.,draw_3d),
+                              (.20,tick_3d_pose),(1.,drain_logs)):
         view.timers.append(ui.timer(interval,callback))
 
-
 _SHUTDOWN_DONE = False
-
 
 def _shutdown_app() -> None:
     global _SHUTDOWN_DONE, _PRESERVE_SHUTDOWN_SAVE_FAIL
     if _SHUTDOWN_DONE:
         return
     _SHUTDOWN_DONE = True
+    COORDINATOR.stop()
     PERF_LOGGER.close()
     with STATE.lock:
         mode = PROCS.desk_mode
@@ -9237,12 +5470,23 @@ def _shutdown_app() -> None:
     if mode == "mapping" and session == "mapping" and PROCS.running("desk"):
         # 与交互路径 _close_mapping_session 对齐：同样是 60 s 保存超时。
         ok, text = PROCS.deactivate_mapping(timeout=60)
+    elif mode == "fast_lio_mapping" and PROCS.running("desk"):
+        ok, text = PROCS.save_fast_lio_map(timeout=60)
+    else:
+        ok, text = None, ""
+    if ok is not None:
         push_log("ok" if ok else "err",
                  "退出前建图 PCD 已保存" if ok else
                  "退出前建图 PCD 保存失败：" + text[-1200:])
         if ok:
             try:
-                _finalize_vendor_map(text, saved_xy, saved_body_z)
+                if mode == "fast_lio_mapping":
+                    _finalize_saved_map_pcd(
+                        getattr(PROCS, "fast_lio_map_path", "") or DEFAULT_FAST_LIO_MAP,
+                        saved_xy, saved_body_z, slam_tracking_frame="imu_link",
+                        archive_dir=Path(SLAM_MAPS_DIR), archive_prefix="fast_lio", clean_pcd=True)
+                else:
+                    _finalize_vendor_map(text, saved_xy, saved_body_z)
             except Exception as exc:
                 push_log("warn", f"退出前地图后处理失败：{exc}")
         if not ok and PROCS.running("desk"):
@@ -9284,7 +5528,7 @@ def _shutdown_app() -> None:
                         else "本会话未启用同步录包。")
             push_log("warn", "建图 desk 已保留（看门狗只对标记内 pgid 跳过清理）。" + pgid_txt +
                              bag_note +
-                             "请回持久终端手动重试 deactivate_mapping，"
+                             "请回持久终端手动重试保存地图，"
                              "确认 PCD 完整后手动停止该进程组")
             WORKER.stop(timeout=8.0)
             return
@@ -9295,7 +5539,6 @@ def _shutdown_app() -> None:
              "统一生命周期退出清理完成" if ok else
              "统一生命周期退出清理失败：" + output[-2000:])
     WORKER.stop(timeout=8.0)
-
 
 def main() -> None:
     try:
@@ -9314,8 +5557,9 @@ def main() -> None:
         pass
     atexit.register(_shutdown_app)
     app.on_shutdown(_shutdown_app)
-    WORKER.start()
     ui.page('/')(build_page)
+    WORKER.start()
+    COORDINATOR.start(_backend_coordinator_step)
     host = os.environ.get("SLAM_GUI_HOST", "0.0.0.0")
     port = int(os.environ.get("SLAM_GUI_PORT", "8123"))
     ament = os.environ.get("AMENT_PREFIX_PATH", "")
@@ -9327,7 +5571,6 @@ def main() -> None:
     ui.run(host=host, port=port, title="N-01 SLAM + Navigation 控制台", show=False,
            reload=False, dark=True, uvicorn_logging_level="warning",
            binding_refresh_interval=0.25, reconnect_timeout=15.0)
-
 
 if __name__ == "__main__":
     main()

@@ -342,6 +342,11 @@ def pc2_to_xyz(msg, log_fn: Callable[[str, str], None] | None = None) -> np.ndar
         n = len(msg.data) // step
         if n == 0:
             return None
+        if not msg.is_bigendian:
+            dtype = np.dtype(dict(names=['x', 'y', 'z'], formats=['<f4'] * 3,
+                                  offsets=offs, itemsize=step))
+            records = np.frombuffer(memoryview(msg.data), dtype=dtype, count=n)
+            return np.column_stack((records['x'], records['y'], records['z']))
         arr = np.frombuffer(msg.data[: n * step], dtype=np.uint8).reshape(n, step)
         xyz = np.empty((n, 3), dtype=np.float32)
         for i, off in enumerate(offs):

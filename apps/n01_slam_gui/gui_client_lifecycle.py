@@ -30,6 +30,9 @@ class ClientUI(MutableMapping):
         return view
 
     def view(self):
+        # A context lookup before NiceGUI starts can enable script mode.
+        if not self.views:
+            raise asyncio.CancelledError('no GUI client view')
         view=self.bound.get()
         try:client=self.current_client()
         except RuntimeError:client=None

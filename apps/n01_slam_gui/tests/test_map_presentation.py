@@ -26,7 +26,7 @@ def test_solid_render_preserves_unknown_and_highlights_current_observations():
     assert tuple(rgb[30,30])==(12,20,31)  # No fictitious free bounding box.
 
 
-def test_real_source_function_uses_control_pose_and_does_not_reenter_state_lock():
+def _source_scope():
     source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
     functions=[n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name in ('effective_session_mode','_grid_source')]
     lock=threading.Lock()
@@ -44,6 +44,11 @@ def test_real_source_function_uses_control_pose_and_does_not_reenter_state_lock(
         _GRID_BASE_PTS={'pts':None,'window':None},
         push_log=lambda *a,**k:None)
     exec(compile(ast.Module(body=functions,type_ignores=[]),'source_selection','exec'),scope)
+    return scope
+
+
+def test_real_source_function_uses_control_pose_and_does_not_reenter_state_lock():
+    scope = _source_scope()
     p,label,seq,dyn,pose,z,trail,grids,style=scope['_grid_source']()
     assert grids is None and p is None, 'low-cost mode waits for grids instead of point clouds'
     assert style is not None and style[2] is True, 'low-cost raster is the default'
@@ -59,7 +64,7 @@ def test_republished_old_scan_cannot_select_navigation_over_live_slam():
 
 
 def test_occupancy_grid_projection_colors_layers_without_scipy():
-    source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
+    source=(Path(__file__).resolve().parents[1]/'map_pipeline.py').read_text()
     f=next(n for n in ast.parse(source).body
            if isinstance(n,ast.FunctionDef) and n.name=='_project_occupancy')
     scope=dict(np=np,GRID_RES=.06,GRID_MAX_N=600,
@@ -81,7 +86,7 @@ def test_occupancy_grid_projection_colors_layers_without_scipy():
 
 
 def test_search_inflation_is_visible_and_live_obstacles_keep_priority():
-    source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
+    source=(Path(__file__).resolve().parents[1]/'map_pipeline.py').read_text()
     f=next(n for n in ast.parse(source).body
            if isinstance(n,ast.FunctionDef) and n.name=='_project_occupancy')
     scope=dict(np=np,GRID_RES=.06,GRID_MAX_N=600,
@@ -132,7 +137,7 @@ def test_low_cost_navigation_never_falls_back_to_point_cloud():
 
 def test_points_to_grid_layer_bins_points_into_cells():
     import math as _math
-    source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
+    source=(Path(__file__).resolve().parents[1]/'map_pipeline.py').read_text()
     f=next(n for n in ast.parse(source).body
            if isinstance(n,ast.FunctionDef) and n.name=='_points_to_grid_layer')
     scope=dict(np=np,math=_math,time=time)
@@ -145,7 +150,7 @@ def test_points_to_grid_layer_bins_points_into_cells():
 
 
 def test_goal_footprint_status_marks_free_blocked_unknown():
-    source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
+    source=(Path(__file__).resolve().parents[1]/'map_pipeline.py').read_text()
     f=next(n for n in ast.parse(source).body
            if isinstance(n,ast.FunctionDef) and n.name=='_goal_footprint_status')
     scope=dict(np=np,math=math)
@@ -173,7 +178,7 @@ def test_goal_footprint_status_marks_free_blocked_unknown():
 
 
 def test_envelope_conflict_cells_marks_layers_inside_footprint():
-    source=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
+    source=(Path(__file__).resolve().parents[1]/'map_pipeline.py').read_text()
     f=next(n for n in ast.parse(source).body
            if isinstance(n,ast.FunctionDef) and n.name=='_envelope_conflict_cells')
     scope=dict(np=np,math=math)
@@ -187,3 +192,41 @@ def test_envelope_conflict_cells_marks_layers_inside_footprint():
     assert any(c[2]=='live' for c in cells)
     free=np.zeros((40,40),np.int8)
     assert check((0.,0.),0.,env,[(free,0.,0.,.05,0.)])==[]
+
+
+def test_disabled_missed_detection_and_layer_reuse():
+    from unittest.mock import Mock
+
+    scope = _source_scope()
+    state = scope['STATE']
+    state.mapping_floor_cells = set()
+    state.live_pts = None
+    scope['UI']['missed_on'] = S(value=False)
+    detect = Mock(side_effect=AssertionError('disabled detector called'))
+    build = Mock(return_value=(np.array([[100]]),))
+    scope.update(_MAP_LAYER_CACHE={}, _grid_ground=lambda: 0.,
+                 _mapping_static_points=lambda pts: pts, _points_to_grid_layer=build,
+                 detect_mapping_blind_holes=detect, detect_localization_missed=detect)
+    for source, revision in [('建图', 'cloud_seq'), ('定位', 'loc_seq')]:
+        scope['UI']['src'].value = source
+        build.reset_mock()
+        for _ in range(2):
+            scope['_GRID_BASE_PTS']['missed_xy'] = object()
+            scope['_grid_source']()
+            assert scope['_GRID_BASE_PTS']['missed_xy'] is None
+        build.assert_called_once()
+        setattr(state, revision, 2)
+        scope['_grid_source']()
+        assert build.call_count == 2
+    detect.assert_not_called()
+
+
+def test_pc2_little_endian_xyz_with_padding_and_reordered_fields():
+    from gui_process_census import pc2_to_xyz
+
+    records = np.array([[3., 1., -2., 99.], [-6., 4.5, 5., 99.]], dtype='<f4')
+    msg = S(data=memoryview(records).cast('B'), point_step=16, is_bigendian=False,
+            fields=[S(name=name, offset=i * 4) for i, name in enumerate('zxy')])
+    xyz = pc2_to_xyz(msg)
+    assert xyz.dtype == np.float32
+    np.testing.assert_array_equal(xyz, [[1., -2., 3.], [4.5, 5., -6.]])

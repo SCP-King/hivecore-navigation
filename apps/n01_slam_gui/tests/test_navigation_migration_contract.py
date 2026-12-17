@@ -39,7 +39,9 @@ def test_production_launch_has_no_second_planner_or_shadow_follower():
 
 
 def test_gui_has_no_separate_rotation_process_or_motion_publisher():
-    source=(ROOT/'apps/n01_slam_gui/slam_lite_gui.py').read_text();tree=ast.parse(source)
+    app = ROOT / 'apps/n01_slam_gui'
+    source = (app / 'slam_lite_gui.py').read_text() + '\n' + (app / 'ros_bridge.py').read_text()
+    tree = ast.parse(source)
     assert '_align_route_station'not in source and 'def start_rotation'not in source
     assert 'n01/navigation/execution_status'in source
     assert 'payload["goal_id"]'in source # command identity preserved across GUI queue

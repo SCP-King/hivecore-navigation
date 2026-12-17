@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE=(ROOT/'slam_lite_gui.py').read_text()
+SUPERVISOR=(ROOT/'process_supervisor.py').read_text()
 
 
 class OwnershipTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class OwnershipTests(unittest.TestCase):
         self.assertNotIn('请取消勾选',blocked)
 
     def test_motion_launch_uses_unified_cpp_controller(self):
-        tree=ast.parse(SOURCE)
+        tree=ast.parse(SUPERVISOR)
         cls=next(x for x in tree.body if isinstance(x,ast.ClassDef) and x.name=='ProcManager')
         method=next(x for x in cls.body if isinstance(x,ast.FunctionDef) and x.name=='start_navigation_execution')
         scope={'os':os,'uuid':uuid,'math':math,'NAV_REPO':'/tmp/n01_test'}
@@ -38,12 +39,12 @@ class OwnershipTests(unittest.TestCase):
         self.assertIn('cbf_enabled:=true',fake._spawn.call_args.args[1])
 
     def setUp(self):
-        tree=ast.parse(SOURCE)
+        tree=ast.parse(SUPERVISOR)
         cls=next(x for x in tree.body if isinstance(x,ast.ClassDef) and x.name=='GlobalLifecycleManager')
         self.run=Mock(return_value=(True,'ok'))
         scope={'threading':threading,'ProcManager':object,'Path':Path,'os':os,
-            'NAV_REPO':'/tmp/n01_test','_proc_start_ticks':lambda pid:1,
-            'run_navigation_lifecycle':self.run}
+            'NAV_REPO':'/tmp/n01_test','_runtime':Mock(get_state=lambda:None, start_ticks=lambda pid:1,
+            run_navigation=self.run)}
         exec(compile(ast.Module(body=[cls],type_ignores=[]),'gui_lifecycle','exec'),scope)
         self.proc=Mock();self.manager=scope['GlobalLifecycleManager'](self.proc)
 
@@ -75,7 +76,7 @@ class OwnershipTests(unittest.TestCase):
         class Ignore:
             def __getattr__(self,k):return Mock()
         worker=Mock();ui=Mock();register=Mock();ui.page.return_value=register;scope={'os':os,'atexit':Ignore(),'app':Ignore(),
-            'WORKER':worker,'build_page':Mock(),'ui':ui,'_shutdown_app':Mock(),
+            'COORDINATOR':Mock(),'_backend_coordinator_step':Mock(),'WORKER':worker,'build_page':Mock(),'ui':ui,'_shutdown_app':Mock(),
             'refresh_console':Mock(),'refresh_panels':Mock(),'refresh_chain':Mock(),
             'refresh_health':Mock(),'draw_grid':Mock(),'drain_logs':Mock(),
             '_ENV_OK':True,'_has_rosk_prefix':lambda:True,'push_log':Mock(),

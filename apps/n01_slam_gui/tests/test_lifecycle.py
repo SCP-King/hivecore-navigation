@@ -202,8 +202,8 @@ ok = mgr.start_fast_lio("mapping", "", map_output)
 mapping_cmd = spawned[0][1] if spawned else []
 check("FAST-LIO mapping records a bag and writes a PCD",
       ok is True and len(bag_starts) == 1 and mgr.desk_mode == "fast_lio_mapping"
-      and "realtime" in mapping_cmd and f"map_file_path:={map_output}" in mapping_cmd
-      and "enable_nav_bridge:=false" in mapping_cmd
+      and "mapping" in mapping_cmd and "realtime" not in mapping_cmd
+      and f"map_file_path:={map_output}" in mapping_cmd
       and any("start_fast_lio_gui_backend.sh" in part for part in mapping_cmd),
       (ok, mapping_cmd))
 

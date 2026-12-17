@@ -5,7 +5,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "slam_lite_gui.py").read_text(encoding="utf-8")
-TREE = ast.parse(SOURCE)
+BRIDGE = (ROOT / "ros_bridge.py").read_text(encoding="utf-8")
+TREE = ast.parse(SOURCE + "\n" + BRIDGE)
 
 
 def _calls(attribute: str):
@@ -47,7 +48,7 @@ def test_no_actuator_publisher_was_added():
 
 def test_no_new_runtime_sources_or_polling_architecture():
     assert SOURCE.count("ui.timer(") == 3
-    assert SOURCE.count("SingleThreadedExecutor(") == 1
+    assert (SOURCE + BRIDGE).count("SingleThreadedExecutor(") == 1
     assert "update_cached_status(" in SOURCE
     assert "ui_sync_guard(" in SOURCE
 

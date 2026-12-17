@@ -166,7 +166,11 @@ def _rasterize_obstacles(x, y, x0, y0, w, h, res, *, stats=None):
     return occupied & ~unsupported, int(unsupported.sum())
 
 
-def _select_seed_component(free_mask, x0, y0, res):
+GROUND_GAP_M = 1.05
+WALL_MARGIN_M = 0.45
+
+
+def _select_seed_component(free_mask, x0, y0, res, search_radius_m=1.0):
     labels, n_comp = label(free_mask)  # 4-connected
     if n_comp == 0:
         return None
@@ -174,11 +178,63 @@ def _select_seed_component(free_mask, x0, y0, res):
     orow = int(round((0.0 - y0) / res))
     ocol = int(round((0.0 - x0) / res))
     seed = int(labels[orow, ocol]) if (0 <= orow < h and 0 <= ocol < w) else 0
+    if seed == 0 and search_radius_m > 0:
+        radius = math.ceil(search_radius_m / res)
+        top, left = max(0, orow - radius), max(0, ocol - radius)
+        bottom, right = min(h, orow + radius + 1), min(w, ocol + radius + 1)
+        if top < bottom and left < right:
+            rows, cols = np.nonzero(free_mask[top:bottom, left:right])
+            if rows.size:
+                rows += top
+                cols += left
+                distances = np.hypot(rows * res + y0, cols * res + x0)
+                nearest = distances.argmin()
+                if distances[nearest] <= search_radius_m:
+                    seed = labels[rows[nearest], cols[nearest]]
     if seed == 0:
         counts = np.bincount(labels.ravel())
         counts[0] = 0
         seed = int(counts.argmax())
     return labels == seed
+
+
+def _build_ground_supported_enclosure(occ, gnd, x0, y0, res, *,
+                                      ground_gap_m=GROUND_GAP_M,
+                                      wall_margin_m=WALL_MARGIN_M):
+    """Return reachable floor, retained obstacles, boundary and unreachable floor."""
+    # Seal only 1-cell wall pinholes (3x3) so sparse corridor noise never forms false pockets.
+    occ_sealed = binary_closing(occ, structure=np.ones((3, 3), dtype=bool))
+    # The Mid-360 shadow radius exceeds the default canvas padding.
+    # Let dilation extend beyond the canvas so erosion preserves edge returns.
+    gap = max(1, round(ground_gap_m / res))
+    closed = binary_closing(np.pad(gnd, gap), structure=_disk(gap))
+    gnd_support = binary_fill_holes(closed[gap:-gap, gap:-gap])
+    free_cand = gnd_support & ~occ_sealed
+    reachable = _select_seed_component(free_cand, x0, y0, res)
+    if reachable is None:
+        raise SystemExit('no reachable ground-supported component')
+    near_indoor = binary_dilation(reachable, structure=_disk(round(wall_margin_m / res)))
+    occ_kept = occ & near_indoor
+
+    # Complete ALL interior holes inside the enclosed map region:
+    # - Holes surrounded mostly (>=85%) by real purple walls are solid pillar/cabinet cores -> obstacle.
+    # - Holes bordering reachable floor are indoor scan shadows/gaps -> reachable free space.
+    interior_filled = binary_fill_holes(reachable | occ_kept)
+    interior_holes = interior_filled & ~(reachable | occ_kept)
+    hole_labels, n_holes = label(interior_holes)
+    for hid in range(1, n_holes + 1):
+        comp = (hole_labels == hid)
+        border = binary_dilation(comp, iterations=1) & ~comp
+        n_border = int(border.sum())
+        n_wall = int((border & occ_kept).sum())
+        if n_border > 0 and (n_wall / n_border) >= 0.85:
+            occ_kept |= comp
+        else:
+            reachable |= comp
+
+    enclosed = free_cand & ~reachable
+    boundary = binary_dilation(reachable, iterations=1) & ~reachable & ~occ_kept
+    return reachable, occ_kept, boundary, enclosed
 
 
 def main():
@@ -230,40 +286,8 @@ def main():
 
     if len(gx) >= 20:
         gnd = _rasterize_xy(gx, gy, x0, y0, w, h, res)
-        gap_cells = max(3, int(round(0.45 / res)))
-        disk_gap = _disk(gap_cells)
-        # Seal only 1-cell wall pinholes (3x3) so sparse corridor noise never forms false pockets.
-        occ_sealed = binary_closing(occ, structure=np.ones((3, 3), dtype=bool))
-        gnd_support = binary_fill_holes(binary_closing(gnd, structure=disk_gap))
-        free_cand = gnd_support & ~occ_sealed
-        reachable = _select_seed_component(free_cand, x0, y0, res)
-        if reachable is None:
-            raise SystemExit('no reachable ground-supported component')
-        near_indoor = binary_dilation(reachable, structure=disk_gap)
-        occ_kept = occ & near_indoor
-
-        # Complete ALL interior holes inside the enclosed map region:
-        # - Holes surrounded mostly (>=85%) by real purple walls are solid pillar/cabinet cores -> obstacle.
-        # - Holes bordering reachable floor are indoor scan shadows/gaps -> reachable free space.
-        interior_filled = binary_fill_holes(reachable | occ_kept)
-        interior_holes = interior_filled & ~(reachable | occ_kept)
-        hole_labels, n_holes = label(interior_holes)
-        filled_free_holes = 0
-        filled_pillar_holes = 0
-        for hid in range(1, n_holes + 1):
-            comp = (hole_labels == hid)
-            border = binary_dilation(comp, iterations=1) & ~comp
-            n_border = int(border.sum())
-            n_wall = int((border & occ_kept).sum())
-            if n_border > 0 and (n_wall / n_border) >= 0.85:
-                occ_kept |= comp
-                filled_pillar_holes += int(comp.sum())
-            else:
-                reachable |= comp
-                filled_free_holes += int(comp.sum())
-
-        enclosed = free_cand & ~reachable
-        boundary = binary_dilation(reachable, iterations=1) & ~reachable & ~occ_kept
+        reachable, occ_kept, boundary, enclosed = _build_ground_supported_enclosure(
+            occ, gnd, x0, y0, res)
         occ_out = occ_kept | boundary
 
         # Tightly crop map canvas around the enclosed indoor region + pad.
@@ -340,6 +364,8 @@ def main():
         'resolution_m': res, 'origin': [x0, y0, 0.0],
         'size_px': [w, h], 'ground_plane': [a, b, c],
         'ground_model': ground_model,
+        'ground_gap_m': GROUND_GAP_M,
+        'wall_margin_m': WALL_MARGIN_M,
         'z_band': [clearance, 1.60],
         'ground_band': [-.15, clearance],
         'classification_overlap_m': 0.0,
@@ -352,7 +378,7 @@ def main():
         'boundary_is_obstacle': True,
         'robot_drawn': False,
         'unknown_policy': 'ground_supported_enclosed_interior_only',
-        'reachability_seed': 'map_origin_or_largest_free_component',
+        'reachability_seed': 'map_origin_or_nearest_within_1m_or_largest_free_component',
     }, indent=2) + '\n', encoding='utf-8')
     print(f'wrote {pgm} {yaml} {png} {meta}')
     print(f'size={w}x{h} occupied={int(occ_out.sum())} enclosed={int(enclosed.sum())} free={int(reachable.sum())}')

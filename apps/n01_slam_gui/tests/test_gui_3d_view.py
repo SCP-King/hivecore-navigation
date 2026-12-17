@@ -185,6 +185,10 @@ def test_live_build_console_draw_and_layout_toggle(monkeypatch):
             ctrl = view.caches["scene_3d"]
             assert isinstance(ctrl, Scene3DController) and scene is ctrl.scene
             assert toggle.options == ["双视图", "2D", "3D"]
+            assert toggle.value == "2D"
+            assert image.visible and not scene.visible
+            assert "h-[560px]" in image.classes
+            toggle.value = "双视图"
             assert image.visible and scene.visible
             assert "h-[320px]" in image.classes and "h-[320px]" in scene.classes
             await gui.draw_3d(force=True)
@@ -335,7 +339,7 @@ def test_mapping_rebuild_gate_is_six_seconds_and_five_percent():
     import ast
     import math
 
-    source_path = Path(__file__).resolve().parents[1] / "slam_lite_gui.py"
+    source_path = Path(__file__).resolve().parents[1] / "map_pipeline.py"
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
     function = next(node for node in tree.body
                     if isinstance(node, ast.FunctionDef)

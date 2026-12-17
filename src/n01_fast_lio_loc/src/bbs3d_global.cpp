@@ -6,6 +6,7 @@
 #include <omp.h>
 
 namespace n01_fast_lio_loc {
+VoxelGaussianMap::PointVector downsampleScan(const VoxelGaussianMap::PointVector &p, double leaf, size_t cap);
 namespace {
 int fi(double v,double s){return int(std::floor(v/s));}
 int floorDiv(int a,int b){int q=a/b,r=a%b;return q-((r!=0)&&((r<0)!=(b<0)));}
@@ -36,13 +37,14 @@ GlobalResult BBS3DGlobal::tryPrior(const VoxelGaussianMap::PointVector&scan,cons
   const auto begin=std::chrono::steady_clock::now();GlobalResult out;auto aligned=map_.align(scan,prior.isometry());
   VoxelGaussianMap::PointVector world;world.reserve(scan.size());for(const auto&q:scan)world.push_back(aligned.first*q);
   aligned.second.ray_penetration_ratio=rays_.checkRays(aligned.first.translation(),world);
-  aligned.second.ok=aligned.second.ok&&aligned.second.ray_penetration_ratio<=.12;
+  const double ray_limit = (aligned.second.inlier_ratio >= 0.80 && aligned.second.struct_inlier_ratio >= 0.85) ? 0.35 : 0.25;
+  aligned.second.ok = aligned.second.ok && aligned.second.ray_penetration_ratio <= ray_limit;
   if(!aligned.second.ok&&aligned.second.reason=="ok")aligned.second.reason="ray gate failed";
   out.hypotheses.push_back({Pose4D::fromIsometry(aligned.first),0,aligned.second});out.status=aligned.second.ok?GlobalStatus::LOCKED:GlobalStatus::REJECTED;
   out.elapsed_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();return out;
 }
 GlobalResult BBS3DGlobal::searchWindow(const VoxelGaussianMap::PointVector&scan,double minx,double maxx,double miny,double maxy,const std::vector<int>&yaw_bins,int topk,int refine_k)const{
-  auto begin=std::chrono::steady_clock::now();GlobalResult out;if(scan.empty()||yaw_bins.empty())return out;double sf=map_.scanFloorZ(scan);VoxelGaussianMap::PointVector structural;structural.reserve(scan.size());for(auto&p:scan){double dz=p.z()-sf;if(dz>=.18&&dz<=2.2)structural.push_back(p);}if(structural.size()<20)structural=scan;
+  auto begin=std::chrono::steady_clock::now();GlobalResult out;if(scan.empty()||yaw_bins.empty())return out;double sf=map_.scanFloorZ(downsampleScan(scan, 0.10, 3000));VoxelGaussianMap::PointVector structural;structural.reserve(scan.size());for(auto&p:scan){double dz=p.z()-sf;if(dz>=.18&&dz<=2.2)structural.push_back(p);}if(structural.size()<20)structural=scan;
   int ax=fi(minx,.25),bx=int(std::ceil(maxx/.25)),ay=fi(miny,.25),by=int(std::ceil(maxy/.25));std::vector<Node> roots;
   for(int yaw:yaw_bins)for(int x=floorDiv(ax,8)*8;x<=bx;x+=8)for(int y=floorDiv(ay,8)*8;y<=by;y+=8)roots.push_back({3,x,y,yaw,0,0});
 #pragma omp parallel for schedule(dynamic,32)
@@ -52,7 +54,11 @@ GlobalResult BBS3DGlobal::searchWindow(const VoxelGaussianMap::PointVector&scan,
   }
   const size_t nr=std::min(leaves.size(),size_t(std::max(1,refine_k)));out.hypotheses.resize(nr);
 #pragma omp parallel for schedule(dynamic)
-  for(size_t i=0;i<nr;++i){auto&n=leaves[i];Pose4D seed{n.tx*.25,n.ty*.25,n.z,n.yawbin*M_PI/36.};auto aligned=map_.align(scan,seed.isometry());Pose4D p=Pose4D::fromIsometry(aligned.first);VoxelGaussianMap::PointVector world;world.reserve(scan.size());for(auto&q:scan)world.push_back(aligned.first*q);aligned.second.ray_penetration_ratio=rays_.checkRays(aligned.first.translation(),world);aligned.second.ok=aligned.second.ok&&aligned.second.ray_penetration_ratio<=.12;if(!aligned.second.ok&&aligned.second.reason=="ok")aligned.second.reason="ray gate failed";out.hypotheses[i]={p,n.ub,aligned.second};}
+  for(size_t i=0;i<nr;++i){auto&n=leaves[i];Pose4D seed{n.tx*.25,n.ty*.25,n.z,n.yawbin*M_PI/36.};auto aligned=map_.align(scan,seed.isometry());Pose4D p=Pose4D::fromIsometry(aligned.first);VoxelGaussianMap::PointVector world;world.reserve(scan.size());for(auto&q:scan)world.push_back(aligned.first*q);aligned.second.ray_penetration_ratio=rays_.checkRays(aligned.first.translation(),world);
+    const double ray_limit = (aligned.second.inlier_ratio >= 0.80 && aligned.second.struct_inlier_ratio >= 0.85) ? 0.35 : 0.25;
+    aligned.second.ok = aligned.second.ok && aligned.second.ray_penetration_ratio <= ray_limit;
+    if(!aligned.second.ok&&aligned.second.reason=="ok")aligned.second.reason="ray gate failed";
+    out.hypotheses[i]={p,n.ub,aligned.second};}
   std::sort(out.hypotheses.begin(),out.hypotheses.end(),[](auto&a,auto&b){if(a.metrics.ok!=b.metrics.ok)return a.metrics.ok>b.metrics.ok;if(a.metrics.surface_rmse_m!=b.metrics.surface_rmse_m)return a.metrics.surface_rmse_m<b.metrics.surface_rmse_m;return a.occupancy_score>b.occupancy_score;});
   int passing=0;bool distinct_passing=false;for(const auto&h:out.hypotheses)if(h.metrics.ok){++passing;if(&h!=&out.hypotheses[0]&&out.hypotheses[0].metrics.ok&&(std::hypot(h.pose.x-out.hypotheses[0].pose.x,h.pose.y-out.hypotheses[0].pose.y)>=1.0||std::abs(wrapAngle(h.pose.yaw-out.hypotheses[0].pose.yaw))>=20*M_PI/180.))distinct_passing=true;}if(passing==0)out.status=GlobalStatus::REJECTED;else if(distinct_passing)out.status=GlobalStatus::AMBIGUOUS;else out.status=GlobalStatus::LOCKED;
   out.elapsed_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();return out;

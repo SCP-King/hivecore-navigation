@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from teach_routes import map_identity,waypoint,SCHEMA
 from n01_live_navigation.task_status import NavigationTaskView
-SOURCE=(Path(__file__).resolve().parents[1]/'slam_lite_gui.py').read_text()
+SOURCE=(Path(__file__).resolve().parents[1]/'mission_backend.py').read_text()
 
 
 def harness(tmp_path):
@@ -46,6 +46,10 @@ def harness(tmp_path):
       WORKER=S(request_goal=request,set_route_enabled=enable),RoutePaused=Paused,RouteLocalizationWait=type("LocWait",(RuntimeError,),{}),
       _route_live=live,_teach_view=Mock(),push_log=Mock(),MotionFeedback=Mock(),
       _start_owned_motion=spawn)
+    scope['_runtime'] = S(get_state=lambda: state, get_task=lambda: task,
+        get_processes=lambda: scope['PROCS'], get_worker=lambda: scope['WORKER'],
+        repo_root=root, route_status=scope['_teach_view'], push_log=scope['push_log'],
+        publish_motion_events=lambda events: scope['publish_motion_events'](events))
     tree=ast.parse(SOURCE)
     names={'_run_route_mission','_execute_recorded_route','_wait_route_motion','_start_route_motion_when_ready','_check_route_binding','_check_route_goal_gate'}
     selected=[n for n in tree.body if isinstance(n,(ast.AsyncFunctionDef,ast.FunctionDef))and n.name in names]
