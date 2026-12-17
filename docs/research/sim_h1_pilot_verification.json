@@ -1,0 +1,766 @@
+{
+  "calibration": {
+    "fl": {
+      "episodes": 16,
+      "unsettled": 0,
+      "omega_median_rad_s": 0.0,
+      "omega_p90_rad_s": 0.0,
+      "omega_max_rad_s": 0.0,
+      "median_t_dead_s": 0.05999016550003944,
+      "median_settle_s": 0.9699554749995514,
+      "median_ideal_s": null
+    },
+    "fr": {
+      "episodes": 12,
+      "unsettled": 0,
+      "omega_median_rad_s": 0.0,
+      "omega_p90_rad_s": 0.0,
+      "omega_max_rad_s": 0.0,
+      "median_t_dead_s": 0.05999211549988104,
+      "median_settle_s": 0.4299538519994712,
+      "median_ideal_s": null
+    },
+    "rl": {
+      "episodes": 16,
+      "unsettled": 0,
+      "omega_median_rad_s": 0.0,
+      "omega_p90_rad_s": 0.0,
+      "omega_max_rad_s": 0.0,
+      "median_t_dead_s": 0.05999016550003944,
+      "median_settle_s": 0.9699554749995514,
+      "median_ideal_s": null
+    },
+    "rr": {
+      "episodes": 12,
+      "unsettled": 0,
+      "omega_median_rad_s": 0.0,
+      "omega_p90_rad_s": 0.0,
+      "omega_max_rad_s": 0.0,
+      "median_t_dead_s": 0.05999211549988104,
+      "median_settle_s": 0.4299538519994712,
+      "median_ideal_s": null
+    },
+    "pooled": {
+      "episodes": 56,
+      "unsettled": 0,
+      "omega_median_rad_s": 0.0,
+      "omega_p90_rad_s": 0.0,
+      "omega_max_rad_s": 0.0,
+      "median_t_dead_s": 0.059991737000018475,
+      "median_settle_s": 0.5599984634995963,
+      "median_ideal_s": null
+    },
+    "prealign": {
+      "duration_s": 3.660084654000457,
+      "mean_measured_v_ratio": 0.8338929490299267
+    }
+  },
+  "episodes": [
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "fl",
+      "onset_s": 7764.178341002,
+      "delta_rad": 0.41297628655794677,
+      "t_dead_s": 0.059991737000018475,
+      "settled": true,
+      "duration_s": 0.3400099050004428,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "fl",
+      "onset_s": 7769.298408475,
+      "delta_rad": 0.12319783774061173,
+      "t_dead_s": 0.05998749200080056,
+      "settled": true,
+      "duration_s": 0.30001347600045847,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "fl",
+      "onset_s": 7771.578436694,
+      "delta_rad": 0.12007757852629004,
+      "t_dead_s": 0.0599885940000604,
+      "settled": true,
+      "duration_s": 1.0400353250006447,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "fr",
+      "onset_s": 7764.178341002,
+      "delta_rad": 0.4142519793469442,
+      "t_dead_s": 0.059991737000018475,
+      "settled": true,
+      "duration_s": 0.40001594000023033,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "fr",
+      "onset_s": 7769.198419744,
+      "delta_rad": 0.12002682054255172,
+      "t_dead_s": 0.05995270699986577,
+      "settled": true,
+      "duration_s": 0.4000022070003979,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "rl",
+      "onset_s": 7764.178341002,
+      "delta_rad": 0.41297628655794677,
+      "t_dead_s": 0.059991737000018475,
+      "settled": true,
+      "duration_s": 0.3400099050004428,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "rl",
+      "onset_s": 7769.298408475,
+      "delta_rad": 0.12319783774061173,
+      "t_dead_s": 0.05998749200080056,
+      "settled": true,
+      "duration_s": 0.30001347600045847,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "rl",
+      "onset_s": 7771.578436694,
+      "delta_rad": 0.12007757852629004,
+      "t_dead_s": 0.0599885940000604,
+      "settled": true,
+      "duration_s": 1.0400353250006447,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "rr",
+      "onset_s": 7764.178341002,
+      "delta_rad": 0.4142519793469442,
+      "t_dead_s": 0.059991737000018475,
+      "settled": true,
+      "duration_s": 0.40001594000023033,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "wheel": "rr",
+      "onset_s": 7769.198419744,
+      "delta_rad": 0.12002682054255172,
+      "t_dead_s": 0.05995270699986577,
+      "settled": true,
+      "duration_s": 0.4000022070003979,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fl",
+      "onset_s": 7790.463339287,
+      "delta_rad": 0.414173580560433,
+      "t_dead_s": 0.15999125100006495,
+      "settled": true,
+      "duration_s": 1.4999972340001477,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fl",
+      "onset_s": 7792.763340737,
+      "delta_rad": 0.12052062619156745,
+      "t_dead_s": 0.059995720999722835,
+      "settled": true,
+      "duration_s": 1.0800102240000342,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fl",
+      "onset_s": 7796.203384296,
+      "delta_rad": 0.1236285504488412,
+      "t_dead_s": 0.01999264900041453,
+      "settled": true,
+      "duration_s": 0.3400024120001035,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fl",
+      "onset_s": 7798.083479651,
+      "delta_rad": 0.1211884251312763,
+      "t_dead_s": 0.039905216000079236,
+      "settled": true,
+      "duration_s": 0.9799019849997421,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fl",
+      "onset_s": 7799.623425549,
+      "delta_rad": 0.12665855292604322,
+      "t_dead_s": 0.060018039000169665,
+      "settled": true,
+      "duration_s": 0.40003686500040203,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fr",
+      "onset_s": 7790.463339287,
+      "delta_rad": 0.41289218853886883,
+      "t_dead_s": 0.15999125100006495,
+      "settled": true,
+      "duration_s": 1.4199917619998814,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fr",
+      "onset_s": 7796.183391352,
+      "delta_rad": 0.12535950601692555,
+      "t_dead_s": 0.039985592999983055,
+      "settled": true,
+      "duration_s": 0.35999535599967203,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fr",
+      "onset_s": 7798.283423414,
+      "delta_rad": 0.12468697291119468,
+      "t_dead_s": 0.0399877669997295,
+      "settled": true,
+      "duration_s": 0.680073407999771,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "fr",
+      "onset_s": 7799.763431794,
+      "delta_rad": 0.12403907392366509,
+      "t_dead_s": 0.039960250000149244,
+      "settled": true,
+      "duration_s": 0.17998942699978215,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rl",
+      "onset_s": 7790.463339287,
+      "delta_rad": 0.414173580560433,
+      "t_dead_s": 0.15999125100006495,
+      "settled": true,
+      "duration_s": 1.4999972340001477,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rl",
+      "onset_s": 7792.763340737,
+      "delta_rad": 0.12052062619156745,
+      "t_dead_s": 0.059995720999722835,
+      "settled": true,
+      "duration_s": 1.0800102240000342,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rl",
+      "onset_s": 7796.203384296,
+      "delta_rad": 0.1236285504488412,
+      "t_dead_s": 0.01999264900041453,
+      "settled": true,
+      "duration_s": 0.3400024120001035,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rl",
+      "onset_s": 7798.083479651,
+      "delta_rad": 0.1211884251312763,
+      "t_dead_s": 0.039905216000079236,
+      "settled": true,
+      "duration_s": 0.9799019849997421,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rl",
+      "onset_s": 7799.623425549,
+      "delta_rad": 0.12665855292604322,
+      "t_dead_s": 0.060018039000169665,
+      "settled": true,
+      "duration_s": 0.40003686500040203,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rr",
+      "onset_s": 7790.463339287,
+      "delta_rad": 0.41289218853886883,
+      "t_dead_s": 0.15999125100006495,
+      "settled": true,
+      "duration_s": 1.4199917619998814,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rr",
+      "onset_s": 7796.183391352,
+      "delta_rad": 0.12535950601692555,
+      "t_dead_s": 0.039985592999983055,
+      "settled": true,
+      "duration_s": 0.35999535599967203,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rr",
+      "onset_s": 7798.283423414,
+      "delta_rad": 0.12468697291119468,
+      "t_dead_s": 0.0399877669997295,
+      "settled": true,
+      "duration_s": 0.680073407999771,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "wheel": "rr",
+      "onset_s": 7799.763431794,
+      "delta_rad": 0.12403907392366509,
+      "t_dead_s": 0.039960250000149244,
+      "settled": true,
+      "duration_s": 0.17998942699978215,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "fl",
+      "onset_s": 7816.683683744,
+      "delta_rad": 0.414203447171615,
+      "t_dead_s": 0.1599738860004436,
+      "settled": true,
+      "duration_s": 1.499980864000463,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "fl",
+      "onset_s": 7818.963692087,
+      "delta_rad": 0.12639172404281113,
+      "t_dead_s": 0.03997976099981315,
+      "settled": true,
+      "duration_s": 1.0000025560002541,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "fl",
+      "onset_s": 7822.383676563,
+      "delta_rad": 0.12194676245020512,
+      "t_dead_s": 0.04006417999971745,
+      "settled": true,
+      "duration_s": 0.40004388999932416,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "fl",
+      "onset_s": 7824.543837614,
+      "delta_rad": 0.13004406230313492,
+      "t_dead_s": 0.03990568599965627,
+      "settled": true,
+      "duration_s": 1.1599872209999376,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "fl",
+      "onset_s": 7826.503769814,
+      "delta_rad": 0.12161763407123427,
+      "t_dead_s": 0.060010580999914964,
+      "settled": true,
+      "duration_s": 1.0000122069995996,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "fr",
+      "onset_s": 7816.683683744,
+      "delta_rad": 0.41292422786460686,
+      "t_dead_s": 0.1599738860004436,
+      "settled": true,
+      "duration_s": 1.4399943680000433,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "fr",
+      "onset_s": 7822.363799177,
+      "delta_rad": 0.12120353185657724,
+      "t_dead_s": 0.05994156599990674,
+      "settled": true,
+      "duration_s": 0.4399235189994215,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "fr",
+      "onset_s": 7824.823759605,
+      "delta_rad": 0.12006903552610876,
+      "t_dead_s": 0.0599925529995744,
+      "settled": true,
+      "duration_s": 0.7800092449997464,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "rl",
+      "onset_s": 7816.683683744,
+      "delta_rad": 0.414203447171615,
+      "t_dead_s": 0.1599738860004436,
+      "settled": true,
+      "duration_s": 1.499980864000463,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "rl",
+      "onset_s": 7818.963692087,
+      "delta_rad": 0.12639172404281113,
+      "t_dead_s": 0.03997976099981315,
+      "settled": true,
+      "duration_s": 1.0000025560002541,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "rl",
+      "onset_s": 7822.383676563,
+      "delta_rad": 0.12194676245020512,
+      "t_dead_s": 0.04006417999971745,
+      "settled": true,
+      "duration_s": 0.40004388999932416,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "rl",
+      "onset_s": 7824.543837614,
+      "delta_rad": 0.13004406230313492,
+      "t_dead_s": 0.03990568599965627,
+      "settled": true,
+      "duration_s": 1.1599872209999376,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "rl",
+      "onset_s": 7826.503769814,
+      "delta_rad": 0.12161763407123427,
+      "t_dead_s": 0.060010580999914964,
+      "settled": true,
+      "duration_s": 1.0000122069995996,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "rr",
+      "onset_s": 7816.683683744,
+      "delta_rad": 0.41292422786460686,
+      "t_dead_s": 0.1599738860004436,
+      "settled": true,
+      "duration_s": 1.4399943680000433,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "rr",
+      "onset_s": 7822.363799177,
+      "delta_rad": 0.12120353185657724,
+      "t_dead_s": 0.05994156599990674,
+      "settled": true,
+      "duration_s": 0.4399235189994215,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "wheel": "rr",
+      "onset_s": 7824.823759605,
+      "delta_rad": 0.12006903552610876,
+      "t_dead_s": 0.0599925529995744,
+      "settled": true,
+      "duration_s": 0.7800092449997464,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "fl",
+      "onset_s": 7843.463441599,
+      "delta_rad": 0.412916917688178,
+      "t_dead_s": 0.13999609499933285,
+      "settled": true,
+      "duration_s": 0.3599820549998185,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "fl",
+      "onset_s": 7848.5634897,
+      "delta_rad": 0.12020637518829366,
+      "t_dead_s": 0.04000093899958301,
+      "settled": true,
+      "duration_s": 0.260001421999732,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "fl",
+      "onset_s": 7850.203515985,
+      "delta_rad": 0.12303833844078733,
+      "t_dead_s": 0.0799805219994596,
+      "settled": true,
+      "duration_s": 0.9600089649993606,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "fr",
+      "onset_s": 7843.463441599,
+      "delta_rad": 0.41419663257095146,
+      "t_dead_s": 0.13999609499933285,
+      "settled": true,
+      "duration_s": 0.41998418499952095,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "fr",
+      "onset_s": 7848.523487596,
+      "delta_rad": 0.12287474310896232,
+      "t_dead_s": 0.0599924939997436,
+      "settled": true,
+      "duration_s": 0.3200147959996684,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "fr",
+      "onset_s": 7850.343519384,
+      "delta_rad": 0.12564344002759129,
+      "t_dead_s": 0.07998220600075001,
+      "settled": true,
+      "duration_s": 0.7199740230007592,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "rl",
+      "onset_s": 7843.463441599,
+      "delta_rad": 0.412916917688178,
+      "t_dead_s": 0.13999609499933285,
+      "settled": true,
+      "duration_s": 0.3599820549998185,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "rl",
+      "onset_s": 7848.5634897,
+      "delta_rad": 0.12020637518829366,
+      "t_dead_s": 0.04000093899958301,
+      "settled": true,
+      "duration_s": 0.260001421999732,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "rl",
+      "onset_s": 7850.203515985,
+      "delta_rad": 0.12303833844078733,
+      "t_dead_s": 0.0799805219994596,
+      "settled": true,
+      "duration_s": 0.9600089649993606,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "rr",
+      "onset_s": 7843.463441599,
+      "delta_rad": 0.41419663257095146,
+      "t_dead_s": 0.13999609499933285,
+      "settled": true,
+      "duration_s": 0.41998418499952095,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "rr",
+      "onset_s": 7848.523487596,
+      "delta_rad": 0.12287474310896232,
+      "t_dead_s": 0.0599924939997436,
+      "settled": true,
+      "duration_s": 0.3200147959996684,
+      "ideal_s": null
+    },
+    {
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "wheel": "rr",
+      "onset_s": 7850.343519384,
+      "delta_rad": 0.12564344002759129,
+      "t_dead_s": 0.07998220600075001,
+      "settled": true,
+      "duration_s": 0.7199740230007592,
+      "ideal_s": null
+    }
+  ],
+  "runs": [
+    {
+      "active_s": 23.680283960999986,
+      "travel_m": 5.434649354848737,
+      "wheel_travel_rad": 9.435260848170708,
+      "bilateral_decision_ticks": 31,
+      "side_switches": 2,
+      "optional_switches": 2,
+      "necessary_switches": 0,
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_same_side/sim_h1_pilot_p01_same_side_1797489032148568987.jsonl",
+      "meta": {
+        "git_sha": "4c5edc6d1753edaa86da0a217cab4cb71384107b",
+        "git_branch": "research",
+        "record_type": "meta",
+        "repo_root": "/home/demo/lyy/hivecore-navigation",
+        "experiment_id": "sim_h1_pilot",
+        "run_tag": "p01_same_side",
+        "condition": "same_side",
+        "pair_id": "p01",
+        "initial_wheel_deg": 25.783100780887047,
+        "map_path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/custom_map/custom_factory_corridor_map.pcd",
+        "notes": "CUSTOM-02 tau=0.35 initial_steering=[0.45, 0.45, -0.45, -0.45]",
+        "schema": "n01.research.decision_telemetry.v1",
+        "start_wall_time": 1797489032.148411
+      },
+      "terminal_state": "ARRIVED"
+    },
+    {
+      "active_s": 24.08034757400037,
+      "travel_m": 5.503036642667795,
+      "wheel_travel_rad": 11.26393611096515,
+      "bilateral_decision_ticks": 33,
+      "side_switches": 0,
+      "optional_switches": 0,
+      "necessary_switches": 0,
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p01_opposite_side/sim_h1_pilot_p01_opposite_side_1797489058216662624.jsonl",
+      "meta": {
+        "git_sha": "4c5edc6d1753edaa86da0a217cab4cb71384107b",
+        "git_branch": "research",
+        "record_type": "meta",
+        "repo_root": "/home/demo/lyy/hivecore-navigation",
+        "experiment_id": "sim_h1_pilot",
+        "run_tag": "p01_opposite_side",
+        "condition": "opposite_side",
+        "pair_id": "p01",
+        "initial_wheel_deg": -25.783100780887047,
+        "map_path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/custom_map/custom_factory_corridor_map.pcd",
+        "notes": "CUSTOM-02 tau=0.35 initial_steering=[-0.45, -0.45, 0.45, 0.45]",
+        "schema": "n01.research.decision_telemetry.v1",
+        "start_wall_time": 1797489058.2165043
+      },
+      "terminal_state": "ARRIVED"
+    },
+    {
+      "active_s": 23.780307209000057,
+      "travel_m": 5.5006908414700515,
+      "wheel_travel_rad": 12.192599867289818,
+      "bilateral_decision_ticks": 30,
+      "side_switches": 2,
+      "optional_switches": 2,
+      "necessary_switches": 0,
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_opposite_side/sim_h1_pilot_p02_opposite_side_1797489084685142460.jsonl",
+      "meta": {
+        "git_sha": "4c5edc6d1753edaa86da0a217cab4cb71384107b",
+        "git_branch": "research",
+        "record_type": "meta",
+        "repo_root": "/home/demo/lyy/hivecore-navigation",
+        "experiment_id": "sim_h1_pilot",
+        "run_tag": "p02_opposite_side",
+        "condition": "opposite_side",
+        "pair_id": "p02",
+        "initial_wheel_deg": -25.783100780887047,
+        "map_path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/custom_map/custom_factory_corridor_map.pcd",
+        "notes": "CUSTOM-02 tau=0.35 initial_steering=[-0.45, -0.45, 0.45, 0.45]",
+        "schema": "n01.research.decision_telemetry.v1",
+        "start_wall_time": 1797489084.6849656
+      },
+      "terminal_state": "ARRIVED"
+    },
+    {
+      "active_s": 22.56032091599991,
+      "travel_m": 5.447822949935329,
+      "wheel_travel_rad": 8.293190368755255,
+      "bilateral_decision_ticks": 26,
+      "side_switches": 0,
+      "optional_switches": 0,
+      "necessary_switches": 0,
+      "path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/p02_same_side/sim_h1_pilot_p02_same_side_1797489111328223119.jsonl",
+      "meta": {
+        "git_sha": "4c5edc6d1753edaa86da0a217cab4cb71384107b",
+        "git_branch": "research",
+        "record_type": "meta",
+        "repo_root": "/home/demo/lyy/hivecore-navigation",
+        "experiment_id": "sim_h1_pilot",
+        "run_tag": "p02_same_side",
+        "condition": "same_side",
+        "pair_id": "p02",
+        "initial_wheel_deg": 25.783100780887047,
+        "map_path": "/home/demo/lyy/n01_runtime/research/sim_h1_pilot/1797489031987612170/custom_map/custom_factory_corridor_map.pcd",
+        "notes": "CUSTOM-02 tau=0.35 initial_steering=[0.45, 0.45, -0.45, -0.45]",
+        "schema": "n01.research.decision_telemetry.v1",
+        "start_wall_time": 1797489111.3280337
+      },
+      "terminal_state": "ARRIVED"
+    }
+  ],
+  "aggregate": {
+    "active_s": 94.10125966000032,
+    "travel_m": 21.886199788921914,
+    "wheel_travel_rad": 41.18498719518093,
+    "bilateral_decision_ticks": 120,
+    "side_switches": 4,
+    "optional_switches": 4,
+    "necessary_switches": 0,
+    "terminal_states": {
+      "ARRIVED": 4
+    }
+  },
+  "h1": {
+    "pair_a": "same_side",
+    "pair_b": "opposite_side",
+    "pairs": [
+      {
+        "pair_id": "p01",
+        "t_a_s": 23.680283960999986,
+        "t_b_s": 24.08034757400037,
+        "delta_t_s": 0.40006361300038407
+      },
+      {
+        "pair_id": "p02",
+        "t_a_s": 22.56032091599991,
+        "t_b_s": 23.780307209000057,
+        "delta_t_s": 1.2199862930001473
+      }
+    ],
+    "excluded": [],
+    "n": 2,
+    "positive": 2,
+    "mean_s": 0.8100249530002657,
+    "median_s": 0.8100249530002657,
+    "ci95_s": [
+      -4.399025825306229,
+      6.01907573130676
+    ],
+    "verdict": "区间包含零，证据不足"
+  }
+}

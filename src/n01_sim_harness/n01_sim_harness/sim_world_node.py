@@ -47,7 +47,9 @@ class SimWorldNode(Node):
             str((self.world.metadata_path.resolve().parent / manifest).resolve()) if manifest else None
         )
         start_pose = self.case.get("start", [0.0, 0.0, 0.0])
-        self.plant = FourWSKinematics(*start_pose[:3], steering_tau_s=get("steering_tau_s"),
+        self.plant = FourWSKinematics(*start_pose[:3],
+            steering_tau_s=self.case.get("steering_tau_s", get("steering_tau_s")),
+            initial_steering=self.case.get("initial_steering"),
             pivot_eccentricity_x_m=get("pivot_eccentricity_x_m"),
             drift_std_m=get("drift_std_m"), seed=int(self.case.get("seed", 1)),
             localization_jitter_std_m=self.case.get("drift_std_m", 0.0),

@@ -13,11 +13,14 @@ def _wrap(angle):
 
 class FourWSKinematics:
     def __init__(self, x=0.0, y=0.0, yaw=0.0, steering_tau_s=0.0,
-                 pivot_eccentricity_x_m=0.0, drift_std_m=0.0, seed=1, *,
+                 pivot_eccentricity_x_m=0.0, drift_std_m=0.0, seed=1, *, initial_steering=None,
                  localization_jitter_std_m=0.0,
                  localization_jitter_tau_s=DEFAULT_LOCALIZATION_JITTER_TAU_S):
         self.pose = np.array([x, y, yaw], dtype=float)
-        self.steering = np.zeros(4, dtype=float)
+        self.steering = np.array([0.0] * 4 if initial_steering is None else initial_steering, dtype=float)
+        if self.steering.shape != (4,) or not np.isfinite(self.steering).all():
+            raise ValueError("initial_steering must contain four finite angles in radians")
+        self._hold_initial = initial_steering is not None
         self.steering_rates = np.zeros(4, dtype=float)
         self.steering_tau_s = max(0.0, float(steering_tau_s))
         self.pivot_eccentricity_x_m = float(pivot_eccentricity_x_m)
@@ -47,7 +50,10 @@ class FourWSKinematics:
     def step(self, vx, wz, dt=0.02):
         if not all(math.isfinite(v) for v in (vx, wz, dt)) or dt <= 0:
             raise ValueError("invalid kinematic input")
-        target = self.inverse(vx, wz)
+        # Preserve the preset during DDS discovery and idle startup.
+        if vx or wz:
+            self._hold_initial = False
+        target = self.steering if self._hold_initial else self.inverse(vx, wz)
         previous = self.steering.copy()
         alpha = 1.0 if self.steering_tau_s <= 0 else 1.0 - math.exp(-dt / self.steering_tau_s)
         self.steering += alpha * np.array([_wrap(a - b) for a, b in zip(target, self.steering)])

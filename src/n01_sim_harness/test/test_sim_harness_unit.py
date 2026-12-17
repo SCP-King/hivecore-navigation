@@ -166,3 +166,25 @@ def test_safe_hold_requires_continuous_stationarity_near_safe_block():
     assert motion.safe_hold_s == 20.0
     motion.update_hold(39.0, False, 0.0)
     assert motion.safe_hold_s == 0.0
+
+
+def test_preset_until_first_motion():
+    angles = [.45, .45, -.45, -.45]
+    plant = FourWSKinematics(initial_steering=angles, steering_tau_s=.35)
+    np.testing.assert_array_equal(plant.step(0, 0)[1], angles)
+    plant.inverse = lambda *_: np.zeros(4)
+    plant.step(.1, 0)
+    np.testing.assert_allclose(plant.step(0, 0)[1], np.array(angles) * math.exp(-.04/.35))
+    np.testing.assert_array_equal(FourWSKinematics().steering, np.zeros(4))
+    for bad in ([0]*3, [math.nan]*4):
+        with pytest.raises(ValueError):
+            FourWSKinematics(initial_steering=bad)
+
+
+def test_research_controller_opt_in(monkeypatch):
+    from n01_sim_harness.sim_stack import controller_command
+    monkeypatch.delenv("N01_RESEARCH_TELEMETRY", raising=False)
+    default = controller_command("pilot")
+    assert not any("research_telemetry" in arg for arg in default)
+    monkeypatch.setenv("N01_RESEARCH_TELEMETRY", "1")
+    assert controller_command("pilot") == default + ["-p", "research_telemetry_enabled:=true"]

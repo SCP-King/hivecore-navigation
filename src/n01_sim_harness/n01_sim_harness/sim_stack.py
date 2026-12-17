@@ -2,6 +2,7 @@
 import base64
 import json
 import math
+import os
 from pathlib import Path
 import time
 
@@ -114,11 +115,14 @@ def scenario_cases(scenario):
 def controller_command(task_id, follow_updates=False):
     navigation_cfg = ("/home/demo/lyy/hivecore-navigation/install/n01_live_navigation/"
                       "share/n01_live_navigation/config/navigation.yaml")
-    return ["ros2", "run", "scan_planner", "n01_navigation_controller",
+    command = ["ros2", "run", "scan_planner", "n01_navigation_controller",
             "--ros-args", "--params-file", navigation_cfg, "-p", "enabled:=true",
             "-p", "task_id:=" + task_id, "-p", f"follow_goal_updates:={str(follow_updates).lower()}",
             "-p", "max_speed_mps:=0.4",
             "-p", "max_accel_mps2:=0.25", "-p", "max_yaw_rate_radps:=0.34"]
+    if os.environ.get("N01_RESEARCH_TELEMETRY") == "1":
+        command.extend(["-p", "research_telemetry_enabled:=true"])
+    return command
 
 
 def wait_for_stack(observer, processes, startup_timeout, remaining=lambda: math.inf):
