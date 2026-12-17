@@ -232,6 +232,9 @@ class NavigationController : public rclcpp::Node {
 
     display_ = create_publisher<nav_msgs::msg::Path>("/n01/navigation/path", rclcpp::QoS(1).reliable().transient_local());
     cmd_ = create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
+    research_telemetry_enabled_ = declare_parameter("research_telemetry_enabled", false);
+    research_telemetry_pub_ = create_publisher<std_msgs::msg::String>(
+        "/n01/research/decision_telemetry", rclcpp::SensorDataQoS());
     status_ = create_publisher<std_msgs::msg::String>("/n01/navigation/execution_status", 10);
     progress_ = create_publisher<Progress>("/n01/navigation/progress", 10);
     reached_ = create_publisher<geometry_msgs::msg::PointStamped>("/n01/navigation/goal_reached", 10);
@@ -1291,6 +1294,7 @@ class NavigationController : public rclcpp::Node {
   }
 
   bool model(double v, double w) {
+    last_target_q_valid_ = false;
     physical_reason_.clear();
     const auto& p = packet_->chassis_geometry;
     wheel_control::ChassisKinematics::ChassisConfig c{};
@@ -1332,6 +1336,9 @@ class NavigationController : public rclcpp::Node {
     }
     double rate = 0.;
     for (double r : qd_) rate = std::max(rate, std::abs(r));
+    last_target_q_ = target;
+    last_drive_rate_ = drive;
+    last_target_q_valid_ = true;
     last_steer_err_rad_ = max_change;
     steering_scale_ = rate > packet_->max_steering_rate
                           ? std::max(kTune.steering_scale_floor, packet_->max_steering_rate / rate)
@@ -1656,7 +1663,7 @@ class NavigationController : public rclcpp::Node {
           v = vrev;
           w = feasible;
           // Pre-straighten turned wheels before backing up at full reverse speed.
-          smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, packet_->chassis_geometry[6] + .002);
+          prealign_taper_active_ |= smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, packet_->chassis_geometry[6] + .002);
           state_ = "REVERSING";
           reason = "reverse_recovery";
         }
@@ -1981,7 +1988,7 @@ class NavigationController : public rclcpp::Node {
     bool safe = std::abs(v) >= packet_->chassis_geometry[6] && model_limited(v, w, limited_w);
     if (safe) {
       w = limited_w;
-      smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, fa_floor);
+      prealign_taper_active_ |= smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, fa_floor);
       double px = x_, py = y_, a = yaw_;
       const double horizon = .4 + std::abs(v) / std::min(accel_, packet_->max_accel);
       for (double t = 0; t <= horizon; t += safety_evaluator_.cfg.step_s) {
@@ -2175,10 +2182,13 @@ class NavigationController : public rclcpp::Node {
               : tracking_w;
           lattice_cached_ro_ = lattice_planner_.select_command(
               scene_snapshot_, x_, y_, yaw_, rollout_v, rollout_w, gx, gy,
-              min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr, fast_ptr);
+              min_cruise_v, wmax_, std::min(accel_, packet_->max_accel), dyn_ptr, fast_ptr,
+              collect_research_ ? &last_lattice_telemetry_ : nullptr);
+          lattice_telemetry_cached_ = collect_research_;
           lattice_cache_at_ = now_s;
           lattice_cache_valid_ = true;
         }
+        lattice_used_ = true;
         const auto& ro = lattice_cached_ro_;
         certified_dynamic_escape = ro.certified_dynamic_escape && dyn_ptr;
         if (ro.active) {
@@ -2313,7 +2323,7 @@ class NavigationController : public rclcpp::Node {
       }
       v_before_scale = v;
       // Preserve curvature while the wheels align with the accepted arc.
-      smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, min_cruise_v);
+      prealign_taper_active_ |= smooth_4ws_.apply_prealign_taper(v, w, last_steer_err_rad_, min_cruise_v);
       w = navigation::limit(w, wmax_);
       smooth_4ws_.sync_actual(v, w);
       state_ = "MOVING";
@@ -2482,10 +2492,53 @@ class NavigationController : public rclcpp::Node {
     }
   }
 
+  void publish_research(double began, double v, double w, double before, const std::string& reason) {
+    const auto summary = [](const navigation::LatticeCandidateSummary& c) {
+      return Json{{"valid", c.valid}, {"side", c.side}, {"v", c.v}, {"w", c.w},
+                  {"k1", c.k1}, {"k2", c.k2}, {"clear_m", c.clear_m}, {"min_clear_m", c.min_clear_m},
+                  {"dist_goal_m", c.dist_goal_m}, {"end_x", c.end_x}, {"end_y", c.end_y},
+                  {"end_yaw", c.end_yaw}, {"score", c.score}, {"side_penalty", c.side_penalty},
+                  {"stage1_full", c.stage1_full}};
+    };
+    static constexpr navigation::LatticeDecisionTelemetry empty{};
+    const auto& t = lattice_used_ && lattice_telemetry_cached_ ? last_lattice_telemetry_ : empty;
+    Json lattice{
+        {"active", lattice_used_ && arc_rollout_active_}, {"evaluated", t.evaluated},
+        {"committed_side_before", t.committed_side_before}, {"committed_side_after", t.committed_side_after},
+        {"goal_x", t.goal_x}, {"goal_y", t.goal_y}, {"horizon_m", t.horizon_m},
+        {"nom_clear_m", t.nom_clear_m}, {"old_nominal_feasible", t.old_nominal_feasible},
+        {"committed_side_feasible", t.committed_side_feasible}, {"oncoming_active", t.oncoming_active},
+        {"evaluated_candidates", t.evaluated_candidates}, {"feasible_candidates", t.feasible_candidates},
+        {"best_left", summary(t.best_left)}, {"best_right", summary(t.best_right)},
+        {"best_committed", summary(t.best_committed)}, {"selected", summary(t.selected)}};
+    Json data{
+        {"schema", "n01.research.decision_telemetry.v1"}, {"ros_stamp_ns", now().nanoseconds()},
+        {"monotonic_s", began}, {"task_id", task_}, {"trajectory_id", revision_},
+        {"state", state_}, {"reason", reason}, {"physical_reason", physical_reason_},
+        {"enabled", enabled_}, {"paused", paused_}, {"manual_override", manual_},
+        {"pose", {{"x", x_}, {"y", y_}, {"yaw", yaw_}, {"measured_v", measured_v_},
+                  {"measured_w", measured_w_}, {"travel_m", travel_}}},
+        {"command", {{"v", v}, {"w", w}, {"v_before_scale", before}, {"steering_scale", steering_scale_},
+                     {"prealign_taper_active", prealign_taper_active_}, {"last_steer_err_rad", last_steer_err_rad_},
+                     {"smooth_kappa", smooth_4ws_.kappa()}}},
+        {"wheels", {{"q_meas", q_}, {"qd_meas", qd_}, {"q_target", last_target_q_},
+                    {"drive_target", last_drive_rate_}, {"target_valid", last_target_q_valid_},
+                    {"joint_stamp_ns", joint_stamp_}}},
+        {"lattice", std::move(lattice)}};
+    std_msgs::msg::String out;
+    out.data = data.dump();
+    research_telemetry_pub_->publish(out);
+  }
+
   void tick() {
     std::lock_guard<std::mutex> lk(state_mtx_);
     const double began = steady(), dt = last_tick_ ? std::clamp(began - last_tick_, 0., .1) : .02;
     last_tick_ = began;
+    collect_research_ = research_telemetry_enabled_ && research_telemetry_pub_ &&
+                        research_telemetry_pub_->get_subscription_count() > 0;
+    last_target_q_valid_ = prealign_taper_active_ = lattice_used_ = false;
+    last_target_q_ = {};
+    last_drive_rate_ = {};
     const double execution_time_before_tick = execution_time_;
     if (forward_clearance_rejection_ && have_pose_ &&
         std::hypot(forward_clearance_rejection_->clearance.hit[0] - x_,
@@ -2962,6 +3015,7 @@ class NavigationController : public rclcpp::Node {
     }
     const double cost = (steady() - began) * 1000.;
     max_cost_ = std::max(max_cost_, cost);
+    if (collect_research_) publish_research(began, v, w, v_before_scale, reason);
     if (began - status_at_ >= .1) {
       status_at_ = began;
       publish_status_and_path(began, cost, v, w, v_before_scale, safety_reductions, speed_limit_sources, ready, reason);
@@ -3000,6 +3054,12 @@ class NavigationController : public rclcpp::Node {
   navigation::CorridorClearanceGate corridor_gate_;
   navigation::ObstructionRecoveryPolicy recovery_policy_;
   navigation::FourWsSmoothFilter smooth_4ws_;
+  bool research_telemetry_enabled_ = false, collect_research_ = false;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr research_telemetry_pub_;
+  navigation::LatticeDecisionTelemetry last_lattice_telemetry_{};
+  bool lattice_used_ = false, lattice_telemetry_cached_ = false;
+  wheel_control::WheelArray last_target_q_{}, last_drive_rate_{};
+  bool last_target_q_valid_ = false, prealign_taper_active_ = false;
   navigation::FourWsLatticePlanner lattice_planner_;
   navigation::PlanarCbfFilter cbf_filter_;
   bool cbf_enabled_ = true;

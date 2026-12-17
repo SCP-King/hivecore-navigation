@@ -3,6 +3,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -374,6 +375,34 @@ void test_planar_cbf_filter_deflects_smoothly_and_never_accelerates() {
   std::cout << "PASS PlanarCbfFilter: smooth deflection, no false rear brake, no narrow-corridor stall\n";
 }
 
+
+void test_lattice_research_telemetry_bit_exact_and_populated() {
+  navigation::SceneSnapshot scene;
+  scene.build(make_box_hull(.40, .24), {-5., -5., 5., 5.}, {0., 0.}, 4., .03, {{1., 0.}});
+  navigation::FourWsLatticePlanner baseline, observed;
+  navigation::LatticeDecisionTelemetry t{};
+  int committed = 0;
+  for (int tick = 0; tick < 2; ++tick) {
+    auto run = [&](navigation::FourWsLatticePlanner& planner, navigation::LatticeDecisionTelemetry* data) {
+      return planner.select_command(scene, 0., 0., 0., .30, 0., 2., 0., .10, .34, .25,
+                                    nullptr, nullptr, data);
+    };
+    const auto a = run(baseline, nullptr);
+    const auto b = run(observed, &t);
+    auto exact = [](const double& x, const double& y) { return std::memcmp(&x, &y, sizeof(x)) == 0; };
+    assert(exact(a.v, b.v) && exact(a.w, b.w) && exact(a.k1, b.k1) && exact(a.k2, b.k2));
+    assert(exact(a.nominal_clear_m, b.nominal_clear_m) && exact(a.selected_clear_m, b.selected_clear_m));
+    assert(a.active == b.active && a.dynamic_triggered == b.dynamic_triggered &&
+           a.fast_triggered == b.fast_triggered && a.speed_yielded == b.speed_yielded &&
+           a.certified_dynamic_escape == b.certified_dynamic_escape);
+    assert(t.evaluated && t.best_left.valid && t.best_right.valid && t.selected.valid);
+    assert(t.feasible_candidates >= 2 && t.evaluated_candidates >= t.feasible_candidates);
+    assert(t.committed_side_before == committed && t.committed_side_after != 0);
+    assert(t.committed_side_feasible == (tick == 1) && t.best_committed.valid == (tick == 1));
+    assert(t.selected.side == t.committed_side_after && exact(t.selected.w, b.w));
+    committed = t.committed_side_after;
+  }
+}
 
 void test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller() {
   navigation::SceneSnapshot scene;
@@ -775,6 +804,7 @@ int main() {
   test_replan_backoff_policy();
   test_four_ws_smooth_filter_all_routes();
   test_planar_cbf_filter_deflects_smoothly_and_never_accelerates();
+  test_lattice_research_telemetry_bit_exact_and_populated();
   test_four_ws_lattice_planner_two_stage_s_curve_for_planner_and_controller();
   test_dynamic_obstacle_prediction_proactive_yield_and_receding_no_brake();
   test_oncoming_dynamic_threat_suppresses_midroute_pivot();

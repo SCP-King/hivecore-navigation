@@ -423,6 +423,34 @@ struct FourWsLatticePathResult {
   int dodge_side = 0;  // +1 left, -1 right, 0 straight
 };
 
+struct LatticeCandidateSummary {
+  bool valid;
+  int side;  // +1 left, -1 right, 0 center
+  double v, w, k1, k2, clear_m, min_clear_m, dist_goal_m;
+  double end_x, end_y, end_yaw, score, side_penalty;
+  bool stage1_full;
+};
+
+struct LatticeDecisionTelemetry {
+  bool evaluated;
+  int committed_side_before, committed_side_after;
+  double goal_x, goal_y, horizon_m, nom_v, nom_w, nom_clear_m;
+  bool old_nominal_feasible, committed_side_feasible, oncoming_active;
+  int evaluated_candidates, feasible_candidates;
+  LatticeCandidateSummary best_left, best_right, best_committed, selected;
+
+  void record(const LatticeCandidateSummary& candidate, bool wins) {
+    ++feasible_candidates;
+    auto update = [&](LatticeCandidateSummary& best) {
+      if (!best.valid || candidate.score < best.score) best = candidate;
+    };
+    if (candidate.side > 0) update(best_left);
+    if (candidate.side < 0) update(best_right);
+    if (committed_side_before && candidate.side == committed_side_before) update(best_committed);
+    if (wins) selected = candidate;
+  }
+};
+
 struct FourWsLatticeCmdResult {
   double v = 0.0;
   double w = 0.0;
@@ -612,7 +640,16 @@ class FourWsLatticePlanner {
                                         double goal_x, double goal_y,
                                         double min_v, double wmax, double decel,
                                         const std::vector<DynamicObstacleTrack>* dynamic_tracks = nullptr,
-                                        const SceneSnapshot* fast_scene = nullptr) {
+                                        const SceneSnapshot* fast_scene = nullptr,
+                                        LatticeDecisionTelemetry* telemetry = nullptr) {
+    if (telemetry) {
+      *telemetry = {};
+      telemetry->committed_side_before = telemetry->committed_side_after = committed_side_;
+      telemetry->goal_x = goal_x;
+      telemetry->goal_y = goal_y;
+      telemetry->nom_v = v_nom;
+      telemetry->nom_w = w_nom;
+    }
     FourWsLatticeCmdResult out{v_nom, w_nom, false, false, false, false, 0.0, 0.0, 0.0, 0.0};
     if (!scene.valid() || v_nom <= 1e-3 || wmax <= 1e-3) return out;
 
@@ -675,6 +712,13 @@ class FourWsLatticePlanner {
     bool nom_hit_dyn = false;
     bool nom_hit_fast = false;
     const double nom_clear = rollout_single(v_nom, w_nom, nom_hit_dyn, nom_hit_fast);
+    if (telemetry) {
+      telemetry->evaluated = true;
+      telemetry->horizon_m = horizon;
+      telemetry->nom_clear_m = nom_clear;
+      telemetry->old_nominal_feasible = nom_clear >= horizon - 1e-3;
+      telemetry->oncoming_active = oncoming != nullptr;
+    }
     out.nominal_clear_m = nom_clear;
     out.selected_clear_m = nom_clear;
 
@@ -690,6 +734,7 @@ class FourWsLatticePlanner {
             }
           }
         }
+        if (telemetry) telemetry->committed_side_after = committed_side_;
         return out;
       }
       if (increases_track_lateral_separation(x, y, yaw, v_nom, w_nom, *oncoming)) {
@@ -961,6 +1006,8 @@ class FourWsLatticePlanner {
           }
           s1_clear = i * eff_ds;
         }
+        // Count rejected prefixes once and full prefixes per attempted continuation.
+        if (telemetry && (!s1_full || escaping_slow || escaping_fast)) ++telemetry->evaluated_candidates;
         if (escaping_slow || escaping_fast) continue;
 
         const double stop_dist = (vc * vc) / (2.0 * safe_decel);
@@ -982,6 +1029,11 @@ class FourWsLatticePlanner {
               fb_k1 = eff_k1;
               fb_side = track_lateral_offset(ex, ey, *oncoming) > cur_lat ? 1 : -1;
               fb_found = true;
+              if (telemetry && !found) {
+                telemetry->selected = {true, fb_side, vc, wc, eff_k1, eff_k1, fb_clear, 0.,
+                    std::hypot(ex - goal_x, ey - goal_y), ex, ey, yaw + eff_k1 * 0.48,
+                    cand_fb_score, 0., false};
+              }
             }
           }
           if (s1_clear < min_safe_m) continue;
@@ -1019,6 +1071,13 @@ class FourWsLatticePlanner {
               + oncoming_score(px, py, px, py, yaw + eff_k1 * std::min(0.48, s1_clear), vc)
               + (oncoming ? 5.0 : 0.0)
               + cfg.speed_weight * std::max(0.0, v_nom - vc);
+          if (telemetry) {
+            const int side = oncoming ? (track_lateral_offset(px, py, *oncoming) > cur_lat ? 1 : -1)
+                                      : (eff_dk > .08 ? 1 : (eff_dk < -.08 ? -1 : 0));
+            telemetry->record({true, side, vc, wc, eff_k1, eff_k1, s1_clear, min_clear, dist_goal,
+                last_clear[0], last_clear[1], last_clear[2], score, side_pen, false},
+                score < best_score);
+          }
           if (score < best_score) {
             best_score = score; best_v = vc; best_w = wc;
             best_clear = s1_clear; best_static_fast_clear = s1_static_fast_clear;
@@ -1049,6 +1108,7 @@ class FourWsLatticePlanner {
         for (double k2_raw : k2_cands) {
           const double k2 = std::clamp(k2_raw, -cfg.max_curvature, cfg.max_curvature);
           if (std::abs(k2 - eff_k1) > cfg.max_delta_kappa) continue;
+          if (telemetry) ++telemetry->evaluated_candidates;
           double qx = mx, qy = my, qyaw = myaw;
           double total_clear = s1_clear;
           double min_dyn_sep = s1_min_dyn_sep;
@@ -1091,6 +1151,13 @@ class FourWsLatticePlanner {
               + oncoming_score(mx, my, end_x, end_y, yaw + eff_k1 * std::min(0.48, s1_clear), vc)
               + (oncoming && total_clear < std::min(horizon, 1.20) ? 5.0 : 0.0)
               + cfg.speed_weight * std::max(0.0, v_nom - vc);
+          if (telemetry) {
+            const int side = oncoming ? (track_lateral_offset(mx, my, *oncoming) > cur_lat ? 1 : -1)
+                                      : (eff_dk > .08 ? 1 : (eff_dk < -.08 ? -1 : 0));
+            telemetry->record({true, side, vc, wc, eff_k1, k2, total_clear, min_clear, dist_goal,
+                end_x, end_y, end_yaw, score, side_pen, true},
+                score < best_score);
+          }
           if (score < best_score) {
             best_score = score; best_v = vc; best_w = wc;
             best_clear = total_clear; best_static_fast_clear = total_clear;
@@ -1140,6 +1207,10 @@ class FourWsLatticePlanner {
       out.selected_clear_m = best_clear;
       out.k1 = best_k1;
       out.k2 = best_k2;
+    }
+    if (telemetry) {
+      telemetry->committed_side_after = committed_side_;
+      telemetry->committed_side_feasible = telemetry->best_committed.valid;
     }
     return out;
   }
