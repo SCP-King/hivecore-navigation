@@ -1,0 +1,7 @@
+scene,taper,n,mean_ms,low_ms,high_ms
+narrow,False,10,18.0,14.0,20.0
+narrow,True,10,148.0,142.0,154.0
+s_curve,False,10,20.0,20.0,20.0
+s_curve,True,10,144.0,136.0,152.0
+symmetric,False,10,18.0,14.0,20.0
+symmetric,True,10,148.0,142.0,154.0

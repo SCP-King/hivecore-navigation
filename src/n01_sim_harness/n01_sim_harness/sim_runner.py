@@ -71,7 +71,10 @@ def run_case(case, env, run_dir, files=DEFAULT_MAP, rviz=False, *, record_3d_vid
                 raise ValueError("negative goal is not unknown=205")
         elif not world.verify_pose(case["goal"], 0.85)["safe"]:
             raise ValueError("invalid goal pose")
-        processes.start("real_stack", stack_command(files, rviz and not record_3d_video))
+        stack = stack_command(files, rviz and not record_3d_video)
+        if case.get("use_urdf_footprint") is True:
+            stack[stack.index("use_urdf_footprint:=false")] = "use_urdf_footprint:=true"
+        processes.start("real_stack", stack)
         time.sleep(1.0)
         processes.start("sim_world", world_command(case, files))
         processes.start("controller", controller_command(case["id"]))
@@ -84,6 +87,12 @@ def run_case(case, env, run_dir, files=DEFAULT_MAP, rviz=False, *, record_3d_vid
                 r3_names = [actor.name for actor in actors if actor.urdf_model == "r3"]
                 recorder = Rviz3DRecorder(r3_names, logs / "viz_3d" / f"{case['id']}_3d.mp4", env=env)
                 recorder.start()
+            # Optional research control for cold-start timing, outside goal latency.
+            if case.get("research_warmup_s", 0) > 0:
+                until = time.monotonic() + case["research_warmup_s"]
+                while time.monotonic() < until:
+                    rclpy.spin_once(observer, timeout_sec=0.05)
+                    processes.assert_alive()
             goal_start = time.monotonic()
             goal_id = submit_goal(observer, processes, case["goal"])
             result, reason = _observe_goal(case, observer, processes, planner_log, goal_start, goal_id,

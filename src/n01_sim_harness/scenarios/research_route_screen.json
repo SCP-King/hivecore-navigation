@@ -1,0 +1,23 @@
+{
+  "dt_s": 0.02, "timeout_s": 35, "speed_mps": 0.4,
+  "amplitude_m": 1.0, "bypass_length_m": 6.0, "exit_x_m": 7.5,
+  "initial_rad": 0.45, "margin_m": 0.03, "tie_s": 0.04,
+  "models": {
+    "ideal": {"tau_s": 0, "rate_radps": null},
+    "nominal": {"tau_s": 0.08, "rate_radps": 1.57},
+    "slow": {"tau_s": 0.35, "rate_radps": 1.57},
+    "slow_rate": {"tau_s": 0.08, "rate_radps": 0.8}
+  },
+  "scenes": [
+    {"id":"C0","label":"直线空走廊","straight":true},
+    {"id":"S1","label":"对称绕障"},
+    {"id":"S2L","label":"左偏 5 cm","offset_m":0.05},
+    {"id":"S2R","label":"右偏 5 cm","offset_m":-0.05},
+    {"id":"S2LL","label":"左偏 20 cm","offset_m":0.2},
+    {"id":"S2RR","label":"右偏 20 cm","offset_m":-0.2},
+    {"id":"S3","label":"窄走廊","half_width_m":1.5},
+    {"id":"S4a","label":"左侧封路","extra_boxes":[[2.8,0.3,3.2,2.0]]},
+    {"id":"S4b","label":"临时路障","actors":[{"kind":"temp_pallet","x":3,"y":-1,"appear_s":4,"disappear_s":12}]},
+    {"id":"S4c","label":"行人横穿","actors":[{"kind":"pedestrian","x":3,"y":-2,"vy":0.5,"appear_s":2,"disappear_s":10}]}
+  ]
+}

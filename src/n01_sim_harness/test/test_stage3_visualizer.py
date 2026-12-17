@@ -112,3 +112,12 @@ def test_trace_without_samples_still_has_summary_and_replay(synthetic_report):
     output = render_report(synthetic_report)
     assert (output / "synthetic_summary.png").is_file()
     assert payload(output / "replay.html")[0]["samples"] == []
+
+
+def test_missing_explicit_map_is_not_replaced(synthetic_report):
+    report_file = synthetic_report / "report.json"
+    report = json.loads(report_file.read_text())
+    report["map_meta"] = "missing.json"
+    report_file.write_text(json.dumps(report))
+    with pytest.raises(FileNotFoundError):
+        list(load_replays(synthetic_report))

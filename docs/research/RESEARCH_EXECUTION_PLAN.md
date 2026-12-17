@@ -1,5 +1,10 @@
 # N01 科研执行交接
 
+**第三轮结果**　[绕行与制动边界](ROUND3_REACHABILITY_RESULTS.md) · 留出集 1200 例，97 例三支均失败。误放行 M0 2.80%、M1 1.87%、同模型 M2 0%、乐观扰动 0.93%。下一步独立标定与整栈复测。
+
+**第二轮结果**　[仿真结果、反例与下一步决策](ROUND2_RESULTS.md) · [实验定义及复现](ROUND2_PROTOCOL.md)
+**当前研究入口**　[仿真验证协议](SIMULATION_PROTOCOL.md)。先区分固定路线耗时 H1、最优方向反转 H2 和在线收益 H3。下文保留历史试跑记录，后续试验按新协议预先固定样本量，不按显著性追加样本。
+
 ## 分支与安全契约
 
 先执行 `git status -sb`。仅在 research 工作。main（v2.0）与 dev/n01-current（v4.6.34）冻结为 E0，不切换修改、不擅自 push。禁止改动 `config/n01_map_ground_profiles.json`、`config/navigation.yaml`，保持 environment_margin=0.03。仿真只用域 216，禁止接入实机域 55。
@@ -31,7 +36,7 @@
    python3 scripts/record_research_telemetry.py --out-dir "$OUT" --pair-id p01 --condition same_side --run-tag p01_same --initial-wheel-deg "$DEG" --map-path "$PCD"
    python3 scripts/calibrate_h1_4ws_steering.py --input-dir "$OUT" --md-out "$OUT/h1.md" --json-out "$OUT/h1.json"
    ```
-   建议立项门为至少 3 对双 ARRIVED、实测初角与绕行方向吻合、反侧减同侧 95% CI 下界大于零且安全指标无退化。跨零则扩样，反向则复核标签与机理。检查各轮有效激励和死区估计后再建模。
+   建议立项门为至少 3 对双 ARRIVED、实测初角与绕行方向吻合、反侧减同侧 95% CI 下界大于零且安全指标无退化。如跨零则报告不确定性，独立设计下一批，反向则复核标签与机理。检查各轮有效激励和死区估计后再建模。
 2. **阶段 2**　以实测 Ω_i、t_dead 更新 `src/n01_sim_harness/n01_sim_harness/kinematics_4ws.py`，补最大舵速限幅、起动死区、偏航耦合。模块 A 在上述 lattice_4ws.hpp 依据实测轮角预测剩余通行时间，先用留出轨迹核验 MAE 和排序准确率。模块 B 仅当 G = T_keep − T_switch > Δ_margin 才主动换边，启用时关闭固定 side_hysteresis，保留安全强制换边。
 3. **阶段 3**　n01_sim_harness 自动跑 E0 原版、E1 仅 A、E2 仅 B（基线时间估计）、E3 A+B。对称绕障、窄口、S 弯各 10 个共享种子，3×4×10=120 次配对运行。再加临时封路、动态横穿，统一噪声和延迟。外部对比原始 SCAN 适配版、受限 4WS、MPPI。先报全量完成、超时、碰撞、接管及分母，再报共同完成对的时间差和 95% CI、最小净空、换边次数、累计轮角变化、独立真值位置与航向误差。
 4. **阶段 4**　实机可控障碍、随机化对内顺序配对复验。冻结算法后单独替换为自研 FAST-LIO2 后端，重复同一协议评估迁移。

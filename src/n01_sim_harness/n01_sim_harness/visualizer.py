@@ -131,11 +131,18 @@ def load_replays(report_dir):
     meta = report_dir / report["map_meta"] if report.get("map_meta") else pgm.with_suffix(".json")
     if not meta.is_file() and (meta.parent / meta.stem / meta.name).is_file():
         meta = meta.parent / meta.stem / meta.name
-    metadata = _read_json(meta)
-    origin = np.asarray(metadata["origin"][:2])
-    resolution = float(metadata["resolution_m"])
-    with Image.open(pgm) as source:
-        image = source.convert("L")
+    # Legacy traces did not archive a map. Never replace an explicitly requested map.
+    trace_only = (not report.get("map_pgm") and not report.get("map_meta")
+                  and not (pgm.is_file() and meta.is_file()))
+    if trace_only:
+        # _crop extends the raster around the trace with unknown cells.
+        image, origin, resolution = Image.new("L", (1, 1), 205), np.zeros(2), 0.05
+    else:
+        metadata = _read_json(meta)
+        origin = np.asarray(metadata["origin"][:2])
+        resolution = float(metadata["resolution_m"])
+        with Image.open(pgm) as source:
+            image = source.convert("L")
     footprint = report.get("footprint_vertices_base_link_m")
     if footprint is None:
         footprint = (MapWorld._load_footprint(DEFAULT_FOOTPRINT).tolist()
@@ -149,6 +156,8 @@ def load_replays(report_dir):
         specs = {item.get("name", ""): item for item in config}
         samples = _load_samples(report_dir / case_id / "world_state.jsonl", specs)
         crop, extent = _crop(image, origin, resolution, samples, footprint)
+        if trace_only:
+            ImageDraw.Draw(crop).text((3, 3), "TRACE ONLY / MAP UNAVAILABLE", fill=25)
         yield CaseReplay(case_id, case.get("result", ""), samples, crop, extent, footprint,
                          bool(samples) and not any(sample["instantaneous"] for sample in samples))
 

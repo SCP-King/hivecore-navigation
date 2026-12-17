@@ -49,6 +49,7 @@ class SimWorldNode(Node):
         start_pose = self.case.get("start", [0.0, 0.0, 0.0])
         self.plant = FourWSKinematics(*start_pose[:3],
             steering_tau_s=self.case.get("steering_tau_s", get("steering_tau_s")),
+            signed_fk=self.case.get("signed_fk", False),
             initial_steering=self.case.get("initial_steering"),
             pivot_eccentricity_x_m=get("pivot_eccentricity_x_m"),
             drift_std_m=get("drift_std_m"), seed=int(self.case.get("seed", 1)),
@@ -127,7 +128,9 @@ class SimWorldNode(Node):
         stamp = self.get_clock().now().to_msg()
         localized = self.plant.localization_pose()
         self.vehicle.publish(stamp, pose, localized, self.world.ground_z,
-                             steering, self.plant.last_twist)
+                             steering, self.plant.last_twist,
+                             self.plant.steering_rates if self.plant.signed_fk else None,
+                             self.plant.drive_rates)
         self.dec_pub.publish(UInt8(data=0))
         self.estop_pub.publish(Bool(data=False))
         if activated:

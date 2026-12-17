@@ -49,7 +49,7 @@ class VehiclePublisher:
             for name in request.names]
         return response
 
-    def publish(self, stamp, pose, localized, ground_z, steering, twist):
+    def publish(self, stamp, pose, localized, ground_z, steering, twist, steer_rates=None, drive_rates=None):
         floor = ground_z(*pose[:2])
         localized_body = odometry(stamp, localized, "map", ground_z(*localized[:2]),
                                   twist, world_velocity=True)
@@ -60,10 +60,11 @@ class VehiclePublisher:
 
         joints = JointState()
         joints.header.stamp = stamp
-        for leg, angle in zip(("fl", "fr", "rl", "rr"), steering):
+        for i, (leg, angle) in enumerate(zip(("fl", "fr", "rl", "rr"), steering)):
             joints.name.extend((f"{leg}_ankle_yaw", f"{leg}_leg_pitch1", f"{leg}_leg_pitch2", f"wheel_{leg}"))
             joints.position.extend((float(angle), math.pi / 4.0, -5.0 * math.pi / 12.0, 0.0))
-            joints.velocity.extend((0.0, 0.0, 0.0, 0.0))
+            joints.velocity.extend((float(steer_rates[i]) if steer_rates is not None else 0.,
+                                    0., 0., float(drive_rates[i]) if drive_rates is not None else 0.))
         self.joint_pub.publish(joints)
 
         status = DiagnosticArray()
